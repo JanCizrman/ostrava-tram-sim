@@ -74,4 +74,18 @@ describe('tramPhysics', () => {
     expect(pose.rearSection.z).toBeLessThan(pose.joint.z);
     expect(pose.cabEye.z).toBeGreaterThan(pose.frontSection.z);
   });
+
+  it('prevents acceleration while passenger doors are open', () => {
+    let state = createInitialTramState(50);
+    for (let i = 0; i < 30; i++) {
+      state = stepTramPhysics(
+        state,
+        { accelerate: true, brakeOrReverse: false, emergencyBrake: false, doorsOpen: true },
+        0.1,
+        300
+      );
+    }
+    expect(state.speed).toBe(0);
+    expect(state.distance).toBe(50);
+  });
 });

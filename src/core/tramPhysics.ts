@@ -12,6 +12,7 @@ export interface TramControls {
   readonly accelerate: boolean;
   readonly brakeOrReverse: boolean;
   readonly emergencyBrake: boolean;
+  readonly doorsOpen?: boolean;
 }
 
 export interface TramConfig {
@@ -84,6 +85,20 @@ export function stepTramPhysics(
       speed = 0;
     } else {
       speed -= Math.sign(speed) * cfg.emergencyBrakeDecel * clampedDt;
+    }
+  } else if (controls.doorsOpen) {
+    // Door-open traction interlock: hold stationary or gently brake to 0
+    throttle = 0;
+    if (Math.abs(speed) > 0.01) {
+      braking = true;
+      const step = cfg.serviceBrakeDecel * clampedDt;
+      if (Math.abs(speed) <= step) {
+        speed = 0;
+      } else {
+        speed -= Math.sign(speed) * step;
+      }
+    } else {
+      speed = 0;
     }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {

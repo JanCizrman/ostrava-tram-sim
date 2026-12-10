@@ -31,6 +31,14 @@ export interface NearestStopInfo {
   readonly distanceMeters: number;
 }
 
+export interface StopAnnouncement {
+  readonly currentStopName: string | null;
+  readonly nextStopName: string | null;
+  readonly nextStopDistanceMeters: number | null;
+  readonly atStop: boolean;
+  readonly announcementText: string;
+}
+
 interface OrientedSegment {
   readonly id: number;
   readonly points: Vec2[];
@@ -398,5 +406,128 @@ export function findNearestStop(
   return {
     name: bestName,
     distanceMeters: Math.round(Math.sqrt(bestDistSq)),
+  };
+}
+
+interface ProjectedRouteStop {
+  readonly name: string;
+  readonly arc: number;
+  readonly lateralDist: number;
+}
+
+export function computeStopAnnouncement(
+  path: TrackPath,
+  currentDistance: number,
+  speed: number,
+  stops: readonly StopPoint[],
+  doorsOpen: boolean
+): StopAnnouncement {
+  const projected: ProjectedRouteStop[] = [];
+  for (const stop of stops) {
+    const trimmed = stop.name.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const arc = path.findClosestDistance(stop.x, stop.z);
+    const sample = path.sampleAtDistance(arc);
+    const lateralDist = Math.hypot(stop.x - sample.x, stop.z - sample.z);
+    if (lateralDist > 35) {
+      continue;
+    }
+    const existingIdx = projected.findIndex(
+      (p) => p.name.toLowerCase() === trimmed.toLowerCase() && Math.abs(p.arc - arc) < 50
+    );
+    if (existingIdx >= 0) {
+      if (lateralDist < projected[existingIdx].lateralDist) {
+        projected[existingIdx] = { name: trimmed, arc, lateralDist };
+      }
+    } else {
+      projected.push({ name: trimmed, arc, lateralDist });
+    }
+  }
+
+  projected.sort((a, b) => a.arc - b.arc);
+
+  const dir = speed < -0.15 ? -1 : 1;
+
+  let closestStop: ProjectedRouteStop | null = null;
+  let closestArcDelta = Infinity;
+  for (const p of projected) {
+    const delta = Math.abs(p.arc - currentDistance);
+    if (delta < closestArcDelta) {
+      closestArcDelta = delta;
+      closestStop = p;
+    }
+  }
+
+  const atStop = closestStop !== null && closestArcDelta <= 22;
+  const currentStopName = atStop && closestStop ? closestStop.name : null;
+
+  const findAhead = (direction: number, excludeName: string | null): ProjectedRouteStop | null => {
+    let best: ProjectedRouteStop | null = null;
+    let bestDelta = Infinity;
+    for (const p of projected) {
+      if (excludeName && p.name.toLowerCase() === excludeName.toLowerCase()) {
+        continue;
+      }
+      const signed = (p.arc - currentDistance) * direction;
+      if (signed > 2 && signed < bestDelta) {
+        bestDelta = signed;
+        best = p;
+      }
+    }
+    return best;
+  };
+
+  let nextStop = findAhead(dir, currentStopName);
+  if (!nextStop && projected.length > 0) {
+    nextStop = findAhead(-dir, currentStopName);
+  }
+
+  if (!nextStop && !atStop && projected.length === 0) {
+    const pos = path.sampleAtDistance(currentDistance);
+    const nearest = findNearestStop(pos.x, pos.z, stops);
+    if (nearest) {
+      return {
+        currentStopName: null,
+        nextStopName: nearest.name,
+        nextStopDistanceMeters: nearest.distanceMeters,
+        atStop: false,
+        announcementText: `Příští zastávka: ${nearest.name} (${nearest.distanceMeters} m)`,
+      };
+    }
+    return {
+      currentStopName: null,
+      nextStopName: null,
+      nextStopDistanceMeters: null,
+      atStop: false,
+      announcementText: 'Trasa DPO Ostrava',
+    };
+  }
+
+  const nextStopName = nextStop ? nextStop.name : null;
+  const nextStopDistanceMeters = nextStop ? Math.round(Math.abs(nextStop.arc - currentDistance)) : null;
+
+  let announcementText: string;
+  if (atStop && currentStopName) {
+    if (doorsOpen) {
+      announcementText = `Zastávka ${currentStopName} — nástup a výstup`;
+    } else if (nextStopName) {
+      announcementText = `Zastávka ${currentStopName} • Příští: ${nextStopName}`;
+    } else {
+      announcementText = `Zastávka ${currentStopName}`;
+    }
+  } else if (nextStopName && nextStopDistanceMeters !== null) {
+    announcementText = `Příští zastávka: ${nextStopName} (${nextStopDistanceMeters} m)`;
+  } else {
+    announcementText = 'Trasa DPO Ostrava';
+  }
+
+  return {
+    currentStopName,
+    nextStopName,
+    nextStopDistanceMeters,
+    atStop,
+    announcementText,
   };
 }

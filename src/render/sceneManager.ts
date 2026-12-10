@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   TrackPath,
   computeArticulatedPose,
+  computeStopAnnouncement,
   createInitialTramState,
   extractContinuousRoute,
   findNearestStop,
@@ -11,7 +12,7 @@ import {
   type TramState,
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
-import type { OsmChunk } from '../world/osmTypes.ts';
+import type { OsmChunk, OsmTrack } from '../world/osmTypes.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup } from './chunkMeshBuilder.ts';
 import { TramHud } from './hud.ts';
@@ -25,6 +26,8 @@ declare global {
       cameraMode: string;
       loadedChunks: number;
       trackLengthMeters: number;
+      doorsOpen: boolean;
+      announcementText: string;
     };
   }
 }
@@ -42,8 +45,12 @@ export class OstravaSceneManager {
   private readonly chunkManager: WorldChunkManager;
 
   private trackPath!: TrackPath;
+  private allTracks: OsmTrack[] = [];
   private stops: readonly StopPoint[] = [];
   private tramState: TramState = createInitialTramState(0);
+  private doorsOpen = false;
+  private doorHint = '';
+  private doorHintUntilMs = 0;
   private readonly controls: {
     accelerate: boolean;
     brakeOrReverse: boolean;
@@ -92,7 +99,7 @@ export class OstravaSceneManager {
     this.groundMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(5000, 5000),
       new THREE.MeshStandardMaterial({
-        color: 0x4b5548,
+        color: 0x52604b,
         roughness: 0.98,
         metalness: 0.0,
       })
@@ -112,7 +119,11 @@ export class OstravaSceneManager {
       window.innerWidth / Math.max(1, window.innerHeight)
     );
 
-    this.hud = new TramHud(container, () => this.toggleCamera());
+    this.hud = new TramHud(
+      container,
+      () => this.toggleCamera(),
+      () => this.toggleDoors()
+    );
 
     this.chunkManager = new WorldChunkManager('/data/osm', {
       onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
@@ -129,6 +140,7 @@ export class OstravaSceneManager {
     this.stops = manifest.stopsSummary;
 
     const allTrackSegments = await this.chunkManager.loadAllTrackSegments();
+    this.allTracks = allTrackSegments;
     const route = extractContinuousRoute(allTrackSegments, { x: 0, z: 0 });
     this.trackPath =
       route.length >= 2
@@ -163,7 +175,7 @@ export class OstravaSceneManager {
     if (this.chunkGroups.has(key) || this.disposed) {
       return;
     }
-    const group = buildChunkGroup(key, chunk);
+    const group = buildChunkGroup(key, chunk, this.allTracks);
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
   }
@@ -181,6 +193,23 @@ export class OstravaSceneManager {
   private toggleCamera(): void {
     const mode = this.cameraController.toggleMode();
     this.tram.setCabViewVisibility(mode === 'cab');
+  }
+
+  private toggleDoors(): void {
+    if (this.doorsOpen) {
+      this.doorsOpen = false;
+      this.doorHint = '';
+      this.tram.setDoorsOpen(false);
+      return;
+    }
+    if (Math.abs(this.tramState.speed) >= 0.35) {
+      this.doorHint = 'Zastavte tramvaj před otevřením dveří';
+      this.doorHintUntilMs = performance.now() + 2500;
+      return;
+    }
+    this.doorsOpen = true;
+    this.doorHint = '';
+    this.tram.setDoorsOpen(true);
   }
 
   private readonly onResize = (): void => {
@@ -207,6 +236,11 @@ export class OstravaSceneManager {
       case 'KeyC':
         if (!ev.repeat) {
           this.toggleCamera();
+        }
+        break;
+      case 'KeyE':
+        if (!ev.repeat) {
+          this.toggleDoors();
         }
         break;
     }
@@ -241,7 +275,15 @@ export class OstravaSceneManager {
       accelerate: this.controls.accelerate,
       brakeOrReverse: this.controls.brakeOrReverse,
       emergencyBrake: this.controls.emergencyBrake,
+      doorsOpen: this.doorsOpen,
     };
+
+    if (this.doorsOpen && (this.controls.accelerate || this.controls.brakeOrReverse)) {
+      this.doorHint = 'Zavřete dveře (E) před odjezdem';
+      this.doorHintUntilMs = nowMs + 1800;
+    } else if (nowMs > this.doorHintUntilMs) {
+      this.doorHint = '';
+    }
 
     this.tramState = stepTramPhysics(
       this.tramState,
@@ -265,6 +307,13 @@ export class OstravaSceneManager {
     const speedKmh = Math.abs(this.tramState.speed) * 3.6;
     const nearest = findNearestStop(pose.joint.x, pose.joint.z, this.stops);
     const stopName = nearest?.name ?? 'Náměstí Republiky';
+    const announcement = computeStopAnnouncement(
+      this.trackPath,
+      this.tramState.distance,
+      this.tramState.speed,
+      this.stops,
+      this.doorsOpen
+    );
     const cameraMode = this.cameraController.getMode();
     const loadedChunks = this.chunkManager.getLoadedCount();
 
@@ -276,6 +325,10 @@ export class OstravaSceneManager {
       throttle: this.tramState.throttle,
       emergencyBrake: this.tramState.emergencyBrake,
       loadedChunks,
+      doorsOpen: this.doorsOpen,
+      announcementText: announcement.announcementText,
+      atStop: announcement.atStop,
+      hintText: this.doorHint,
     });
 
     window.__TRAM_SIM__ = {
@@ -284,6 +337,8 @@ export class OstravaSceneManager {
       cameraMode,
       loadedChunks,
       trackLengthMeters: Math.round(this.trackPath.totalLength),
+      doorsOpen: this.doorsOpen,
+      announcementText: announcement.announcementText,
     };
 
     this.renderer.render(this.scene, this.cameraController.camera);

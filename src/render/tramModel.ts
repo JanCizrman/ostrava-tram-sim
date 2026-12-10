@@ -11,6 +11,9 @@ export class StadlerTangoNF2 {
   private readonly rearSection = new THREE.Group();
   private readonly jointSection = new THREE.Group();
   private readonly frontWindshield: THREE.Mesh;
+  private readonly doorPanels: { mesh: THREE.Mesh; baseX: number; side: number }[] = [];
+  private readonly doorClosedMat: THREE.MeshStandardMaterial;
+  private readonly doorOpenMat: THREE.MeshStandardMaterial;
 
   constructor() {
     this.root.name = 'stadler-tango-nf2';
@@ -56,6 +59,18 @@ export class StadlerTangoNF2 {
       color: 0xf59e0b,
       emissive: 0xd97706,
       emissiveIntensity: 1.0,
+    });
+    this.doorClosedMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.25,
+      metalness: 0.4,
+    });
+    this.doorOpenMat = new THREE.MeshStandardMaterial({
+      color: 0x22c55e,
+      emissive: 0x16a34a,
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
+      metalness: 0.3,
     });
 
     const buildSection = (isFront: boolean): { section: THREE.Group; windshield: THREE.Mesh } => {
@@ -151,6 +166,20 @@ export class StadlerTangoNF2 {
         sec.add(lamp);
       }
 
+      // Side passenger door strips (2 per side)
+      for (const side of [-1, 1]) {
+        const baseX = side * (width * 0.5 + 0.025);
+        for (const dz of [-2.4, 2.2]) {
+          const doorMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(0.03, 1.95, 1.25),
+            this.doorClosedMat
+          );
+          doorMesh.position.set(baseX, 1.56, dz);
+          sec.add(doorMesh);
+          this.doorPanels.push({ mesh: doorMesh, baseX, side });
+        }
+      }
+
       // Pantograph on front car roof
       if (isFront) {
         const pantoBase = new THREE.Mesh(
@@ -210,5 +239,14 @@ export class StadlerTangoNF2 {
 
   setCabViewVisibility(isCabView: boolean): void {
     this.frontWindshield.visible = !isCabView;
+  }
+
+  setDoorsOpen(open: boolean): void {
+    const mat = open ? this.doorOpenMat : this.doorClosedMat;
+    const offset = open ? 0.06 : 0;
+    for (const panel of this.doorPanels) {
+      panel.mesh.material = mat;
+      panel.mesh.position.x = panel.baseX + panel.side * offset;
+    }
   }
 }

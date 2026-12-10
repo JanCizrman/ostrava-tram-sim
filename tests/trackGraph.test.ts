@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   TrackPath,
+  computeStopAnnouncement,
   extractContinuousRoute,
   findNearestStop,
   type RawTrackSegment,
@@ -84,5 +85,34 @@ describe('trackGraph', () => {
       name: 'Náměstí Republiky',
       distanceMeters: 4,
     });
+  });
+
+  it('computes Czech next-stop announcements along the route', () => {
+    const path = new TrackPath(
+      [
+        { x: 0, z: 0 },
+        { x: 0, z: 300 },
+      ],
+      0
+    );
+    const stops: StopPoint[] = [
+      { id: 1, name: 'Náměstí Republiky', x: 2.5, z: 40 },
+      { id: 2, name: 'Karolina', x: 2.5, z: 220 },
+    ];
+
+    const approaching = computeStopAnnouncement(path, 100, 8, stops, false);
+    expect(approaching.atStop).toBe(false);
+    expect(approaching.nextStopName).toBe('Karolina');
+    expect(approaching.nextStopDistanceMeters).toBe(120);
+    expect(approaching.announcementText).toContain('Příští zastávka: Karolina');
+
+    const atStopClosed = computeStopAnnouncement(path, 42, 0, stops, false);
+    expect(atStopClosed.atStop).toBe(true);
+    expect(atStopClosed.currentStopName).toBe('Náměstí Republiky');
+    expect(atStopClosed.announcementText).toContain('Příští: Karolina');
+
+    const atStopOpen = computeStopAnnouncement(path, 42, 0, stops, true);
+    expect(atStopOpen.atStop).toBe(true);
+    expect(atStopOpen.announcementText).toContain('nástup a výstup');
   });
 });
