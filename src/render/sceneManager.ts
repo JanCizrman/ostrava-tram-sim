@@ -9,12 +9,17 @@ import {
   createInitialNetworkTramState,
   findNearestStop,
   formatHeadlightLabel,
+  formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  getControllerNotchSpec,
+  loadKeyBindings,
   nextHeadlightMode,
   nextTimeOfDay,
   resolveDpoLineShift,
+  stepControllerNotch,
   type HeadlightMode,
+  type KeyBindingMap,
   type NetworkTramState,
   type StopPoint,
   type TimeOfDay,
@@ -28,7 +33,7 @@ import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
 import { TramHud, type DriveMode } from './hud.ts';
-import { DpoLineMenu, type LineMenuSelection } from './lineMenu.ts';
+import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from './minimap.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
@@ -41,6 +46,8 @@ declare global {
       speedLimitKmh: number;
       overspeed: boolean;
       controller: number;
+      controllerNotchIndex: number;
+      controllerNotchCode: string;
       comfort: number;
       passengerCount: number;
       driverScore: number;
@@ -90,7 +97,7 @@ export class OstravaSceneManager {
   private readonly tram: StadlerTangoNF2;
   private readonly cameraController: TramCameraController;
   private readonly hud: TramHud;
-  private readonly lineMenu: DpoLineMenu;
+  private readonly mainMenu: MainMenu;
   private readonly minimap: TramMinimap;
   private readonly chunkManager: WorldChunkManager;
   private readonly audio = new TramAudioEngine();
@@ -116,15 +123,14 @@ export class OstravaSceneManager {
 
   private tramState!: NetworkTramState;
   private lastDoorPhase: 'closed' | 'open' | 'closing' = 'closed';
+  private controllerNotchIndex = 0;
+  private keyBindings: KeyBindingMap;
+  private hasStartedShift = false;
   private statusHint = '';
   private statusHintUntilMs = 0;
   private readonly controls: {
-    accelerate: boolean;
-    brakeOrReverse: boolean;
     emergencyBrake: boolean;
   } = {
-    accelerate: false,
-    brakeOrReverse: false,
     emergencyBrake: false,
   };
 
@@ -192,6 +198,7 @@ export class OstravaSceneManager {
       window.innerWidth / Math.max(1, window.innerHeight)
     );
 
+    this.keyBindings = loadKeyBindings(this.getSafeLocalStorage());
     this.hud = new TramHud(container, {
       onToggleCamera: () => this.toggleCamera(),
       onToggleDoors: () => this.toggleDoors(),
@@ -204,13 +211,31 @@ export class OstravaSceneManager {
       onCycleTimeOfDay: () => this.cycleTimeOfDay(),
       onCycleHeadlights: () => this.cycleHeadlights(),
     });
+    this.hud.setKeyBindings(this.keyBindings);
 
     this.minimap = new TramMinimap(container);
-    this.lineMenu = new DpoLineMenu(container, {
-      onStartShift: (sel) => void this.startLineShift(sel),
-      onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
-      onSelectTimeOfDay: (time) => this.applyTimeOfDay(time),
-    });
+    this.mainMenu = new MainMenu(
+      container,
+      {
+        keyBindings: this.keyBindings,
+        volume01: this.audio.getMasterVolume(),
+        timeOfDay: this.timeOfDay,
+      },
+      {
+        onStartShift: (sel) => void this.startLineShift(sel),
+        onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
+        onSelectTimeOfDay: (time) => this.applyTimeOfDay(time),
+        onKeyBindingsChange: (bindings) => {
+          this.keyBindings = { ...bindings };
+          this.hud.setKeyBindings(this.keyBindings);
+        },
+        onVolumeChange: (vol01) => this.audio.setMasterVolume(vol01),
+        onTestBell: () => {
+          this.audio.unlock();
+          this.audio.playBell();
+        },
+      }
+    );
 
     this.chunkManager = new WorldChunkManager(
       '/data/osm',
@@ -305,7 +330,15 @@ export class OstravaSceneManager {
     this.loop(this.lastTimeMs);
   }
 
-  private async startLineShift(selection: LineMenuSelection): Promise<void> {
+  private getSafeLocalStorage(): Storage | null {
+    try {
+      return typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async startLineShift(selection: MainMenuStartSelection): Promise<void> {
     this.audio.unlock();
     if (!this.trackNetwork) return;
 
@@ -320,6 +353,8 @@ export class OstravaSceneManager {
     this.activeBuseDestination = shift.buseDestination;
 
     this.tramState = createInitialNetworkTramState(shift.spawnPosition, 24);
+    this.controllerNotchIndex = 0;
+    this.controls.emergencyBrake = false;
     this.lastDoorPhase = 'closed';
     this.tram.setDoorsOpen(false);
     this.tram.setBuseDisplay(shift.lineNumber, shift.buseDestination);
@@ -330,13 +365,11 @@ export class OstravaSceneManager {
         : this.trackNetwork.getOrderedActiveRouteStops(shift.spawnPosition, this.stops);
     this.timetable.resetShift(shift.lineLabel, ordered);
 
+    this.driveMode = selection.driveMode;
     this.reachableStops = this.trackNetwork.getReachableStops(shift.spawnPosition, this.stops);
     if (shift.targetStop) {
       const match = this.reachableStops.find((s) => s.name === shift.targetStop!.name);
       this.selectedDestinationName = match?.name ?? shift.targetStop.name;
-      if (match) {
-        this.driveMode = 'navigation';
-      }
     }
     this.hud.setDestinations(
       this.reachableStops.map((s) => s.name),
@@ -349,7 +382,8 @@ export class OstravaSceneManager {
     this.cameraController.update(pose);
 
     this.applyTimeOfDay(selection.timeOfDay);
-    this.lineMenu.markStarted();
+    this.hasStartedShift = true;
+    this.mainMenu.markStarted();
 
     await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
     this.syncAiRoads();
@@ -361,9 +395,10 @@ export class OstravaSceneManager {
 
   private toggleMenu(): void {
     this.audio.unlock();
-    this.lineMenu.setVisible(!this.lineMenu.isVisible());
-    this.controls.accelerate = false;
-    this.controls.brakeOrReverse = false;
+    if (this.mainMenu.isVisible() && !this.hasStartedShift) {
+      return;
+    }
+    this.mainMenu.setVisible(!this.mainMenu.isVisible());
     this.controls.emergencyBrake = false;
   }
 
@@ -382,7 +417,7 @@ export class OstravaSceneManager {
 
   private applyTimeOfDay(time: TimeOfDay): void {
     this.timeOfDay = time;
-    this.lineMenu.setTimeOfDay(time);
+    this.mainMenu.setTimeOfDay(time);
     const preset = LIGHTING_PRESETS[time];
 
     this.scene.background = new THREE.Color(preset.skyHex);
@@ -590,77 +625,96 @@ export class OstravaSceneManager {
     this.cameraController.setAspect(width / height);
   };
 
+  private isFallbackCodeUnbound(code: string): boolean {
+    return !Object.values(this.keyBindings).includes(code);
+  }
+
   private readonly onKeyDown = (ev: KeyboardEvent): void => {
     this.audio.unlock();
-    switch (ev.code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        this.controls.accelerate = true;
-        break;
-      case 'KeyS':
-      case 'ArrowDown':
-        this.controls.brakeOrReverse = true;
-        break;
-      case 'Space':
-        ev.preventDefault();
-        this.controls.emergencyBrake = true;
-        break;
-      case 'KeyC':
-        if (!ev.repeat) {
-          this.toggleCamera();
+
+    if (this.mainMenu.isListeningForKey()) {
+      return;
+    }
+
+    if (ev.code === 'Escape') {
+      if (!ev.repeat) {
+        this.toggleMenu();
+      }
+      return;
+    }
+
+    if (this.mainMenu.isVisible()) {
+      return;
+    }
+
+    const kb = this.keyBindings;
+    const isUp = ev.code === kb.controllerUp || (ev.code === 'ArrowUp' && this.isFallbackCodeUnbound('ArrowUp'));
+    const isDown =
+      ev.code === kb.controllerDown || (ev.code === 'ArrowDown' && this.isFallbackCodeUnbound('ArrowDown'));
+    const isNeutral =
+      ev.code === kb.controllerNeutral || (ev.code === 'KeyX' && this.isFallbackCodeUnbound('KeyX'));
+
+    if (isUp) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        if (this.lastDoorPhase !== 'closed') {
+          this.setTemporaryHint(
+            `Zavřete dveře (${formatKeyCodeLabel(kb.toggleDoors)}) před odjezdem`,
+            1800
+          );
+          return;
         }
-        break;
-      case 'KeyE':
-        if (!ev.repeat) {
-          this.toggleDoors();
-        }
-        break;
-      case 'KeyG':
-        if (!ev.repeat) {
-          this.toggleNextSwitch();
-        }
-        break;
-      case 'KeyH':
-        if (!ev.repeat) {
-          this.ringBell();
-        }
-        break;
-      case 'KeyM':
-        if (!ev.repeat) {
-          this.toggleMinimap();
-        }
-        break;
-      case 'KeyN':
-        if (!ev.repeat) {
-          this.cycleTimeOfDay();
-        }
-        break;
-      case 'KeyL':
-        if (!ev.repeat) {
-          this.cycleHeadlights();
-        }
-        break;
-      case 'Escape':
-        if (!ev.repeat) {
-          this.toggleMenu();
-        }
-        break;
+        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_up');
+      }
+      return;
+    }
+
+    if (isDown) {
+      ev.preventDefault();
+      if (!ev.repeat) {
+        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_down');
+      }
+      return;
+    }
+
+    if (isNeutral) {
+      if (!ev.repeat) {
+        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'coast_neutral');
+      }
+      return;
+    }
+
+    if (ev.code === kb.emergencyBrake) {
+      ev.preventDefault();
+      this.controls.emergencyBrake = true;
+      this.controllerNotchIndex = 0;
+      return;
+    }
+
+    if (ev.repeat) {
+      return;
+    }
+
+    if (ev.code === kb.toggleCamera) {
+      this.toggleCamera();
+    } else if (ev.code === kb.toggleDoors) {
+      this.toggleDoors();
+    } else if (ev.code === kb.toggleSwitch) {
+      this.toggleNextSwitch();
+    } else if (ev.code === kb.ringBell) {
+      this.ringBell();
+    } else if (ev.code === kb.toggleMinimap) {
+      this.toggleMinimap();
+    } else if (ev.code === kb.cycleTimeOfDay) {
+      this.cycleTimeOfDay();
+    } else if (ev.code === kb.cycleHeadlights) {
+      this.cycleHeadlights();
     }
   };
 
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
-    switch (ev.code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        this.controls.accelerate = false;
-        break;
-      case 'KeyS':
-      case 'ArrowDown':
-        this.controls.brakeOrReverse = false;
-        break;
-      case 'Space':
-        this.controls.emergencyBrake = false;
-        break;
+    if (ev.code === this.keyBindings.emergencyBrake) {
+      this.controls.emergencyBrake = false;
     }
   };
 
@@ -672,21 +726,25 @@ export class OstravaSceneManager {
 
     const rawDt = (nowMs - this.lastTimeMs) / 1000;
     this.lastTimeMs = nowMs;
-    const menuOpen = this.lineMenu.isVisible();
+    const menuOpen = this.mainMenu.isVisible();
     const dt = menuOpen ? 0 : rawDt;
 
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
+    if (doorsOpenNow && this.controllerNotchIndex > 0) {
+      this.controllerNotchIndex = 0;
+    }
+
+    const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
     const currentControls: TramControls = {
-      accelerate: this.controls.accelerate,
-      brakeOrReverse: this.controls.brakeOrReverse,
+      accelerate: false,
+      brakeOrReverse: false,
       emergencyBrake: this.controls.emergencyBrake,
+      targetController: notchSpec.value,
       doorsOpen: doorsOpenNow,
       passengerCount: this.tramState.passengerCount,
     };
 
-    if (doorsOpenNow && (this.controls.accelerate || this.controls.brakeOrReverse)) {
-      this.setTemporaryHint('Zavřete dveře (E) před odjezdem', 1800);
-    } else if (nowMs > this.statusHintUntilMs) {
+    if (nowMs > this.statusHintUntilMs) {
       this.statusHint = '';
     }
 
@@ -736,8 +794,8 @@ export class OstravaSceneManager {
     );
     if (tt.doorPhase !== this.lastDoorPhase) {
       this.lastDoorPhase = tt.doorPhase;
-      this.tram.setDoorsOpen(tt.doorPhase === 'open');
     }
+    this.tram.updateDoors(dt, tt.doorPhase);
     this.tramState = {
       ...this.tramState,
       passengerCount: tt.passengerCount,
@@ -825,7 +883,10 @@ export class OstravaSceneManager {
       speedLimitKmh: this.tramState.speedLimitKmh,
       overspeed: this.tramState.overspeed,
       inSwitchOrCurveZone: this.tramState.inSwitchOrCurveZone,
+      upcomingSpeedLimit: this.tramState.upcomingSpeedLimit,
+      speedLimitGraceActive: this.tramState.speedLimitGraceRemainingSec > 0,
       controller: this.tramState.controller,
+      controllerNotchIndex: this.controllerNotchIndex,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
       comfort: this.tramState.comfort,
       passengerCount: tt.passengerCount,
@@ -871,6 +932,8 @@ export class OstravaSceneManager {
       speedLimitKmh: this.tramState.speedLimitKmh,
       overspeed: this.tramState.overspeed,
       controller: Math.round(this.tramState.controller * 100) / 100,
+      controllerNotchIndex: this.controllerNotchIndex,
+      controllerNotchCode: notchSpec.code,
       comfort: Math.round(this.tramState.comfort),
       passengerCount: tt.passengerCount,
       driverScore: tt.driverScore,
@@ -922,7 +985,7 @@ export class OstravaSceneManager {
     this.cameraController.dispose();
     this.hud.dispose();
     this.minimap.dispose();
-    this.lineMenu.dispose();
+    this.mainMenu.dispose();
     this.switchVisuals?.dispose();
     this.signalVisuals?.dispose();
     this.aiTrafficVisuals?.dispose();

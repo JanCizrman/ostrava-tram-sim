@@ -21,3 +21,4 @@ export * from './aiTraffic.ts';
 export * from './dpoLines.ts';
 export * from './minimapMath.ts';
 export * from './lightingPresets.ts';
+export * from './keybindings.ts';

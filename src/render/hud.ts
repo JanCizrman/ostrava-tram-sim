@@ -1,13 +1,19 @@
 import {
+  CONTROLLER_NOTCHES,
+  DEFAULT_KEY_BINDINGS,
   LIGHTING_PRESETS,
   formatHeadlightLabel,
+  formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
   formatTramSignalLabel,
+  getControllerNotchSpec,
   type DoorPhase,
   type HeadlightMode,
+  type KeyBindingMap,
   type StopCyclePhase,
   type TimeOfDay,
+  type UpcomingSpeedLimitInfo,
   type UpcomingSwitchInfo,
   type UpcomingTramSignal,
 } from '../core/index.ts';
@@ -20,7 +26,10 @@ export interface HudSnapshot {
   readonly speedLimitKmh: number;
   readonly overspeed: boolean;
   readonly inSwitchOrCurveZone: boolean;
+  readonly upcomingSpeedLimit: UpcomingSpeedLimitInfo | null;
+  readonly speedLimitGraceActive: boolean;
   readonly controller: number;
+  readonly controllerNotchIndex: number;
   readonly magneticBrakeActive: boolean;
   readonly comfort: number;
   readonly passengerCount: number;
@@ -75,6 +84,7 @@ export class TramHud {
   private readonly speedEl: HTMLElement;
   private readonly speedLimitEl: HTMLElement;
   private readonly speedLimitTagEl: HTMLElement;
+  private readonly upcomingLimitEl: HTMLElement;
   private readonly cameraEl: HTMLElement;
   private readonly chunksBadgeEl: HTMLElement;
   private readonly doorsBadgeEl: HTMLElement;
@@ -82,6 +92,7 @@ export class TramHud {
   private readonly controllerPctEl: HTMLElement;
   private readonly controllerPosEl: HTMLElement;
   private readonly controllerNegEl: HTMLElement;
+  private readonly controllerNotchRowEl: HTMLElement;
   private readonly comfortEl: HTMLElement;
   private readonly passengersEl: HTMLElement;
   private readonly scoreEl: HTMLElement;
@@ -109,6 +120,7 @@ export class TramHud {
   private readonly navHintEl: HTMLElement;
   private readonly stopEl: HTMLElement;
   private readonly hintEl: HTMLElement;
+  private readonly shortcutsEl: HTMLElement;
   private readonly camBtn: HTMLButtonElement;
   private readonly doorsBtn: HTMLButtonElement;
   private readonly switchBtn: HTMLButtonElement;
@@ -117,6 +129,7 @@ export class TramHud {
   private readonly mapBtn: HTMLButtonElement;
   private readonly timeBtn: HTMLButtonElement;
   private readonly lightsBtn: HTMLButtonElement;
+  private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
     this.root = document.createElement('div');
@@ -138,18 +151,24 @@ export class TramHud {
       'box-sizing:border-box',
     ].join(';');
 
+    const tickMarksHtml = CONTROLLER_NOTCHES.map((n) => {
+      const leftPct = ((n.value + 1) * 50).toFixed(2);
+      const isCenter = n.index === 0;
+      return `<div style="position:absolute;left:${leftPct}%;top:0;bottom:0;width:${isCenter ? '2px' : '1px'};margin-left:${isCenter ? '-1px' : '0'};background:${isCenter ? 'rgba(248,250,252,0.72)' : 'rgba(248,250,252,0.28)'};z-index:2;"></div>`;
+    }).join('');
+
     this.root.innerHTML = `
-      <div data-role="hud-panel" style="width:366px;max-width:calc(100vw - 32px);padding:13px 16px;border-radius:14px;background:rgba(15,23,42,0.89);backdrop-filter:blur(10px);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.44);box-sizing:border-box;">
-        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;">
-          <span style="font-size:0.72rem;letter-spacing:0.06em;text-transform:uppercase;color:#38bdf8;font-weight:700;">DPO Ostrava • nOVA NF2</span>
-          <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">
+      <div data-role="hud-panel" style="width:376px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);overflow-y:auto;overflow-x:hidden;padding:14px 18px;border-radius:14px;background:rgba(15,23,42,0.9);backdrop-filter:blur(10px);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.44);box-sizing:border-box;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0;">
+          <span style="font-size:0.72rem;letter-spacing:0.06em;text-transform:uppercase;color:#38bdf8;font-weight:700;min-width:0;">DPO Ostrava • nOVA NF2</span>
+          <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;flex-shrink:0;">
             <span data-role="chunks-badge" style="font-size:0.68rem;color:#94a3b8;font-variant-numeric:tabular-nums;">3×3: 0</span>
             <span data-role="camera" style="font-size:0.72rem;color:#cbd5e1;">Volná kamera</span>
           </span>
         </div>
 
-        <div style="margin:6px 0 8px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
-          <div style="display:flex;align-items:center;gap:10px;">
+        <div style="margin:6px 0 8px;display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
             <div style="display:flex;align-items:baseline;gap:5px;">
               <span data-role="speed" style="font-size:2.05rem;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:#f8fafc;">0</span>
               <span style="font-size:0.88rem;color:#94a3b8;">km/h</span>
@@ -158,22 +177,24 @@ export class TramHud {
               <span data-role="speed-limit" style="width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:0.8rem;font-weight:800;font-variant-numeric:tabular-nums;background:#f8fafc;color:#0f172a;border:3px solid #ef4444;box-sizing:border-box;">50</span>
               <span data-role="speed-limit-tag" style="font-size:0.62rem;color:#94a3b8;white-space:nowrap;">Limit</span>
             </div>
+            <span data-role="upcoming-limit" style="display:none;padding:3px 7px;border-radius:6px;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.55);font-size:0.68rem;font-weight:700;color:#fde68a;white-space:nowrap;"></span>
           </div>
-          <span data-role="doors" style="padding:4px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;background:rgba(148,163,184,0.18);border:1px solid rgba(148,163,184,0.35);color:#cbd5e1;white-space:nowrap;">
+          <span data-role="doors" style="padding:4px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;background:rgba(148,163,184,0.18);border:1px solid rgba(148,163,184,0.35);color:#cbd5e1;white-space:nowrap;flex-shrink:0;">
             DVEŘE ZAVŘENY
           </span>
         </div>
 
         <div style="margin-bottom:8px;">
-          <div style="display:flex;justify-content:space-between;font-size:0.71rem;color:#94a3b8;margin-bottom:3px;">
-            <span data-role="controller-label">Řadič (výběh)</span>
-            <span data-role="controller-pct" style="font-variant-numeric:tabular-nums;font-weight:700;color:#cbd5e1;">0 %</span>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:0.71rem;color:#94a3b8;margin-bottom:4px;">
+            <span data-role="controller-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Stupňový řadič</span>
+            <span data-role="controller-pct" style="font-variant-numeric:tabular-nums;font-weight:700;color:#cbd5e1;white-space:nowrap;">Výběh • 0 %</span>
           </div>
-          <div style="position:relative;height:7px;border-radius:99px;background:rgba(148,163,184,0.22);overflow:hidden;">
-            <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(248,250,252,0.45);z-index:2;"></div>
-            <div data-role="controller-neg" style="position:absolute;right:50%;top:0;bottom:0;width:0%;background:#f59e0b;transition:width 50ms linear;"></div>
-            <div data-role="controller-pos" style="position:absolute;left:50%;top:0;bottom:0;width:0%;background:#00b4d8;transition:width 50ms linear;"></div>
+          <div style="position:relative;height:9px;border-radius:99px;background:rgba(148,163,184,0.22);overflow:hidden;">
+            ${tickMarksHtml}
+            <div data-role="controller-neg" style="position:absolute;right:50%;top:0;bottom:0;width:0%;background:#f59e0b;transition:width 65ms linear;"></div>
+            <div data-role="controller-pos" style="position:absolute;left:50%;top:0;bottom:0;width:0%;background:#00b4d8;transition:width 65ms linear;"></div>
           </div>
+          <div data-role="controller-notches" style="display:flex;justify-content:space-between;gap:2px;margin-top:4px;font-size:0.62rem;font-variant-numeric:tabular-nums;color:#64748b;"></div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;font-size:0.72rem;">
@@ -251,14 +272,8 @@ export class TramHud {
         <div data-role="hint" style="display:none;margin-top:5px;font-size:0.74rem;font-weight:600;color:#fca5a5;"></div>
       </div>
 
-      <div style="max-width:calc(100vw - 32px);display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 13px;border-radius:10px;background:rgba(15,23,42,0.8);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,0.24);font-size:0.76rem;color:#cbd5e1;box-sizing:border-box;">
-        <span><b>W / ↑</b> tah</span>
-        <span><b>S / ↓</b> brzda</span>
-        <span><b>Mezerník</b> mag. brzda</span>
-        <span><b>E</b> dveře</span>
-        <span><b>G</b> výhybka</span>
-        <span><b>H</b> zvonek</span>
-        <span><b>C</b> kamera</span>
+      <div style="max-width:calc(100vw - 32px);display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 13px;border-radius:10px;background:rgba(15,23,42,0.84);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,0.24);font-size:0.76rem;color:#cbd5e1;box-sizing:border-box;">
+        <span data-role="hud-shortcuts" style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;"></span>
         <button type="button" data-role="bell-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(244,114,182,0.5);background:rgba(219,39,119,0.2);color:#fce7f3;font-size:0.74rem;font-weight:600;">
           Zvonek (H)
         </button>
@@ -281,7 +296,7 @@ export class TramHud {
           Světla (L)
         </button>
         <button type="button" data-role="menu-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(167,139,250,0.55);background:rgba(109,40,217,0.25);color:#ede9fe;font-size:0.74rem;font-weight:600;">
-          Linky (Esc)
+          Menu (Esc)
         </button>
       </div>
     `;
@@ -290,6 +305,7 @@ export class TramHud {
     this.speedEl = this.root.querySelector('[data-role="speed"]')!;
     this.speedLimitEl = this.root.querySelector('[data-role="speed-limit"]')!;
     this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
+    this.upcomingLimitEl = this.root.querySelector('[data-role="upcoming-limit"]')!;
     this.cameraEl = this.root.querySelector('[data-role="camera"]')!;
     this.chunksBadgeEl = this.root.querySelector('[data-role="chunks-badge"]')!;
     this.doorsBadgeEl = this.root.querySelector('[data-role="doors"]')!;
@@ -297,6 +313,7 @@ export class TramHud {
     this.controllerPctEl = this.root.querySelector('[data-role="controller-pct"]')!;
     this.controllerPosEl = this.root.querySelector('[data-role="controller-pos"]')!;
     this.controllerNegEl = this.root.querySelector('[data-role="controller-neg"]')!;
+    this.controllerNotchRowEl = this.root.querySelector('[data-role="controller-notches"]')!;
     this.comfortEl = this.root.querySelector('[data-role="comfort"]')!;
     this.passengersEl = this.root.querySelector('[data-role="passengers"]')!;
     this.scoreEl = this.root.querySelector('[data-role="score"]')!;
@@ -324,6 +341,7 @@ export class TramHud {
     this.navHintEl = this.root.querySelector('[data-role="nav-hint"]')!;
     this.stopEl = this.root.querySelector('[data-role="stop"]')!;
     this.hintEl = this.root.querySelector('[data-role="hint"]')!;
+    this.shortcutsEl = this.root.querySelector('[data-role="hud-shortcuts"]')!;
     this.camBtn = this.root.querySelector('[data-role="cam-btn"]')!;
     this.doorsBtn = this.root.querySelector('[data-role="doors-btn"]')!;
     this.switchBtn = this.root.querySelector('[data-role="switch-btn"]')!;
@@ -332,6 +350,8 @@ export class TramHud {
     this.mapBtn = this.root.querySelector('[data-role="map-btn"]')!;
     this.timeBtn = this.root.querySelector('[data-role="time-btn"]')!;
     this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
+
+    this.setKeyBindings(this.keyBindings);
 
     this.camBtn.addEventListener('click', callbacks.onToggleCamera);
     this.doorsBtn.addEventListener('click', callbacks.onToggleDoors);
@@ -347,6 +367,26 @@ export class TramHud {
       callbacks.onSelectDestination(this.destSelectEl.value);
       this.destSelectEl.blur();
     });
+  }
+
+  setKeyBindings(bindings: KeyBindingMap): void {
+    this.keyBindings = { ...bindings };
+    const k = (id: keyof KeyBindingMap): string => formatKeyCodeLabel(this.keyBindings[id]);
+    this.shortcutsEl.innerHTML = [
+      `<span><b>${k('controllerUp')}</b> krok +</span>`,
+      `<span><b>${k('controllerDown')}</b> krok −</span>`,
+      `<span><b>${k('controllerNeutral')}</b> výběh 0 %</span>`,
+      `<span><b>${k('emergencyBrake')}</b> mag. brzda</span>`,
+      `<span><b>${k('toggleDoors')}</b> dveře</span>`,
+      `<span><b>${k('toggleSwitch')}</b> výhybka</span>`,
+      `<span><b>${k('ringBell')}</b> zvonek</span>`,
+      `<span><b>${k('toggleCamera')}</b> kamera</span>`,
+    ].join('');
+
+    this.bellBtn.textContent = `Zvonek (${k('ringBell')})`;
+    this.switchBtn.textContent = `Výhybka (${k('toggleSwitch')})`;
+    this.doorsBtn.textContent = `Dveře (${k('toggleDoors')})`;
+    this.camBtn.textContent = `Kamera (${k('toggleCamera')})`;
   }
 
   setDestinations(stopNames: readonly string[], selectedName: string | null): void {
@@ -373,12 +413,31 @@ export class TramHud {
       this.speedLimitEl.style.borderColor = '#fca5a5';
       this.speedLimitTagEl.textContent = 'PŘEKROČENO!';
       this.speedLimitTagEl.style.color = '#fca5a5';
+    } else if (snapshot.speedLimitGraceActive) {
+      this.speedLimitEl.style.background = '#f8fafc';
+      this.speedLimitEl.style.color = '#0f172a';
+      this.speedLimitEl.style.borderColor = '#f59e0b';
+      this.speedLimitTagEl.textContent = 'Ochranná lhůta';
+      this.speedLimitTagEl.style.color = '#fcd34d';
     } else {
       this.speedLimitEl.style.background = '#f8fafc';
       this.speedLimitEl.style.color = '#0f172a';
       this.speedLimitEl.style.borderColor = '#ef4444';
-      this.speedLimitTagEl.textContent = snapshot.inSwitchOrCurveZone ? 'Výhybka/oblouk' : 'Limit';
+      this.speedLimitTagEl.textContent = snapshot.inSwitchOrCurveZone
+        ? snapshot.speedLimitKmh <= 15
+          ? 'Výhybka/ostrý'
+          : 'Oblouk'
+        : 'Limit';
       this.speedLimitTagEl.style.color = snapshot.inSwitchOrCurveZone ? '#fbbf24' : '#94a3b8';
+    }
+
+    if (snapshot.upcomingSpeedLimit) {
+      const u = snapshot.upcomingSpeedLimit;
+      const reasonTxt = u.reason === 'switch' ? 'výh.' : 'obl.';
+      this.upcomingLimitEl.style.display = 'inline-block';
+      this.upcomingLimitEl.textContent = `↓ ${u.limitKmh} km/h za ${u.distanceMeters} m (${reasonTxt})`;
+    } else {
+      this.upcomingLimitEl.style.display = 'none';
     }
 
     this.cameraEl.textContent =
@@ -402,35 +461,52 @@ export class TramHud {
       this.doorsBadgeEl.style.color = '#cbd5e1';
     }
 
-    // Bipolar controller bar (-100%..+100%)
-    const ctrlPct = Math.round(snapshot.controller * 100);
+    // Bipolar stepped controller bar (-100%..+100%, 9 discrete notches)
+    const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);
+    const barPct = Math.round(snapshot.controller * 100);
     if (snapshot.magneticBrakeActive) {
       this.controllerLabelEl.textContent = 'Elektromagnetická brzda';
-      this.controllerPctEl.textContent = 'MAG -100 %';
+      this.controllerPctEl.textContent = 'MAG • -100 %';
       this.controllerPctEl.style.color = '#fca5a5';
       this.controllerNegEl.style.width = '50%';
       this.controllerNegEl.style.background = '#ef4444';
       this.controllerPosEl.style.width = '0%';
-    } else if (ctrlPct > 0) {
+    } else if (notch.index > 0 || barPct > 0) {
       this.controllerLabelEl.textContent = 'Řadič — tah motorů';
-      this.controllerPctEl.textContent = `+${ctrlPct} %`;
+      this.controllerPctEl.textContent = notch.index > 0 ? notch.displayLabel : `+${barPct} %`;
       this.controllerPctEl.style.color = '#7dd3fc';
-      this.controllerPosEl.style.width = `${Math.min(50, (ctrlPct / 100) * 50)}%`;
+      const activeWidth = notch.index > 0 ? Math.abs(notch.value) * 50 : Math.min(50, (barPct / 100) * 50);
+      this.controllerPosEl.style.width = `${activeWidth}%`;
       this.controllerNegEl.style.width = '0%';
-    } else if (ctrlPct < 0) {
-      this.controllerLabelEl.textContent = 'Řadič — brzda / zpět';
-      this.controllerPctEl.textContent = `${ctrlPct} %`;
+    } else if (notch.index < 0 || barPct < 0) {
+      this.controllerLabelEl.textContent = 'Řadič — EDB brzda';
+      this.controllerPctEl.textContent = notch.index < 0 ? notch.displayLabel : `${barPct} %`;
       this.controllerPctEl.style.color = '#fcd34d';
-      this.controllerNegEl.style.width = `${Math.min(50, (Math.abs(ctrlPct) / 100) * 50)}%`;
+      const activeWidth = notch.index < 0 ? Math.abs(notch.value) * 50 : Math.min(50, (Math.abs(barPct) / 100) * 50);
+      this.controllerNegEl.style.width = `${activeWidth}%`;
       this.controllerNegEl.style.background = '#f59e0b';
       this.controllerPosEl.style.width = '0%';
     } else {
-      this.controllerLabelEl.textContent = 'Řadič — výběh';
-      this.controllerPctEl.textContent = '0 %';
+      this.controllerLabelEl.textContent = 'Stupňový řadič';
+      this.controllerPctEl.textContent = 'Výběh • 0 %';
       this.controllerPctEl.style.color = '#cbd5e1';
       this.controllerPosEl.style.width = '0%';
       this.controllerNegEl.style.width = '0%';
     }
+
+    this.controllerNotchRowEl.innerHTML = CONTROLLER_NOTCHES.map((n) => {
+      const isActive = !snapshot.magneticBrakeActive && n.index === notch.index;
+      const color = isActive
+        ? n.index > 0
+          ? '#38bdf8'
+          : n.index < 0
+            ? '#fbbf24'
+            : '#f8fafc'
+        : '#64748b';
+      const bg = isActive ? 'rgba(56,189,248,0.16)' : 'transparent';
+      const weight = isActive ? '800' : '500';
+      return `<span style="padding:1px 4px;border-radius:4px;background:${bg};color:${color};font-weight:${weight};">${n.index === 0 ? '0' : n.code}</span>`;
+    }).join('');
 
     // Comfort, passengers, score
     const comfortInt = Math.round(snapshot.comfort);
@@ -584,9 +660,12 @@ export class TramHud {
       this.stopEl.textContent = `Nejbližší zastávka: ${snapshot.stopName}`;
     }
 
-    this.mapBtn.textContent = snapshot.minimapVisible ? 'Mapa ON (M)' : 'Mapa OFF (M)';
-    this.timeBtn.textContent = `${LIGHTING_PRESETS[snapshot.timeOfDay].label} (N)`;
-    this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (L)`;
+    const keyMap = this.keyBindings;
+    this.mapBtn.textContent = snapshot.minimapVisible
+      ? `Mapa ON (${formatKeyCodeLabel(keyMap.toggleMinimap)})`
+      : `Mapa OFF (${formatKeyCodeLabel(keyMap.toggleMinimap)})`;
+    this.timeBtn.textContent = `${LIGHTING_PRESETS[snapshot.timeOfDay].label} (${formatKeyCodeLabel(keyMap.cycleTimeOfDay)})`;
+    this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (${formatKeyCodeLabel(keyMap.cycleHeadlights)})`;
 
     if (snapshot.hintText) {
       this.hintEl.style.display = 'block';

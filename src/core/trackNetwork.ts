@@ -73,6 +73,19 @@ export interface NetworkTramPosition {
   readonly passedEdges: readonly DirectedEdgeRef[];
 }
 
+export interface SpeedLimitInfo {
+  readonly limitKmh: number;
+  readonly reason: 'normal' | 'switch' | 'curve';
+  readonly curveRadiusMeters: number;
+  readonly inSwitchZone: boolean;
+}
+
+export interface UpcomingSpeedLimitInfo {
+  readonly limitKmh: number;
+  readonly distanceMeters: number;
+  readonly reason: 'switch' | 'curve';
+}
+
 export interface NetworkTramState {
   readonly position: NetworkTramPosition;
   readonly speed: number;
@@ -83,18 +96,15 @@ export interface NetworkTramState {
   readonly passengerCount: number;
   readonly comfort: number;
   readonly speedLimitKmh: number;
+  readonly pendingSpeedLimitKmh: number;
+  readonly pendingSpeedLimitDurationSec: number;
+  readonly speedLimitGraceRemainingSec: number;
+  readonly upcomingSpeedLimit: UpcomingSpeedLimitInfo | null;
   readonly overspeed: boolean;
   readonly inSwitchOrCurveZone: boolean;
   readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
-}
-
-export interface SpeedLimitInfo {
-  readonly limitKmh: number;
-  readonly reason: 'normal' | 'switch' | 'curve';
-  readonly curveRadiusMeters: number;
-  readonly inSwitchZone: boolean;
 }
 
 export interface RouteStopDistance {
@@ -117,6 +127,10 @@ export function createInitialNetworkTramState(
     passengerCount,
     comfort: 100,
     speedLimitKmh: DEFAULT_TRAM_CONFIG.standardSpeedLimitKmh,
+    pendingSpeedLimitKmh: DEFAULT_TRAM_CONFIG.standardSpeedLimitKmh,
+    pendingSpeedLimitDurationSec: 0,
+    speedLimitGraceRemainingSec: 0,
+    upcomingSpeedLimit: null,
     overspeed: false,
     inSwitchOrCurveZone: false,
     magneticBrakeActive: false,
@@ -1114,38 +1128,48 @@ export class TrackNetwork {
   }
 
   computeCurveRadiusMeters(pos: NetworkTramPosition): number {
-    const normalizeAngleDelta = (delta: number): number => {
-      let a = delta;
-      while (a > Math.PI) a -= Math.PI * 2;
-      while (a < -Math.PI) a += Math.PI * 2;
-      return Math.abs(a);
-    };
+    // Smoothed Menger curvature over a sliding window of ~28 m chords (halfChord = 14 m)
+    // to eliminate raw OSM node angle spikes in normal curves.
+    const halfChord = 14;
+    const windowCenters = [-5, 0, 5];
+    let kappaSum = 0;
+    let kappaCount = 0;
 
-    const sBack = this.sampleFromPosition(pos, -8);
-    const sAhead = this.sampleFromPosition(pos, 8);
-    const sLookA = this.sampleFromPosition(pos, 4);
-    const sLookB = this.sampleFromPosition(pos, 20);
+    for (const c of windowCenters) {
+      const a = this.sampleFromPosition(pos, c - halfChord);
+      const b = this.sampleFromPosition(pos, c);
+      const dPt = this.sampleFromPosition(pos, c + halfChord);
 
-    const span1 = Math.hypot(sAhead.x - sBack.x, sAhead.z - sBack.z);
-    const d1 = normalizeAngleDelta(sAhead.heading - sBack.heading);
-    const r1 = span1 > 4 && d1 > 1e-3 ? 16 / d1 : Infinity;
+      const ab = Math.hypot(b.x - a.x, b.z - a.z);
+      const bc = Math.hypot(dPt.x - b.x, dPt.z - b.z);
+      const ac = Math.hypot(dPt.x - a.x, dPt.z - a.z);
+      if (ab < 6 || bc < 6 || ac < 8) {
+        continue;
+      }
 
-    const span2 = Math.hypot(sLookB.x - sLookA.x, sLookB.z - sLookA.z);
-    const d2 = normalizeAngleDelta(sLookB.heading - sLookA.heading);
-    const r2 = span2 > 4 && d2 > 1e-3 ? 16 / d2 : Infinity;
+      const doubleArea = Math.abs((b.x - a.x) * (dPt.z - a.z) - (b.z - a.z) * (dPt.x - a.x));
+      const kappa = (2 * doubleArea) / (ab * bc * ac);
+      kappaSum += kappa;
+      kappaCount++;
+    }
 
-    return Math.min(r1, r2);
+    if (kappaCount === 0) {
+      return Infinity;
+    }
+    const avgKappa = kappaSum / kappaCount;
+    return avgKappa > 1e-5 ? 1 / avgKappa : Infinity;
   }
 
   getSpeedLimitAtPosition(
     pos: NetworkTramPosition,
-    overrides: Partial<TramConfig> = {}
+    overrides: Partial<TramConfig> = {},
+    activeLimitKmh?: number
   ): SpeedLimitInfo {
     const cfg: TramConfig = { ...DEFAULT_TRAM_CONFIG, ...overrides };
     const curveRadiusMeters = this.computeCurveRadiusMeters(pos);
     const upcoming = this.findUpcomingSwitch(pos, 28);
 
-    if (upcoming && (upcoming.locked || upcoming.distanceMeters <= 25)) {
+    if (upcoming && (upcoming.locked || upcoming.distanceMeters <= 6)) {
       return {
         limitKmh: cfg.switchCurveSpeedLimitKmh,
         reason: 'switch',
@@ -1154,9 +1178,33 @@ export class TrackNetwork {
       };
     }
 
-    if (curveRadiusMeters < cfg.sharpCurveRadiusMeters) {
+    const sharpEnter = cfg.sharpCurveRadiusMeters;
+    const sharpExit = sharpEnter + 4;
+    const mediumEnter = cfg.mediumCurveRadiusMeters;
+    const mediumExit = mediumEnter + 6;
+
+    const isSharpCurve =
+      activeLimitKmh === cfg.switchCurveSpeedLimitKmh
+        ? curveRadiusMeters <= sharpExit
+        : curveRadiusMeters < sharpEnter;
+
+    if (isSharpCurve) {
       return {
         limitKmh: cfg.switchCurveSpeedLimitKmh,
+        reason: 'curve',
+        curveRadiusMeters,
+        inSwitchZone: false,
+      };
+    }
+
+    const isMediumCurve =
+      activeLimitKmh === cfg.mediumCurveSpeedLimitKmh
+        ? curveRadiusMeters <= mediumExit
+        : curveRadiusMeters < mediumEnter;
+
+    if (isMediumCurve) {
+      return {
+        limitKmh: cfg.mediumCurveSpeedLimitKmh,
         reason: 'curve',
         curveRadiusMeters,
         inSwitchZone: false,
@@ -1171,6 +1219,46 @@ export class TrackNetwork {
     };
   }
 
+  findUpcomingSpeedLimitReduction(
+    pos: NetworkTramPosition,
+    currentLimitKmh: number,
+    lookaheadMeters = 75,
+    overrides: Partial<TramConfig> = {}
+  ): UpcomingSpeedLimitInfo | null {
+    const cfg: TramConfig = { ...DEFAULT_TRAM_CONFIG, ...overrides };
+    let best: UpcomingSpeedLimitInfo | null = null;
+
+    if (currentLimitKmh > cfg.switchCurveSpeedLimitKmh) {
+      const sw = this.findUpcomingSwitch(pos, lookaheadMeters);
+      if (sw && !sw.locked && sw.distanceMeters > 6) {
+        best = {
+          limitKmh: cfg.switchCurveSpeedLimitKmh,
+          distanceMeters: Math.max(1, Math.round(sw.distanceMeters - 5)),
+          reason: 'switch',
+        };
+      }
+    }
+
+    const stepMeters = 6;
+    for (let d = stepMeters; d <= lookaheadMeters; d += stepMeters) {
+      const probePos = this.advancePosition(pos, d);
+      const info = this.getSpeedLimitAtPosition(probePos, overrides);
+      if (info.limitKmh < currentLimitKmh) {
+        const candidate: UpcomingSpeedLimitInfo = {
+          limitKmh: info.limitKmh,
+          distanceMeters: Math.round(d),
+          reason: info.reason === 'switch' ? 'switch' : 'curve',
+        };
+        if (!best || candidate.distanceMeters < best.distanceMeters) {
+          best = candidate;
+        }
+        break;
+      }
+    }
+
+    return best;
+  }
+
   stepTram(
     state: NetworkTramState,
     controls: TramControls,
@@ -1183,16 +1271,54 @@ export class TrackNetwork {
       return state;
     }
 
-    const limitInfo = this.getSpeedLimitAtPosition(state.position, overrides);
+    const rawInfo = this.getSpeedLimitAtPosition(state.position, overrides, state.speedLimitKmh);
+    let effectiveLimitKmh = state.speedLimitKmh;
+    let pendingSpeedLimitKmh = rawInfo.limitKmh;
+    let pendingSpeedLimitDurationSec = 0;
+    let speedLimitGraceRemainingSec = Math.max(0, state.speedLimitGraceRemainingSec - clampedDt);
+
+    if (controls.speedLimitKmh !== undefined) {
+      effectiveLimitKmh = controls.speedLimitKmh;
+      pendingSpeedLimitKmh = controls.speedLimitKmh;
+      pendingSpeedLimitDurationSec = 0;
+    } else if (rawInfo.limitKmh !== state.speedLimitKmh) {
+      const nextDuration =
+        state.pendingSpeedLimitKmh === rawInfo.limitKmh
+          ? state.pendingSpeedLimitDurationSec + clampedDt
+          : clampedDt;
+      const requiredSec = rawInfo.inSwitchZone
+        ? 0.15
+        : rawInfo.limitKmh < state.speedLimitKmh
+          ? 1.0
+          : 0.6;
+
+      if (nextDuration >= requiredSec) {
+        if (rawInfo.limitKmh < state.speedLimitKmh) {
+          speedLimitGraceRemainingSec = 2.5;
+        }
+        effectiveLimitKmh = rawInfo.limitKmh;
+        pendingSpeedLimitKmh = rawInfo.limitKmh;
+        pendingSpeedLimitDurationSec = 0;
+      } else {
+        pendingSpeedLimitKmh = rawInfo.limitKmh;
+        pendingSpeedLimitDurationSec = nextDuration;
+      }
+    }
+
     const inSwitchOrCurveZone =
-      controls.inSwitchOrCurveZone ?? limitInfo.reason !== 'normal';
+      controls.inSwitchOrCurveZone ??
+      (effectiveLimitKmh < cfg.standardSpeedLimitKmh || rawInfo.inSwitchZone);
+    const suppressOverspeedPenalty =
+      controls.suppressOverspeedPenalty ?? speedLimitGraceRemainingSec > 0;
+
     const motion = stepTramSpeed(
       state.speed,
       {
         ...controls,
         passengerCount: controls.passengerCount ?? state.passengerCount,
-        speedLimitKmh: controls.speedLimitKmh ?? limitInfo.limitKmh,
+        speedLimitKmh: effectiveLimitKmh,
         inSwitchOrCurveZone,
+        suppressOverspeedPenalty,
       },
       clampedDt,
       cfg,
@@ -1227,6 +1353,12 @@ export class TrackNetwork {
     }
 
     const nextPosition = this.advancePosition(state.position, delta);
+    const upcomingSpeedLimit = this.findUpcomingSpeedLimitReduction(
+      nextPosition,
+      effectiveLimitKmh,
+      75,
+      overrides
+    );
 
     return {
       position: nextPosition,
@@ -1238,6 +1370,10 @@ export class TrackNetwork {
       passengerCount: motion.passengerCount,
       comfort: motion.comfort,
       speedLimitKmh: motion.speedLimitKmh,
+      pendingSpeedLimitKmh,
+      pendingSpeedLimitDurationSec,
+      speedLimitGraceRemainingSec,
+      upcomingSpeedLimit,
       overspeed: motion.overspeed,
       inSwitchOrCurveZone,
       magneticBrakeActive: motion.magneticBrakeActive,

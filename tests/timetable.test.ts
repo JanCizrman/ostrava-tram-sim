@@ -136,7 +136,7 @@ describe('ShiftTimetable, stop cycle, and TrackNetwork speed limits', () => {
     expect(straightLimit.limitKmh).toBe(50);
     expect(straightLimit.reason).toBe('normal');
 
-    // Approaching switch within 25 m -> 15 km/h switch limit + comfort penalty if overspeed
+    // Approaching/entering switch -> 15 km/h switch limit + 2.5 s grace period, then comfort penalty
     const nearSwitchPos = {
       edgeId: sw.stemEdgeId,
       forward: sw.stemForward,
@@ -156,7 +156,26 @@ describe('ShiftTimetable, stop cycle, and TrackNetwork speed limits', () => {
       );
     }
     expect(state.speedLimitKmh).toBe(15);
-    expect(state.overspeed).toBe(true);
-    expect(state.comfort).toBeLessThan(100);
+    // Protected by 2.5s grace period immediately after entering lower limit
+    expect(state.speedLimitGraceRemainingSec).toBeGreaterThan(0);
+    expect(state.overspeed).toBe(false);
+
+    // Once already in a 15 km/h zone past the grace period, overspeed reduces comfort
+    let sustainedOverspeed = {
+      ...createInitialNetworkTramState(nearSwitchPos),
+      speed: 10.5,
+      speedLimitKmh: 15,
+      speedLimitGraceRemainingSec: 0,
+    };
+    for (let i = 0; i < 10; i++) {
+      sustainedOverspeed = network.stepTram(
+        sustainedOverspeed,
+        { accelerate: false, brakeOrReverse: false, emergencyBrake: false },
+        0.1
+      );
+    }
+    expect(sustainedOverspeed.speedLimitKmh).toBe(15);
+    expect(sustainedOverspeed.overspeed).toBe(true);
+    expect(sustainedOverspeed.comfort).toBeLessThan(100);
   });
 });

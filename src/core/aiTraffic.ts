@@ -5,9 +5,25 @@ import type { RoadLike, RoadSignalApproach, TrafficSignalManager } from './traff
 
 export type AiCarKind = 'sedan' | 'hatchback' | 'van' | 'bus';
 
+export interface AiVehicleDimensions {
+  readonly width: number;
+  readonly height: number;
+  readonly length: number;
+}
+
+export const AI_VEHICLE_SPECS: Record<AiCarKind, AiVehicleDimensions> = {
+  sedan: { width: 1.76, height: 0.72, length: 4.25 },
+  hatchback: { width: 1.74, height: 0.72, length: 4.05 },
+  van: { width: 1.88, height: 1.65, length: 4.95 },
+  bus: { width: 2.42, height: 2.55, length: 10.6 },
+};
+
+export const MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS = 1.9;
+
 export interface AiCarState {
   id: number;
   roadId: number;
+  laneId: string;
   kind: AiCarKind;
   colorHex: number;
   direction: 1 | -1;
@@ -60,6 +76,21 @@ const DRIVABLE_HIGHWAYS = new Set([
 
 const CAR_COLORS = [0xe2e8f0, 0x334155, 0x1d4ed8, 0xb91c1c, 0x0f766e, 0xca8a04, 0x475569];
 const RIGHT_LANE_OFFSET_METERS = 1.65;
+const PARALLEL_ALIGN_COS_THRESHOLD = 0.80;
+const TRACK_GRID_CELL_SIZE = 32;
+
+function getRoadHalfWidthLocal(highway: string): number {
+  switch (highway) {
+    case 'primary':
+      return 4.2;
+    case 'secondary':
+      return 3.5;
+    case 'tertiary':
+      return 3.0;
+    default:
+      return 2.6;
+  }
+}
 
 /**
  * Pure braking/speed target calculation for AI road vehicles.
@@ -67,11 +98,11 @@ const RIGHT_LANE_OFFSET_METERS = 1.65;
 export function computeAiCarTargetSpeed(query: AiCarSpeedQuery): number {
   let target = query.maxSpeedMs;
 
-  if (query.distanceToTramMeters !== null && query.distanceToTramMeters <= 25) {
-    if (query.distanceToTramMeters <= 12) {
+  if (query.distanceToTramMeters !== null && query.distanceToTramMeters <= 28) {
+    if (query.distanceToTramMeters <= 13) {
       return 0;
     }
-    target = Math.min(target, Math.max(0, (query.distanceToTramMeters - 12) * 0.55));
+    target = Math.min(target, Math.max(0, (query.distanceToTramMeters - 13) * 0.55));
   }
 
   if (query.distanceToRedLightMeters !== null && query.distanceToRedLightMeters <= 28) {
@@ -125,19 +156,142 @@ export function computeAiTramSafeSpeed(query: AiTramSpeedQuery): number {
   return Math.max(0, target);
 }
 
-interface DrivableRoad {
-  readonly id: number;
+export interface DrivableLane {
+  readonly laneId: string;
+  readonly roadId: number;
   readonly highway: string;
+  readonly direction: 1 | -1;
   readonly points: readonly Vec2[];
   readonly cumulativeLengths: readonly number[];
   readonly totalLength: number;
   readonly midX: number;
   readonly midZ: number;
+  readonly minParallelTrackCenterDist: number;
+  readonly allowsWideVehicles: boolean;
 }
 
-function buildDrivableRoads(roads: readonly RoadLike[]): DrivableRoad[] {
-  const out: DrivableRoad[] = [];
+interface IndexedTrackSeg {
+  readonly id: number;
+  readonly ax: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly tx: number;
+  readonly tz: number;
+}
+
+class TrackSpatialIndex {
+  private readonly cells = new Map<string, IndexedTrackSeg[]>();
+
+  constructor(network: TrackNetwork) {
+    let segId = 0;
+    for (const edge of network.getEdges()) {
+      const pts = edge.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dz);
+        if (len < 1e-4) continue;
+        const seg: IndexedTrackSeg = {
+          id: segId++,
+          ax: a.x,
+          az: a.z,
+          bx: b.x,
+          bz: b.z,
+          tx: dx / len,
+          tz: dz / len,
+        };
+        const minCx = Math.floor(Math.min(a.x, b.x) / TRACK_GRID_CELL_SIZE);
+        const maxCx = Math.floor(Math.max(a.x, b.x) / TRACK_GRID_CELL_SIZE);
+        const minCz = Math.floor(Math.min(a.z, b.z) / TRACK_GRID_CELL_SIZE);
+        const maxCz = Math.floor(Math.max(a.z, b.z) / TRACK_GRID_CELL_SIZE);
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cz = minCz; cz <= maxCz; cz++) {
+            const key = `${cx}:${cz}`;
+            const list = this.cells.get(key);
+            if (list) list.push(seg);
+            else this.cells.set(key, [seg]);
+          }
+        }
+      }
+    }
+  }
+
+  queryParallelClearance(
+    px: number,
+    pz: number,
+    roadTx: number,
+    roadTz: number,
+    radius = 9
+  ): { minDist: number; nearestTrackX: number; nearestTrackZ: number } {
+    const minCx = Math.floor((px - radius) / TRACK_GRID_CELL_SIZE);
+    const maxCx = Math.floor((px + radius) / TRACK_GRID_CELL_SIZE);
+    const minCz = Math.floor((pz - radius) / TRACK_GRID_CELL_SIZE);
+    const maxCz = Math.floor((pz + radius) / TRACK_GRID_CELL_SIZE);
+
+    let minDist = Infinity;
+    let nearestTrackX = px;
+    let nearestTrackZ = pz;
+    const visited = new Set<number>();
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const list = this.cells.get(`${cx}:${cz}`);
+        if (!list) continue;
+        for (const seg of list) {
+          if (visited.has(seg.id)) continue;
+          visited.add(seg.id);
+
+          const align = Math.abs(roadTx * seg.tx + roadTz * seg.tz);
+          if (align < PARALLEL_ALIGN_COS_THRESHOLD) continue;
+
+          const abx = seg.bx - seg.ax;
+          const abz = seg.bz - seg.az;
+          const lenSq = abx * abx + abz * abz;
+          const t = Math.max(
+            0,
+            Math.min(1, ((px - seg.ax) * abx + (pz - seg.az) * abz) / lenSq)
+          );
+          const qx = seg.ax + abx * t;
+          const qz = seg.az + abz * t;
+          const dist = Math.hypot(px - qx, pz - qz);
+          if (dist < minDist) {
+            minDist = dist;
+            nearestTrackX = qx;
+            nearestTrackZ = qz;
+          }
+        }
+      }
+    }
+
+    return { minDist, nearestTrackX, nearestTrackZ };
+  }
+}
+
+export function computeMinParallelTrackEdgeClearance(
+  lane: DrivableLane,
+  kind: AiCarKind
+): number {
+  if (!Number.isFinite(lane.minParallelTrackCenterDist)) {
+    return Infinity;
+  }
+  return lane.minParallelTrackCenterDist - AI_VEHICLE_SPECS[kind].width * 0.5;
+}
+
+function buildDrivableLanes(
+  roads: readonly RoadLike[],
+  trackIndex: TrackSpatialIndex
+): DrivableLane[] {
+  const out: DrivableLane[] = [];
   const seenIds = new Set<number>();
+
+  const minCarCenterDist =
+    MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS + AI_VEHICLE_SPECS.sedan.width * 0.5; // 2.78 m
+  const minBusCenterDist =
+    MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS + AI_VEHICLE_SPECS.bus.width * 0.5; // 3.11 m
+  const targetWideCenterDist = minBusCenterDist + 0.09; // 3.20 m
 
   for (const r of roads) {
     if (seenIds.has(r.id) || !DRIVABLE_HIGHWAYS.has(r.highway) || r.points.length < 2) {
@@ -145,45 +299,177 @@ function buildDrivableRoads(roads: readonly RoadLike[]): DrivableRoad[] {
     }
     seenIds.add(r.id);
 
-    const pts: Vec2[] = [];
-    const cum: number[] = [0];
-    let total = 0;
+    const rawPts: Vec2[] = [];
+    const rawCum: number[] = [0];
+    let rawTotal = 0;
     for (let i = 0; i < r.points.length; i++) {
       const p = { x: r.points[i][0], z: r.points[i][1] };
       if (i > 0) {
-        const d = Math.hypot(p.x - pts[pts.length - 1].x, p.z - pts[pts.length - 1].z);
+        const d = Math.hypot(p.x - rawPts[rawPts.length - 1].x, p.z - rawPts[rawPts.length - 1].z);
         if (d < 0.25) continue;
-        total += d;
-        cum.push(total);
+        rawTotal += d;
+        rawCum.push(rawTotal);
       }
-      pts.push(p);
+      rawPts.push(p);
     }
 
-    if (pts.length < 2 || total < 42) {
+    if (rawPts.length < 2 || rawTotal < 42) {
       continue;
     }
-    const mid = pts[Math.floor(pts.length / 2)];
-    out.push({
-      id: r.id,
-      highway: r.highway,
-      points: pts,
-      cumulativeLengths: cum,
-      totalLength: total,
-      midX: mid.x,
-      midZ: mid.z,
-    });
+
+    const halfRoadW = getRoadHalfWidthLocal(r.highway);
+    const maxCenterOffset = halfRoadW + 1.8;
+
+    for (const direction of [1, -1] as const) {
+      const orderedPts = direction === 1 ? rawPts : [...rawPts].reverse();
+      const orderedCum: number[] = [0];
+      for (let i = 1; i < orderedPts.length; i++) {
+        orderedCum.push(
+          orderedCum[i - 1] +
+            Math.hypot(orderedPts[i].x - orderedPts[i - 1].x, orderedPts[i].z - orderedPts[i - 1].z)
+        );
+      }
+      const totalLen = orderedCum[orderedCum.length - 1];
+
+      // Resample every ~8 m and shift lane outward if parallel to tramway
+      const sampleCount = Math.max(2, Math.ceil(totalLen / 8) + 1);
+      interface LaneSample {
+        x: number;
+        z: number;
+        trackDist: number;
+      }
+      const laneSamples: LaneSample[] = [];
+      let segIdx = 0;
+
+      for (let s = 0; s < sampleCount; s++) {
+        const dist = (s / (sampleCount - 1)) * totalLen;
+        while (segIdx < orderedCum.length - 2 && orderedCum[segIdx + 1] < dist) {
+          segIdx++;
+        }
+        const a = orderedPts[segIdx];
+        const b = orderedPts[segIdx + 1];
+        const segLen = orderedCum[segIdx + 1] - orderedCum[segIdx];
+        const t = segLen > 1e-5 ? (dist - orderedCum[segIdx]) / segLen : 0;
+        const cx = a.x + (b.x - a.x) * t;
+        const cz = a.z + (b.z - a.z) * t;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const tx = dx / len;
+        const tz = dz / len;
+        const rightX = -tz;
+        const rightZ = tx;
+
+        let chosenX = cx + rightX * RIGHT_LANE_OFFSET_METERS;
+        let chosenZ = cz + rightZ * RIGHT_LANE_OFFSET_METERS;
+        const baseCheck = trackIndex.queryParallelClearance(chosenX, chosenZ, tx, tz);
+        let chosenTrackDist = baseCheck.minDist;
+
+        if (chosenTrackDist < targetWideCenterDist) {
+          let bestX = chosenX;
+          let bestZ = chosenZ;
+          let bestDist = chosenTrackDist;
+
+          const extraSteps = [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 2.5, -2.5, 3.0, -3.0];
+          for (const extra of extraSteps) {
+            const totalOffset = RIGHT_LANE_OFFSET_METERS + extra;
+            if (Math.abs(totalOffset) > maxCenterOffset) continue;
+            const candX = cx + rightX * totalOffset;
+            const candZ = cz + rightZ * totalOffset;
+            const res = trackIndex.queryParallelClearance(candX, candZ, tx, tz);
+            if (res.minDist > bestDist + 0.05) {
+              bestDist = res.minDist;
+              bestX = candX;
+              bestZ = candZ;
+              if (bestDist >= targetWideCenterDist) {
+                break;
+              }
+            }
+          }
+          chosenX = bestX;
+          chosenZ = bestZ;
+          chosenTrackDist = bestDist;
+        }
+
+        laneSamples.push({
+          x: chosenX,
+          z: chosenZ,
+          trackDist: chosenTrackDist,
+        });
+      }
+
+      // Extract longest contiguous sub-run where every sample satisfies minCarCenterDist
+      let bestStart = -1;
+      let bestEnd = -1;
+      let curStart = -1;
+      for (let i = 0; i < laneSamples.length; i++) {
+        if (laneSamples[i].trackDist >= minCarCenterDist) {
+          if (curStart === -1) curStart = i;
+          if (i - curStart > bestEnd - bestStart) {
+            bestStart = curStart;
+            bestEnd = i;
+          }
+        } else {
+          curStart = -1;
+        }
+      }
+
+      if (bestStart === -1 || bestEnd - bestStart < 1) {
+        continue;
+      }
+
+      const finalPts: Vec2[] = [];
+      const finalCum: number[] = [0];
+      let finalTotal = 0;
+      let minParallelTrackCenterDist = Infinity;
+
+      for (let i = bestStart; i <= bestEnd; i++) {
+        const sp = laneSamples[i];
+        if (sp.trackDist < minParallelTrackCenterDist) {
+          minParallelTrackCenterDist = sp.trackDist;
+        }
+        if (finalPts.length > 0) {
+          const d = Math.hypot(
+            sp.x - finalPts[finalPts.length - 1].x,
+            sp.z - finalPts[finalPts.length - 1].z
+          );
+          if (d < 0.25) continue;
+          finalTotal += d;
+          finalCum.push(finalTotal);
+        }
+        finalPts.push({ x: sp.x, z: sp.z });
+      }
+
+      if (finalPts.length < 2 || finalTotal < 42) {
+        continue;
+      }
+
+      const mid = finalPts[Math.floor(finalPts.length / 2)];
+      out.push({
+        laneId: `${r.id}:${direction}`,
+        roadId: r.id,
+        highway: r.highway,
+        direction,
+        points: finalPts,
+        cumulativeLengths: finalCum,
+        totalLength: finalTotal,
+        midX: mid.x,
+        midZ: mid.z,
+        minParallelTrackCenterDist,
+        allowsWideVehicles: minParallelTrackCenterDist >= minBusCenterDist,
+      });
+    }
   }
 
   return out;
 }
 
-function sampleRoad(
-  road: DrivableRoad,
-  distance: number,
-  direction: 1 | -1
+function sampleLane(
+  lane: DrivableLane,
+  distance: number
 ): { x: number; z: number; tx: number; tz: number; heading: number } {
-  const clamped = Math.max(0, Math.min(road.totalLength, distance));
-  const cum = road.cumulativeLengths;
+  const clamped = Math.max(0, Math.min(lane.totalLength, distance));
+  const cum = lane.cumulativeLengths;
   let lo = 0;
   let hi = cum.length - 2;
   while (lo < hi) {
@@ -192,24 +478,22 @@ function sampleRoad(
     else hi = mid - 1;
   }
 
-  const a = road.points[lo];
-  const b = road.points[lo + 1];
+  const a = lane.points[lo];
+  const b = lane.points[lo + 1];
   const segLen = cum[lo + 1] - cum[lo];
   const t = segLen > 1e-5 ? (clamped - cum[lo]) / segLen : 0;
-  const cx = a.x + (b.x - a.x) * t;
-  const cz = a.z + (b.z - a.z) * t;
+  const x = a.x + (b.x - a.x) * t;
+  const z = a.z + (b.z - a.z) * t;
 
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const len = Math.hypot(dx, dz) || 1;
-  const tx = (dx / len) * direction;
-  const tz = (dz / len) * direction;
-  const rightX = -tz;
-  const rightZ = tx;
+  const tx = dx / len;
+  const tz = dz / len;
 
   return {
-    x: cx + rightX * RIGHT_LANE_OFFSET_METERS,
-    z: cz + rightZ * RIGHT_LANE_OFFSET_METERS,
+    x,
+    z,
     tx,
     tz,
     heading: Math.atan2(tx, tz),
@@ -218,8 +502,9 @@ function sampleRoad(
 
 export class AiTrafficManager {
   private readonly network: TrackNetwork;
-  private drivableRoads: DrivableRoad[] = [];
-  private readonly roadsById = new Map<number, DrivableRoad>();
+  private readonly trackIndex: TrackSpatialIndex;
+  private drivableLanes: DrivableLane[] = [];
+  private readonly lanesById = new Map<string, DrivableLane>();
   private readonly cars: AiCarState[] = [];
   private readonly trams: AiTramState[] = [];
   private readonly targetCarCount: number;
@@ -231,6 +516,7 @@ export class AiTrafficManager {
     options: { targetCarCount?: number; targetTramCount?: number } = {}
   ) {
     this.network = network;
+    this.trackIndex = new TrackSpatialIndex(network);
     this.targetCarCount = options.targetCarCount ?? 26;
     const targetTramCount = options.targetTramCount ?? 4;
 
@@ -239,15 +525,19 @@ export class AiTrafficManager {
   }
 
   setActiveRoads(roads: readonly RoadLike[], playerFocus: Vec2): void {
-    this.drivableRoads = buildDrivableRoads(roads);
-    this.roadsById.clear();
-    for (const r of this.drivableRoads) {
-      this.roadsById.set(r.id, r);
+    this.drivableLanes = buildDrivableLanes(roads, this.trackIndex);
+    this.lanesById.clear();
+    for (const lane of this.drivableLanes) {
+      this.lanesById.set(lane.laneId, lane);
     }
 
-    if (this.cars.length === 0 && this.drivableRoads.length > 0) {
+    if (this.cars.length === 0 && this.drivableLanes.length > 0) {
       this.spawnInitialCars(playerFocus);
     }
+  }
+
+  getDrivableLanes(): readonly DrivableLane[] {
+    return this.drivableLanes;
   }
 
   getCars(): readonly AiCarState[] {
@@ -258,8 +548,15 @@ export class AiTrafficManager {
     return this.trams;
   }
 
+  private pickKindForLane(preferred: AiCarKind, lane: DrivableLane): AiCarKind {
+    if (!lane.allowsWideVehicles && (preferred === 'bus' || preferred === 'van')) {
+      return 'sedan';
+    }
+    return preferred;
+  }
+
   private spawnInitialCars(focus: Vec2): void {
-    const candidates = [...this.drivableRoads].sort(
+    const candidates = [...this.drivableLanes].sort(
       (a, b) =>
         Math.hypot(a.midX - focus.x, a.midZ - focus.z) -
         Math.hypot(b.midX - focus.x, b.midZ - focus.z)
@@ -270,20 +567,20 @@ export class AiTrafficManager {
 
     const kinds: AiCarKind[] = ['sedan', 'hatchback', 'sedan', 'van', 'bus', 'hatchback'];
     for (let i = 0; i < this.targetCarCount; i++) {
-      const road = usable[(i * 3) % usable.length];
-      const dist = ((i * 29) % Math.max(10, Math.floor(road.totalLength - 16))) + 8;
-      const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
-      const sample = sampleRoad(road, dist, dir);
-      const kind = kinds[i % kinds.length];
+      const lane = usable[(i * 3) % usable.length];
+      const dist = ((i * 29) % Math.max(10, Math.floor(lane.totalLength - 16))) + 8;
+      const sample = sampleLane(lane, dist);
+      const kind = this.pickKindForLane(kinds[i % kinds.length], lane);
       const maxSpeedMs =
-        road.highway === 'primary' || road.highway === 'secondary' ? 12.5 : 9.8;
+        lane.highway === 'primary' || lane.highway === 'secondary' ? 12.5 : 9.8;
 
       this.cars.push({
         id: i + 1,
-        roadId: road.id,
+        roadId: lane.roadId,
+        laneId: lane.laneId,
         kind,
         colorHex: CAR_COLORS[i % CAR_COLORS.length],
-        direction: dir,
+        direction: lane.direction,
         distanceAlongRoad: dist,
         speedMs: maxSpeedMs * 0.65,
         maxSpeedMs: kind === 'bus' ? Math.min(maxSpeedMs, 10.5) : maxSpeedMs,
@@ -344,18 +641,25 @@ export class AiTrafficManager {
   }
 
   private relocateCarNearPlayer(car: AiCarState, playerPos: Vec2, seed: number): void {
-    const candidates = this.drivableRoads.filter((r) => {
-      const d = Math.hypot(r.midX - playerPos.x, r.midZ - playerPos.z);
+    const isWide = car.kind === 'bus' || car.kind === 'van';
+    const candidates = this.drivableLanes.filter((lane) => {
+      if (isWide && !lane.allowsWideVehicles) return false;
+      const d = Math.hypot(lane.midX - playerPos.x, lane.midZ - playerPos.z);
       return d >= 110 && d <= 480;
     });
-    if (candidates.length === 0) return;
+    const fallback =
+      candidates.length > 0
+        ? candidates
+        : this.drivableLanes.filter((lane) => !isWide || lane.allowsWideVehicles);
+    if (fallback.length === 0) return;
 
-    const road = candidates[Math.abs(seed) % candidates.length];
-    car.roadId = road.id;
-    car.direction = seed % 2 === 0 ? 1 : -1;
-    car.distanceAlongRoad = car.direction === 1 ? 6 : Math.max(6, road.totalLength - 6);
+    const lane = fallback[Math.abs(seed) % fallback.length];
+    car.roadId = lane.roadId;
+    car.laneId = lane.laneId;
+    car.direction = lane.direction;
+    car.distanceAlongRoad = 6;
     car.speedMs = 6.0;
-    const sample = sampleRoad(road, car.distanceAlongRoad, car.direction);
+    const sample = sampleLane(lane, car.distanceAlongRoad);
     car.x = sample.x;
     car.z = sample.z;
     car.heading = sample.heading;
@@ -369,19 +673,23 @@ export class AiTrafficManager {
     const clampedDt = Math.max(0, Math.min(0.15, dt));
     if (clampedDt <= 0) return;
 
-    const allTramsForCarCheck: { x: number; z: number; frontX: number; frontZ: number }[] = [
-      {
-        x: playerPose.joint.x,
-        z: playerPose.joint.z,
-        frontX: playerPose.frontSection.x,
-        frontZ: playerPose.frontSection.z,
-      },
-      ...this.trams.map((t) => ({
-        x: t.pose.joint.x,
-        z: t.pose.joint.z,
-        frontX: t.pose.frontSection.x,
-        frontZ: t.pose.frontSection.z,
-      })),
+    const tramCheckPoints = (pose: ArticulatedPose): Vec2[] => {
+      const fSin = Math.sin(pose.frontSection.heading);
+      const fCos = Math.cos(pose.frontSection.heading);
+      const rSin = Math.sin(pose.rearSection.heading);
+      const rCos = Math.cos(pose.rearSection.heading);
+      return [
+        { x: pose.frontSection.x + fSin * 5.2, z: pose.frontSection.z + fCos * 5.2 },
+        { x: pose.frontSection.x, z: pose.frontSection.z },
+        { x: pose.joint.x, z: pose.joint.z },
+        { x: pose.rearSection.x, z: pose.rearSection.z },
+        { x: pose.rearSection.x - rSin * 5.2, z: pose.rearSection.z - rCos * 5.2 },
+      ];
+    };
+
+    const allTramHullPoints: Vec2[] = [
+      ...tramCheckPoints(playerPose),
+      ...this.trams.flatMap((t) => tramCheckPoints(t.pose)),
     ];
 
     // 1. Step AI Trams
@@ -488,19 +796,20 @@ export class AiTrafficManager {
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      let road = this.roadsById.get(car.roadId);
+      let lane = this.lanesById.get(car.laneId);
       if (
-        !road ||
+        !lane ||
         Math.hypot(car.x - playerPose.joint.x, car.z - playerPose.joint.z) > 680
       ) {
         this.relocateCarNearPlayer(car, playerPose.joint, i * 17 + Math.floor(car.x));
-        road = this.roadsById.get(car.roadId);
-        if (!road) continue;
+        lane = this.lanesById.get(car.laneId);
+        if (!lane) continue;
       }
 
-      const sample = sampleRoad(road, car.distanceAlongRoad, car.direction);
+      const sample = sampleLane(lane, car.distanceAlongRoad);
       const fwdX = sample.tx;
       const fwdZ = sample.tz;
+      const carHalfW = AI_VEHICLE_SPECS[car.kind].width * 0.5;
 
       // Red traffic light ahead
       let redLightDist: number | null = null;
@@ -513,26 +822,22 @@ export class AiTrafficManager {
         const dz = sig.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
         const lat = Math.abs(dx * -fwdZ + dz * fwdX);
-        if (along >= 0 && along <= 30 && lat <= 4.8) {
+        if (along >= 0 && along <= 30 && lat <= 5.2) {
           redLightDist = redLightDist === null ? along : Math.min(redLightDist, along);
         }
       }
 
-      // Tram crossing ahead
+      // Tram clearance / crossing ahead (checks full 24 m articulated tram hull)
       let tramDist: number | null = null;
-      for (const t of allTramsForCarCheck) {
-        for (const pt of [
-          { x: t.x, z: t.z },
-          { x: t.frontX, z: t.frontZ },
-        ]) {
-          const dx = pt.x - car.x;
-          const dz = pt.z - car.z;
-          const along = dx * fwdX + dz * fwdZ;
-          const lat = Math.abs(dx * -fwdZ + dz * fwdX);
-          if (along >= -2 && along <= 26 && lat <= 4.2) {
-            const clampedAlong = Math.max(0, along);
-            tramDist = tramDist === null ? clampedAlong : Math.min(tramDist, clampedAlong);
-          }
+      const tramLatMargin = MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS + carHalfW + 0.35;
+      for (const pt of allTramHullPoints) {
+        const dx = pt.x - car.x;
+        const dz = pt.z - car.z;
+        const along = dx * fwdX + dz * fwdZ;
+        const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+        if (along >= -3 && along <= 30 && lat <= tramLatMargin) {
+          const clampedAlong = Math.max(0, along);
+          tramDist = tramDist === null ? clampedAlong : Math.min(tramDist, clampedAlong);
         }
       }
 
@@ -545,7 +850,7 @@ export class AiTrafficManager {
         const dz = other.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
         const lat = Math.abs(dx * -fwdZ + dz * fwdX);
-        if (along > 0 && along <= 20 && lat <= 2.3) {
+        if (along > 0 && along <= 22 && lat <= 2.3) {
           leadCarDist = leadCarDist === null ? along : Math.min(leadCarDist, along);
         }
       }
@@ -565,18 +870,24 @@ export class AiTrafficManager {
         car.braking = car.speedMs > targetSpeed + 0.15 || targetSpeed === 0;
       }
 
-      car.distanceAlongRoad += car.direction * car.speedMs * clampedDt;
-      if (car.distanceAlongRoad >= road.totalLength - 4) {
-        car.distanceAlongRoad = road.totalLength - 4;
-        car.direction = -1;
-        car.speedMs *= 0.4;
-      } else if (car.distanceAlongRoad <= 4) {
-        car.distanceAlongRoad = 4;
-        car.direction = 1;
-        car.speedMs *= 0.4;
+      car.distanceAlongRoad += car.speedMs * clampedDt;
+      if (car.distanceAlongRoad >= lane.totalLength - 4) {
+        const oppositeDir: 1 | -1 = lane.direction === 1 ? -1 : 1;
+        const oppLane = this.lanesById.get(`${lane.roadId}:${oppositeDir}`);
+        const isWide = car.kind === 'bus' || car.kind === 'van';
+        if (oppLane && (!isWide || oppLane.allowsWideVehicles) && tramDist === null) {
+          lane = oppLane;
+          car.laneId = oppLane.laneId;
+          car.direction = oppLane.direction;
+          car.distanceAlongRoad = 4;
+          car.speedMs *= 0.4;
+        } else {
+          car.distanceAlongRoad = lane.totalLength - 4;
+          car.speedMs = 0;
+        }
       }
 
-      const nextSample = sampleRoad(road, car.distanceAlongRoad, car.direction);
+      const nextSample = sampleLane(lane, car.distanceAlongRoad);
       car.x = nextSample.x;
       car.z = nextSample.z;
       car.heading = nextSample.heading;

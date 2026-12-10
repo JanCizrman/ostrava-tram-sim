@@ -7,6 +7,8 @@ export interface TramAudioUpdateParams {
   readonly inSwitchZone: boolean;
 }
 
+const AUDIO_VOLUME_STORAGE_KEY = 'ostrava_tram_volume_v1';
+
 /**
  * Pure Web Audio API procedural sound synthesizer for DPO Ostrava Stadler Tango NF2.
  * Uses zero external audio files and activates lazily on the first user gesture.
@@ -14,6 +16,7 @@ export interface TramAudioUpdateParams {
 export class TramAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterVolume = 0.8;
   private tractionOscA: OscillatorNode | null = null;
   private tractionOscB: OscillatorNode | null = null;
   private tractionGain: GainNode | null = null;
@@ -21,6 +24,41 @@ export class TramAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
   private disposed = false;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = window.localStorage?.getItem(AUDIO_VOLUME_STORAGE_KEY);
+        if (stored !== null) {
+          const parsed = Number(stored);
+          if (Number.isFinite(parsed)) {
+            this.masterVolume = Math.max(0, Math.min(1, parsed));
+          }
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+    }
+  }
+
+  getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  setMasterVolume(volume01: number): void {
+    const clamped = Math.max(0, Math.min(1, volume01));
+    this.masterVolume = clamped;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(0.35 * clamped, this.ctx.currentTime, 0.03);
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage?.setItem(AUDIO_VOLUME_STORAGE_KEY, String(clamped));
+      } catch {
+        // Ignore storage access errors
+      }
+    }
+  }
 
   unlock(): void {
     if (this.disposed || typeof window === 'undefined') {
@@ -38,7 +76,7 @@ export class TramAudioEngine {
         this.ctx = ctx;
 
         const master = ctx.createGain();
-        master.gain.value = 0.28;
+        master.gain.value = 0.35 * this.masterVolume;
         master.connect(ctx.destination);
         this.masterGain = master;
 

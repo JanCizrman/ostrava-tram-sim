@@ -25,6 +25,7 @@ export interface TramSignalApproach {
   readonly edgeId: number;
   readonly forward: 1 | -1;
   readonly stopLineOffset: number;
+  readonly crossingOffsetMeters?: number;
   readonly x: number;
   readonly z: number;
   readonly heading: number;
@@ -98,10 +99,15 @@ const HIGHWAY_PRIORITY: Record<string, number> = {
 };
 
 const STOP_LINE_SETBACK_METERS = 12.5;
+const PLATFORM_HALF_LENGTH_METERS = 11.0;
+const STOP_ZONE_BACK_CLEARANCE_METERS = 24.0;
+const STOP_LINE_MIN_AHEAD_OF_PLATFORM_METERS = 9.0;
 const TRAM_POLE_RIGHT_OFFSET = 2.45;
 const ROAD_POLE_RIGHT_OFFSET = 3.6;
 const VIOLATION_COOLDOWN_SEC = 15;
 const VIOLATION_POINTS_PENALTY = 25;
+export const RED_LIGHT_OVERRUN_TOLERANCE_METERS = 6.5;
+export const RED_LIGHT_MIN_VIOLATION_SPEED_MS = 5.0 / 3.6;
 
 /**
  * Maps Czech tram signal aspect ("čočky") to the 4 white LED dot positions:
@@ -219,6 +225,7 @@ export class TrafficSignalManager {
   private readonly tramApproachesById = new Map<string, TramSignalApproach>();
   private readonly intersectionsById = new Map<string, ControlledIntersection>();
   private readonly lastViolationBySignal = new Map<string, number>();
+  private readonly legalGreenEntries = new Set<string>();
   private simTimeSec = 0;
 
   private constructor(network: TrackNetwork, intersections: ControlledIntersection[]) {
@@ -377,6 +384,42 @@ export class TrafficSignalManager {
       roadById.set(r.id, r);
     }
 
+    // Precompute stop arc offsets along each track edge so signal stop lines
+    // never sit inside a passenger stop zone / platform.
+    const stopsByEdgeId = new Map<number, number[]>();
+    if (stops.length > 0) {
+      for (const edge of edges) {
+        const arcs: number[] = [];
+        for (const stop of stops) {
+          let bestDistSq = 14 * 14;
+          let bestArc = -1;
+          for (let i = 0; i < edge.points.length - 1; i++) {
+            const a = edge.points[i];
+            const b = edge.points[i + 1];
+            const abx = b.x - a.x;
+            const abz = b.z - a.z;
+            const lenSq = abx * abx + abz * abz;
+            if (lenSq < 1e-6) continue;
+            const t = Math.max(0, Math.min(1, ((stop.x - a.x) * abx + (stop.z - a.z) * abz) / lenSq));
+            const px = a.x + abx * t;
+            const pz = a.z + abz * t;
+            const dSq = (stop.x - px) * (stop.x - px) + (stop.z - pz) * (stop.z - pz);
+            if (dSq <= bestDistSq) {
+              bestDistSq = dSq;
+              const segLen = edge.cumulativeLengths[i + 1] - edge.cumulativeLengths[i];
+              bestArc = edge.cumulativeLengths[i] + segLen * t;
+            }
+          }
+          if (bestArc >= 0) {
+            arcs.push(bestArc);
+          }
+        }
+        if (arcs.length > 0) {
+          stopsByEdgeId.set(edge.id, arcs);
+        }
+      }
+    }
+
     const intersections: ControlledIntersection[] = [];
     selectedClusters.forEach((cl, idx) => {
       const id = `ix-${idx + 1}`;
@@ -402,10 +445,22 @@ export class TrafficSignalManager {
       for (const item of cl.items) {
         const edge = network.getEdge(item.edgeId);
         if (!edge) continue;
+        const edgeStopArcs = stopsByEdgeId.get(edge.id) ?? [];
         const directions: (1 | -1)[] = edge.oneway ? [1] : [1, -1];
         for (const forward of directions) {
           const offsetFromStart = forward === 1 ? item.edgeArc : edge.length - item.edgeArc;
-          const stopLineOffset = offsetFromStart - STOP_LINE_SETBACK_METERS;
+          let stopLineOffset = offsetFromStart - STOP_LINE_SETBACK_METERS;
+          for (const stopArcRaw of edgeStopArcs) {
+            const stopOffset = forward === 1 ? stopArcRaw : edge.length - stopArcRaw;
+            const safeMinAfterStop =
+              stopOffset + PLATFORM_HALF_LENGTH_METERS + STOP_LINE_MIN_AHEAD_OF_PLATFORM_METERS;
+            if (
+              stopLineOffset >= stopOffset - STOP_ZONE_BACK_CLEARANCE_METERS &&
+              stopLineOffset < safeMinAfterStop
+            ) {
+              stopLineOffset = safeMinAfterStop;
+            }
+          }
           if (stopLineOffset < 4 || stopLineOffset > edge.length - 4) {
             continue;
           }
@@ -423,6 +478,7 @@ export class TrafficSignalManager {
             edgeId: edge.id,
             forward,
             stopLineOffset,
+            crossingOffsetMeters: Math.max(4, offsetFromStart - stopLineOffset),
             x: sample.x,
             z: sample.z,
             heading: sample.heading,
@@ -629,7 +685,9 @@ export class TrafficSignalManager {
   }
 
   /**
-   * Checks whether the tram nose crossed a stop line on a 'stop' aspect during this step.
+   * Checks whether the tram nose overran a stop line on a 'stop' aspect during this step.
+   * Minor creep or braking up to 6.5 m past the stop line (or below 5 km/h) is tolerated
+   * unless the tram actually enters the crossing box.
    */
   checkRedLightViolation(
     prevNose: Vec2,
@@ -637,37 +695,57 @@ export class TrafficSignalManager {
     speedMs: number,
     simTimeSec = this.simTimeSec
   ): SignalViolationEvent | null {
-    if (speedMs < 0.5) {
-      return null;
-    }
     const moveX = currNose.x - prevNose.x;
     const moveZ = currNose.z - prevNose.z;
-    if (moveX * moveX + moveZ * moveZ < 1e-6) {
-      return null;
-    }
+    const moved = moveX * moveX + moveZ * moveZ >= 1e-6;
 
     for (const ix of this.intersections) {
-      if (ix.tramAspect !== 'stop') {
-        continue;
-      }
       const dxIx = currNose.x - ix.x;
       const dzIx = currNose.z - ix.z;
-      if (dxIx * dxIx + dzIx * dzIx > 42 * 42) {
+      const nearIx = dxIx * dxIx + dzIx * dzIx <= 45 * 45;
+      if (!nearIx) {
+        for (const app of ix.tramApproaches) {
+          this.legalGreenEntries.delete(app.signalId);
+        }
         continue;
       }
 
       for (const app of ix.tramApproaches) {
-        const prevDot =
-          (prevNose.x - app.x) * app.forwardX + (prevNose.z - app.z) * app.forwardZ;
         const currDot =
           (currNose.x - app.x) * app.forwardX + (currNose.z - app.z) * app.forwardZ;
+        const lateral = Math.abs(
+          (currNose.x - app.x) * -app.forwardZ + (currNose.z - app.z) * app.forwardX
+        );
 
-        // Crossed stop line in forward travel direction
-        if (prevDot <= 0 && currDot > 0) {
-          const lateral = Math.abs(
-            (currNose.x - app.x) * -app.forwardZ + (currNose.z - app.z) * app.forwardX
-          );
-          if (lateral <= 3.6) {
+        if (currDot < -1.0 || currDot > 26 || lateral > 8.0) {
+          this.legalGreenEntries.delete(app.signalId);
+          continue;
+        }
+
+        if (ix.tramAspect !== 'stop') {
+          if (currDot >= -0.5 && currDot <= 24 && lateral <= 4.0) {
+            this.legalGreenEntries.add(app.signalId);
+          }
+          continue;
+        }
+
+        if (this.legalGreenEntries.has(app.signalId) || !moved) {
+          continue;
+        }
+
+        const prevDot =
+          (prevNose.x - app.x) * app.forwardX + (prevNose.z - app.z) * app.forwardZ;
+
+        if (currDot > prevDot + 1e-4 && lateral <= 3.8 && currDot <= 24) {
+          const deepOverrun =
+            currDot >= RED_LIGHT_OVERRUN_TOLERANCE_METERS &&
+            speedMs > RED_LIGHT_MIN_VIOLATION_SPEED_MS;
+          const crossingOffset = app.crossingOffsetMeters ?? 12.5;
+          const enteredIntersection =
+            (Math.hypot(dxIx, dzIx) <= 4.5 || currDot >= Math.max(10.5, crossingOffset - 1.5)) &&
+            speedMs > 0.6;
+
+          if (deepOverrun || enteredIntersection) {
             const lastTime = this.lastViolationBySignal.get(app.signalId) ?? -Infinity;
             if (simTimeSec - lastTime >= VIOLATION_COOLDOWN_SEC) {
               this.lastViolationBySignal.set(app.signalId, simTimeSec);

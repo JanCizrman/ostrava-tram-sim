@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { AiCarKind, AiCarState, AiTramState } from '../core/index.ts';
+import {
+  AI_VEHICLE_SPECS,
+  type AiCarKind,
+  type AiCarState,
+  type AiTramState,
+} from '../core/index.ts';
 
 interface CarVisualEntry {
   readonly group: THREE.Group;
@@ -95,11 +100,23 @@ export class AiTrafficVisualManager {
       roughness: 0.55,
     });
 
-    this.sedanBodyGeom = new THREE.BoxGeometry(1.82, 0.72, 4.25);
-    this.sedanCabinGeom = new THREE.BoxGeometry(1.56, 0.58, 2.15);
-    this.vanBodyGeom = new THREE.BoxGeometry(2.0, 1.65, 5.0);
-    this.busBodyGeom = new THREE.BoxGeometry(2.42, 2.55, 10.6);
-    this.wheelGeom = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10);
+    this.sedanBodyGeom = new THREE.BoxGeometry(
+      AI_VEHICLE_SPECS.sedan.width,
+      AI_VEHICLE_SPECS.sedan.height,
+      AI_VEHICLE_SPECS.sedan.length
+    );
+    this.sedanCabinGeom = new THREE.BoxGeometry(1.52, 0.58, 2.15);
+    this.vanBodyGeom = new THREE.BoxGeometry(
+      AI_VEHICLE_SPECS.van.width,
+      AI_VEHICLE_SPECS.van.height,
+      AI_VEHICLE_SPECS.van.length
+    );
+    this.busBodyGeom = new THREE.BoxGeometry(
+      AI_VEHICLE_SPECS.bus.width,
+      AI_VEHICLE_SPECS.bus.height,
+      AI_VEHICLE_SPECS.bus.length
+    );
+    this.wheelGeom = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10);
     this.wheelGeom.rotateZ(Math.PI / 2);
     this.lampGeom = new THREE.BoxGeometry(0.24, 0.14, 0.06);
 
@@ -150,9 +167,10 @@ export class AiTrafficVisualManager {
     });
     this.materials.push(bodyMat, brakeLightMat);
 
-    const len = isBus ? 10.6 : isVan ? 5.0 : 4.25;
+    const spec = AI_VEHICLE_SPECS[car.kind];
+    const len = spec.length;
     const halfL = len * 0.5;
-    const width = isBus ? 2.42 : isVan ? 2.0 : 1.82;
+    const width = spec.width;
 
     if (isBus) {
       const body = new THREE.Mesh(this.busBodyGeom, bodyMat);
@@ -160,7 +178,7 @@ export class AiTrafficVisualManager {
       body.castShadow = true;
       g.add(body);
       const win = new THREE.Mesh(
-        new THREE.BoxGeometry(width + 0.03, 1.0, len - 0.3),
+        new THREE.BoxGeometry(width + 0.02, 1.0, len - 0.3),
         this.cabinGlassMat
       );
       this.geometries.push(win.geometry);
@@ -191,7 +209,7 @@ export class AiTrafficVisualManager {
     }
 
     const wheelZ = isBus ? [-3.4, 3.4] : [-halfL * 0.62, halfL * 0.62];
-    const wheelX = width * 0.48;
+    const wheelX = width * 0.5 - 0.11;
     for (const wz of wheelZ) {
       for (const wx of [-wheelX, wheelX]) {
         const w = new THREE.Mesh(this.wheelGeom, this.wheelMat);

@@ -1,5 +1,66 @@
 import type { TrackPath } from './trackGraph.ts';
 
+export interface ControllerNotchSpec {
+  readonly index: number; // -4..+4
+  readonly code: string;
+  readonly label: string;
+  readonly displayLabel: string;
+  readonly value: number; // -1..+1
+  readonly percent: number; // -100..+100
+}
+
+export type ControllerStepAction = 'step_up' | 'step_down' | 'coast_neutral';
+
+export const CONTROLLER_NOTCHES: readonly ControllerNotchSpec[] = [
+  { index: -4, code: 'B4', label: 'B4', displayLabel: 'B4 • -100 %', value: -1.0, percent: -100 },
+  { index: -3, code: 'B3', label: 'B3', displayLabel: 'B3 • -75 %', value: -0.75, percent: -75 },
+  { index: -2, code: 'B2', label: 'B2', displayLabel: 'B2 • -50 %', value: -0.5, percent: -50 },
+  { index: -1, code: 'B1', label: 'B1', displayLabel: 'B1 • -20 %', value: -0.2, percent: -20 },
+  { index: 0, code: 'N', label: 'Výběh', displayLabel: 'Výběh • 0 %', value: 0, percent: 0 },
+  { index: 1, code: 'J1', label: 'J1', displayLabel: 'J1 • +20 %', value: 0.2, percent: 20 },
+  { index: 2, code: 'J2', label: 'J2', displayLabel: 'J2 • +50 %', value: 0.5, percent: 50 },
+  { index: 3, code: 'J3', label: 'J3', displayLabel: 'J3 • +75 %', value: 0.75, percent: 75 },
+  { index: 4, code: 'J4', label: 'J4', displayLabel: 'J4 • +100 %', value: 1.0, percent: 100 },
+];
+
+export const MIN_CONTROLLER_NOTCH_INDEX = -4;
+export const MAX_CONTROLLER_NOTCH_INDEX = 4;
+
+export function clampControllerNotchIndex(index: number): number {
+  return Math.max(MIN_CONTROLLER_NOTCH_INDEX, Math.min(MAX_CONTROLLER_NOTCH_INDEX, Math.round(index)));
+}
+
+export function stepControllerNotch(currentIndex: number, action: ControllerStepAction): number {
+  const clamped = clampControllerNotchIndex(currentIndex);
+  switch (action) {
+    case 'step_up':
+      return clampControllerNotchIndex(clamped + 1);
+    case 'step_down':
+      return clampControllerNotchIndex(clamped - 1);
+    case 'coast_neutral':
+    default:
+      return 0;
+  }
+}
+
+export function getControllerNotchSpec(notchIndex: number): ControllerNotchSpec {
+  const clamped = clampControllerNotchIndex(notchIndex);
+  return CONTROLLER_NOTCHES[clamped - MIN_CONTROLLER_NOTCH_INDEX];
+}
+
+export function findNearestControllerNotch(controllerValue: number): ControllerNotchSpec {
+  let best = CONTROLLER_NOTCHES[4]; // Neutral
+  let bestDist = Infinity;
+  for (const notch of CONTROLLER_NOTCHES) {
+    const d = Math.abs(notch.value - controllerValue);
+    if (d < bestDist) {
+      bestDist = d;
+      best = notch;
+    }
+  }
+  return best;
+}
+
 export interface TramState {
   readonly distance: number;
   readonly speed: number; // m/s (positive = forward)
@@ -20,10 +81,12 @@ export interface TramControls {
   readonly accelerate: boolean;
   readonly brakeOrReverse: boolean;
   readonly emergencyBrake: boolean;
+  readonly targetController?: number;
   readonly doorsOpen?: boolean;
   readonly passengerCount?: number;
   readonly speedLimitKmh?: number;
   readonly inSwitchOrCurveZone?: boolean;
+  readonly suppressOverspeedPenalty?: boolean;
 }
 
 export interface TramConfig {
@@ -46,7 +109,9 @@ export interface TramConfig {
   readonly controllerBrakeRampRate: number;
   readonly controllerReleaseRate: number;
   readonly standardSpeedLimitKmh: number;
+  readonly mediumCurveSpeedLimitKmh: number;
   readonly switchCurveSpeedLimitKmh: number;
+  readonly mediumCurveRadiusMeters: number;
   readonly sharpCurveRadiusMeters: number;
 }
 
@@ -83,8 +148,10 @@ export const DEFAULT_TRAM_CONFIG: TramConfig = {
   controllerBrakeRampRate: 4.5,
   controllerReleaseRate: 3.0,
   standardSpeedLimitKmh: 50,
+  mediumCurveSpeedLimitKmh: 30,
   switchCurveSpeedLimitKmh: 15,
-  sharpCurveRadiusMeters: 45,
+  mediumCurveRadiusMeters: 70,
+  sharpCurveRadiusMeters: 30,
 };
 
 export const DEFAULT_PASSENGER_COUNT = 28;
@@ -146,6 +213,11 @@ export function stepTramSpeed(
   const emergency = controls.emergencyBrake;
   let magneticBrakeActive = false;
 
+  const hasSteppedTarget = controls.targetController !== undefined;
+  const clampedTarget = hasSteppedTarget
+    ? Math.max(-1, Math.min(1, controls.targetController!))
+    : 0;
+
   // 1. Update tram controller lever (-1..+1)
   if (emergency) {
     controller = -1;
@@ -158,6 +230,17 @@ export function stepTramSpeed(
       braking = true;
     } else {
       controller = 0;
+    }
+  } else if (hasSteppedTarget) {
+    const stepRate = 2.2 * clampedDt;
+    const diff = clampedTarget - controller;
+    if (Math.abs(diff) <= stepRate) {
+      controller = clampedTarget;
+    } else {
+      controller += Math.sign(diff) * stepRate;
+    }
+    if (controller < -0.001) {
+      braking = Math.abs(speed) > 0.005 || clampedTarget < -0.001;
     }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {
@@ -217,6 +300,42 @@ export function stepTramSpeed(
     } else {
       speed = 0;
     }
+  } else if (hasSteppedTarget) {
+    if (controller > 0.001) {
+      if (speed < -0.05) {
+        const decel = (cfg.maxServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
+        speed = Math.min(0, speed + decel * clampedDt);
+      } else {
+        const netForce = controller * cfg.maxTractionForceN - resistanceForce;
+        const accel = netForce / totalMassKg;
+        speed = Math.max(0, Math.min(cfg.maxForwardSpeed, speed + accel * clampedDt));
+      }
+    } else if (controller < -0.001) {
+      if (Math.abs(speed) > 0.005) {
+        const brakeLevel = Math.abs(controller);
+        const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+        const step = decel * clampedDt;
+        if (Math.abs(speed) <= step) {
+          speed = 0;
+        } else {
+          speed -= Math.sign(speed) * step;
+        }
+      } else {
+        speed = 0;
+      }
+    } else {
+      if (Math.abs(speed) > 0.001) {
+        const decel = resistanceForce / totalMassKg;
+        const step = decel * clampedDt;
+        if (Math.abs(speed) <= step) {
+          speed = 0;
+        } else {
+          speed -= Math.sign(speed) * step;
+        }
+      } else {
+        speed = 0;
+      }
+    }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {
       const decel = (cfg.maxServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
@@ -256,7 +375,8 @@ export function stepTramSpeed(
   const actualAccel = (speed - currentSpeed) / clampedDt;
   const jerk = Math.abs(actualAccel - prevAcceleration) / clampedDt;
   const speedKmh = Math.abs(speed) * 3.6;
-  const overspeed = speedKmh > speedLimitKmh + 1.0;
+  const rawOverspeed = speedKmh > speedLimitKmh + 1.0;
+  const overspeed = controls.suppressOverspeedPenalty ? false : rawOverspeed;
 
   let comfort = prevComfort;
   if (overspeed) {

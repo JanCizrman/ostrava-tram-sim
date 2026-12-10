@@ -17,9 +17,18 @@ export interface CabInstrumentState {
   readonly upcomingSignal: UpcomingTramSignal | null;
 }
 
+interface SlidingDoorLeaf {
+  readonly group: THREE.Group;
+  readonly baseX: number;
+  readonly baseZ: number;
+  readonly side: number;
+  readonly leafDir: -1 | 1;
+}
+
 /**
  * Stylized 2-section articulated Stadler Tango NF2 ("nOVA") tram in Ostrava DPO livery,
- * equipped with live BUSE LED displays, 3D cab dashboard instruments, headlights, and interior lights.
+ * equipped with live BUSE LED displays, 3D cab dashboard instruments, sliding glass doors,
+ * headlights, and interior lights.
  */
 export class StadlerTangoNF2 {
   readonly root = new THREE.Group();
@@ -27,9 +36,10 @@ export class StadlerTangoNF2 {
   private readonly rearSection = new THREE.Group();
   private readonly jointSection = new THREE.Group();
   private readonly frontWindshield: THREE.Mesh;
-  private readonly doorPanels: { mesh: THREE.Mesh; baseX: number; side: number }[] = [];
-  private readonly doorClosedMat: THREE.MeshStandardMaterial;
-  private readonly doorOpenMat: THREE.MeshStandardMaterial;
+  private readonly doorLeaves: SlidingDoorLeaf[] = [];
+  private readonly doorSignalLedMat: THREE.MeshStandardMaterial;
+  private doorOpenProgress = 0;
+  private doorBlinkTimer = 0;
 
   private readonly buseCanvas: HTMLCanvasElement;
   private readonly buseCtx: CanvasRenderingContext2D;
@@ -100,17 +110,43 @@ export class StadlerTangoNF2 {
       emissive: 0xdc2626,
       emissiveIntensity: 1.1,
     });
-    this.doorClosedMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.25,
-      metalness: 0.4,
+    const doorFrameMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.34,
+      metalness: 0.58,
     });
-    this.doorOpenMat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      emissive: 0x16a34a,
-      emissiveIntensity: 0.9,
-      roughness: 0.25,
-      metalness: 0.3,
+    const doorLowerMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.32,
+      metalness: 0.45,
+    });
+    const doorGlassMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1322,
+      roughness: 0.08,
+      metalness: 0.72,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const interiorRecessMat = new THREE.MeshStandardMaterial({
+      color: 0x0b1120,
+      roughness: 0.86,
+      metalness: 0.1,
+    });
+    const stepMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.55,
+      metalness: 0.45,
+    });
+    const safetyYellowMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.42,
+      metalness: 0.15,
+    });
+    this.doorSignalLedMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      roughness: 0.3,
     });
 
     // Dynamic BUSE LED Matrix Texture
@@ -154,21 +190,62 @@ export class StadlerTangoNF2 {
       const length = 10.8;
       const width = 2.46;
 
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(width, 2.55, length),
+      // Inner recessed dark cabin wall behind door vestibules
+      const innerCore = new THREE.Mesh(
+        new THREE.BoxGeometry(1.78, 2.02, length - 0.04),
+        interiorRecessMat
+      );
+      innerCore.position.set(0, 1.56, 0);
+      sec.add(innerCore);
+
+      // Continuous floor sill and upper roof-side header around door openings
+      const lowerSill = new THREE.Mesh(
+        new THREE.BoxGeometry(width, 0.08, length),
         dpoTurquoise
       );
-      body.position.set(0, 1.78, 0);
-      body.castShadow = true;
-      body.receiveShadow = true;
-      sec.add(body);
+      lowerSill.position.set(0, 0.545, 0);
+      lowerSill.castShadow = true;
+      lowerSill.receiveShadow = true;
+      sec.add(lowerSill);
 
-      const windowBand = new THREE.Mesh(
-        new THREE.BoxGeometry(width + 0.03, 1.08, length - 0.15),
+      const upperHeader = new THREE.Mesh(
+        new THREE.BoxGeometry(width, 0.51, length),
+        dpoTurquoise
+      );
+      upperHeader.position.set(0, 2.8, 0);
+      upperHeader.castShadow = true;
+      sec.add(upperHeader);
+
+      const upperWindowStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(width + 0.03, 0.24, length - 0.15),
         this.interiorGlowMat
       );
-      windowBand.position.set(0, 2.25, 0);
-      sec.add(windowBand);
+      upperWindowStrip.position.set(0, 2.67, 0);
+      sec.add(upperWindowStrip);
+
+      // Full-width side body piers & windows between door bays (z = -2.40 and +2.20, bay width 1.30)
+      const pierSegments: readonly { zCenter: number; len: number }[] = [
+        { zCenter: -4.225, len: 2.35 },
+        { zCenter: -0.1, len: 3.3 },
+        { zCenter: 4.125, len: 2.55 },
+      ];
+      for (const pier of pierSegments) {
+        const pierBody = new THREE.Mesh(
+          new THREE.BoxGeometry(width, 1.98, pier.len),
+          dpoTurquoise
+        );
+        pierBody.position.set(0, 1.56, pier.zCenter);
+        pierBody.castShadow = true;
+        pierBody.receiveShadow = true;
+        sec.add(pierBody);
+
+        const pierWin = new THREE.Mesh(
+          new THREE.BoxGeometry(width + 0.03, 0.86, Math.max(0.2, pier.len - 0.08)),
+          this.interiorGlowMat
+        );
+        pierWin.position.set(0, 2.13, pier.zCenter);
+        sec.add(pierWin);
+      }
 
       const roof = new THREE.Mesh(
         new THREE.BoxGeometry(width - 0.12, 0.18, length - 0.1),
@@ -283,17 +360,92 @@ export class StadlerTangoNF2 {
         }
       }
 
-      // Side passenger door strips (2 per side)
+      // Double-leaf sliding glass doors + recessed vestibule steps & LED indicator (2 bays per side)
       for (const side of [-1, 1]) {
-        const baseX = side * (width * 0.5 + 0.025);
+        const baseX = side * (width * 0.5 - 0.012);
         for (const dz of [-2.4, 2.2]) {
-          const doorMesh = new THREE.Mesh(
-            new THREE.BoxGeometry(0.03, 1.95, 1.25),
-            this.doorClosedMat
+          // Recessed threshold steps and safety rail
+          const lowStep = new THREE.Mesh(
+            new THREE.BoxGeometry(0.36, 0.04, 1.26),
+            stepMetalMat
           );
-          doorMesh.position.set(baseX, 1.56, dz);
-          sec.add(doorMesh);
-          this.doorPanels.push({ mesh: doorMesh, baseX, side });
+          lowStep.position.set(side * 1.05, 0.59, dz);
+          sec.add(lowStep);
+
+          const yellowEdge = new THREE.Mesh(
+            new THREE.BoxGeometry(0.045, 0.032, 1.26),
+            safetyYellowMat
+          );
+          yellowEdge.position.set(side * 1.21, 0.602, dz);
+          sec.add(yellowEdge);
+
+          const innerStep = new THREE.Mesh(
+            new THREE.BoxGeometry(0.22, 0.11, 1.24),
+            doorLowerMat
+          );
+          innerStep.position.set(side * 0.96, 0.66, dz);
+          sec.add(innerStep);
+
+          const rail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.035, 1.84, 0.035),
+            safetyYellowMat
+          );
+          rail.position.set(side * 0.94, 1.54, dz);
+          sec.add(rail);
+
+          // Small indicator LED strip above doorway
+          const led = new THREE.Mesh(
+            new THREE.BoxGeometry(0.03, 0.045, 0.34),
+            this.doorSignalLedMat
+          );
+          led.position.set(side * (width * 0.5 + 0.015), 2.58, dz);
+          sec.add(led);
+
+          // Left & right sliding glass door leaves
+          for (const leafDir of [-1, 1] as const) {
+            const leafGroup = new THREE.Group();
+            const leafBaseZ = dz + leafDir * 0.325;
+            leafGroup.position.set(baseX, 1.55, leafBaseZ);
+
+            const kickplate = new THREE.Mesh(
+              new THREE.BoxGeometry(0.034, 0.52, 0.63),
+              doorLowerMat
+            );
+            kickplate.position.set(0, -0.71, 0);
+            leafGroup.add(kickplate);
+
+            const topRail = new THREE.Mesh(
+              new THREE.BoxGeometry(0.034, 0.12, 0.63),
+              doorFrameMat
+            );
+            topRail.position.set(0, 0.91, 0);
+            leafGroup.add(topRail);
+
+            for (const sz of [-0.282, 0.282]) {
+              const stile = new THREE.Mesh(
+                new THREE.BoxGeometry(0.034, 1.32, 0.065),
+                doorFrameMat
+              );
+              stile.position.set(0, 0.19, sz);
+              leafGroup.add(stile);
+            }
+
+            const glassPane = new THREE.Mesh(
+              new THREE.BoxGeometry(0.02, 1.32, 0.50),
+              doorGlassMat
+            );
+            glassPane.position.set(0, 0.19, 0);
+            leafGroup.add(glassPane);
+
+            sec.add(leafGroup);
+            this.doorLeaves.push({
+              group: leafGroup,
+              baseX,
+              baseZ: leafBaseZ,
+              side,
+              leafDir,
+            });
+          }
         }
       }
 
@@ -546,12 +698,51 @@ export class StadlerTangoNF2 {
     }
   }
 
-  setDoorsOpen(open: boolean): void {
-    const mat = open ? this.doorOpenMat : this.doorClosedMat;
-    const offset = open ? 0.06 : 0;
-    for (const panel of this.doorPanels) {
-      panel.mesh.material = mat;
-      panel.mesh.position.x = panel.baseX + panel.side * offset;
+  updateDoors(dt: number, doorPhase: DoorPhase, snap = false): void {
+    const target = doorPhase === 'open' ? 1 : 0;
+    const DOOR_SLIDE_DURATION_SEC = 0.6;
+    if (snap) {
+      this.doorOpenProgress = target;
+    } else {
+      const step = Math.max(0, dt) / DOOR_SLIDE_DURATION_SEC;
+      const diff = target - this.doorOpenProgress;
+      if (Math.abs(diff) <= step) {
+        this.doorOpenProgress = target;
+      } else {
+        this.doorOpenProgress += Math.sign(diff) * step;
+      }
     }
+
+    this.doorBlinkTimer += Math.max(0, dt);
+
+    // Subtle status LED above doors
+    if (doorPhase === 'closing') {
+      const blinkOn = Math.floor(this.doorBlinkTimer * 6) % 2 === 0;
+      this.doorSignalLedMat.color.setHex(0xf59e0b);
+      this.doorSignalLedMat.emissive.setHex(0xf59e0b);
+      this.doorSignalLedMat.emissiveIntensity = blinkOn ? 1.5 : 0.15;
+    } else if (doorPhase === 'open' || this.doorOpenProgress > 0.02) {
+      this.doorSignalLedMat.color.setHex(0xfef9c3);
+      this.doorSignalLedMat.emissive.setHex(0xfef3c7);
+      this.doorSignalLedMat.emissiveIntensity = 0.85;
+    } else {
+      this.doorSignalLedMat.color.setHex(0x1e293b);
+      this.doorSignalLedMat.emissive.setHex(0x000000);
+      this.doorSignalLedMat.emissiveIntensity = 0;
+    }
+
+    const p = this.doorOpenProgress;
+    const smooth = p * p * (3 - 2 * p);
+    const plugOut = Math.min(1, smooth * 3.0) * 0.055;
+    const slideZ = smooth * 0.58;
+
+    for (const leaf of this.doorLeaves) {
+      leaf.group.position.x = leaf.baseX + leaf.side * plugOut;
+      leaf.group.position.z = leaf.baseZ + leaf.leafDir * slideZ;
+    }
+  }
+
+  setDoorsOpen(open: boolean): void {
+    this.updateDoors(0, open ? 'open' : 'closed', true);
   }
 }

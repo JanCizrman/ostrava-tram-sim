@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { TrackPath } from '../src/core/trackGraph.ts';
 import {
+  CONTROLLER_NOTCHES,
   DEFAULT_TRAM_CONFIG,
   computeArticulatedPose,
   createInitialTramState,
+  getControllerNotchSpec,
+  stepControllerNotch,
   stepTramPhysics,
 } from '../src/core/tramPhysics.ts';
 
@@ -174,5 +177,65 @@ describe('tramPhysics', () => {
     expect(fastSwitch.comfort).toBeLessThan(90);
     expect(safeSwitch.overspeed).toBe(false);
     expect(safeSwitch.comfort).toBe(100);
+  });
+
+  it('steps through discrete controller notches, jumps to 0% coast, holds traction, and brakes to 0 without reversing', () => {
+    expect(CONTROLLER_NOTCHES).toHaveLength(9);
+    let notch = 0;
+    notch = stepControllerNotch(notch, 'step_up'); // J1 (+20%)
+    expect(notch).toBe(1);
+    expect(getControllerNotchSpec(notch).displayLabel).toBe('J1 • +20 %');
+
+    notch = stepControllerNotch(notch, 'step_up'); // J2 (+50%)
+    notch = stepControllerNotch(notch, 'step_up'); // J3 (+75%)
+    notch = stepControllerNotch(notch, 'step_up'); // J4 (+100%)
+    notch = stepControllerNotch(notch, 'step_up'); // clamped at J4
+    expect(notch).toBe(4);
+    expect(getControllerNotchSpec(notch).value).toBe(1.0);
+
+    notch = stepControllerNotch(notch, 'coast_neutral');
+    expect(notch).toBe(0);
+    expect(getControllerNotchSpec(notch).value).toBe(0);
+
+    notch = stepControllerNotch(notch, 'step_down'); // B1 (-20%)
+    notch = stepControllerNotch(notch, 'step_down'); // B2 (-50%)
+    expect(notch).toBe(-2);
+    expect(getControllerNotchSpec(notch).displayLabel).toBe('B2 • -50 %');
+
+    // Hold J1 (+20%) stably over 2 seconds: controller remains at +0.20 and comfort stays >= 99%
+    let state = createInitialTramState(50, 28);
+    for (let i = 0; i < 40; i++) {
+      state = stepTramPhysics(
+        state,
+        {
+          accelerate: false,
+          brakeOrReverse: false,
+          emergencyBrake: false,
+          targetController: getControllerNotchSpec(1).value,
+        },
+        0.05,
+        1000
+      );
+    }
+    expect(state.controller).toBeCloseTo(0.2, 3);
+    expect(state.speed).toBeGreaterThan(0.3);
+    expect(state.comfort).toBeGreaterThanOrEqual(99);
+
+    // Apply B2 (-50%) from forward speed until standstill: stops cleanly at 0 without reversing
+    for (let i = 0; i < 80; i++) {
+      state = stepTramPhysics(
+        state,
+        {
+          accelerate: false,
+          brakeOrReverse: false,
+          emergencyBrake: false,
+          targetController: getControllerNotchSpec(-2).value,
+        },
+        0.05,
+        1000
+      );
+    }
+    expect(state.speed).toBe(0);
+    expect(state.controller).toBeCloseTo(-0.5, 3);
   });
 });

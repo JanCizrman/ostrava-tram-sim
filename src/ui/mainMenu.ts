@@ -1,0 +1,672 @@
+import {
+  DPO_LINES,
+  KEY_ACTION_DEFINITIONS,
+  LIGHTING_PRESETS,
+  assignKeyBinding,
+  formatKeyCodeLabel,
+  resetKeyBindings,
+  saveKeyBindings,
+  type DpoLineDirection,
+  type KeyActionId,
+  type KeyBindingMap,
+  type TimeOfDay,
+} from '../core/index.ts';
+
+export type MainMenuTab = 'modes' | 'controls' | 'tutorial' | 'settings';
+export type MenuDriveMode = 'free' | 'navigation';
+
+export interface MainMenuStartSelection {
+  readonly lineId: string;
+  readonly direction: DpoLineDirection;
+  readonly timeOfDay: TimeOfDay;
+  readonly driveMode: MenuDriveMode;
+}
+
+export interface MainMenuCallbacks {
+  readonly onStartShift: (selection: MainMenuStartSelection) => void;
+  readonly onResume: () => void;
+  readonly onSelectTimeOfDay: (time: TimeOfDay) => void;
+  readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
+  readonly onVolumeChange: (volume01: number) => void;
+  readonly onTestBell: () => void;
+}
+
+export interface MainMenuInitialState {
+  readonly keyBindings: KeyBindingMap;
+  readonly volume01: number;
+  readonly timeOfDay?: TimeOfDay;
+}
+
+function renderCockySvg(
+  dots: { tl: boolean; tc: boolean; tr: boolean; bc: boolean },
+  label: string,
+  accent: string
+): string {
+  const dot = (cx: number, cy: number, on: boolean): string =>
+    `<circle cx="${cx}" cy="${cy}" r="5.5" fill="${on ? '#fef08a' : '#1e293b'}" ${
+      on ? 'stroke="#fde047" stroke-width="1"' : ''
+    }/>`;
+  return `
+    <div style="display:flex;flex-direction:column;align-items:center;gap:4px;padding:7px 6px;border-radius:8px;background:rgba(2,6,23,0.72);border:1px solid rgba(148,163,184,0.22);">
+      <svg width="56" height="44" viewBox="0 0 56 44" aria-hidden="true">
+        <rect x="3" y="2" width="50" height="40" rx="7" fill="#090d16" stroke="${accent}" stroke-width="1.8"/>
+        ${dot(15, 14, dots.tl)}
+        ${dot(28, 14, dots.tc)}
+        ${dot(41, 14, dots.tr)}
+        ${dot(28, 30, dots.bc)}
+      </svg>
+      <span style="font-size:0.71rem;font-weight:700;color:#e2e8f0;text-align:center;">${label}</span>
+    </div>
+  `;
+}
+
+function renderSpeedSignSvg(value: string, subtitle: string): string {
+  return `
+    <div style="display:flex;flex-direction:column;align-items:center;gap:3px;">
+      <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+        <circle cx="23" cy="23" r="19" fill="#f8fafc" stroke="#ef4444" stroke-width="4.5"/>
+        <text x="23" y="24.5" text-anchor="middle" dominant-baseline="middle" font-family="system-ui,sans-serif" font-size="15" font-weight="900" fill="#0f172a">${value}</text>
+      </svg>
+      <span style="font-size:0.68rem;color:#cbd5e1;text-align:center;">${subtitle}</span>
+    </div>
+  `;
+}
+
+export class MainMenu {
+  private readonly backdrop: HTMLDivElement;
+  private readonly tabButtons = new Map<MainMenuTab, HTMLButtonElement>();
+  private readonly tabPanels = new Map<MainMenuTab, HTMLElement>();
+  private readonly lineCardsEl: HTMLElement;
+  private readonly stopsListEl: HTMLElement;
+  private readonly dirForwardBtn: HTMLButtonElement;
+  private readonly dirReverseBtn: HTMLButtonElement;
+  private readonly modeNavBtn: HTMLButtonElement;
+  private readonly modeFreeBtn: HTMLButtonElement;
+  private readonly timeButtons = new Map<TimeOfDay, HTMLButtonElement>();
+  private readonly startBtn: HTMLButtonElement;
+  private readonly resumeBtn: HTMLButtonElement;
+  private readonly keybindRowsEl: HTMLElement;
+  private readonly keybindNoticeEl: HTMLElement;
+  private readonly resetKeybindsBtn: HTMLButtonElement;
+  private readonly volumeSliderEl: HTMLInputElement;
+  private readonly volumePctEl: HTMLElement;
+  private readonly testBellBtn: HTMLButtonElement;
+
+  private readonly callbacks: MainMenuCallbacks;
+  private activeTab: MainMenuTab = 'modes';
+  private selectedLineId = '2';
+  private selectedDirection: DpoLineDirection = 'forward';
+  private selectedDriveMode: MenuDriveMode = 'navigation';
+  private selectedTime: TimeOfDay;
+  private keyBindings: KeyBindingMap;
+  private listeningAction: KeyActionId | null = null;
+  private visible = true;
+  private hasStartedOnce = false;
+
+  constructor(
+    container: HTMLElement,
+    initial: MainMenuInitialState,
+    callbacks: MainMenuCallbacks
+  ) {
+    this.callbacks = callbacks;
+    this.keyBindings = { ...initial.keyBindings };
+    this.selectedTime = initial.timeOfDay ?? 'day';
+
+    this.backdrop = document.createElement('div');
+    this.backdrop.setAttribute('data-role', 'main-menu');
+    this.backdrop.style.cssText = [
+      'position:fixed',
+      'inset:0',
+      'z-index:260',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'padding:16px',
+      'background:rgba(2,6,23,0.78)',
+      'backdrop-filter:blur(10px)',
+      'font-family:system-ui,-apple-system,sans-serif',
+      'color:#f8fafc',
+      'box-sizing:border-box',
+    ].join(';');
+
+    this.backdrop.innerHTML = `
+      <div style="width:900px;max-width:100%;max-height:92vh;display:flex;flex-direction:column;border-radius:16px;background:rgba(15,23,42,0.97);border:1px solid rgba(56,189,248,0.45);box-shadow:0 24px 70px rgba(0,0,0,0.72);overflow:hidden;box-sizing:border-box;">
+        <div style="padding:16px 22px;border-bottom:1px solid rgba(148,163,184,0.2);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:rgba(2,6,23,0.45);">
+          <div>
+            <div style="font-size:0.72rem;text-transform:uppercase;letter-spacing:0.09em;color:#38bdf8;font-weight:700;">Dopravní podnik Ostrava a.s. • Simulátor tramvaje</div>
+            <h1 style="margin:2px 0 0;font-size:1.3rem;font-weight:800;color:#f8fafc;">Hlavní menu • Stadler Tango NF2 „nOVA“</h1>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" data-role="menu-resume" style="display:none;cursor:pointer;padding:7px 14px;border-radius:9px;font-size:0.82rem;font-weight:700;border:1px solid rgba(74,222,128,0.6);background:rgba(22,163,74,0.28);color:#dcfce7;">Pokračovat v jízdě (Esc)</button>
+            <span style="padding:4px 10px;border-radius:999px;font-size:0.72rem;font-weight:700;background:rgba(0,153,184,0.22);border:1px solid rgba(56,189,248,0.45);color:#7dd3fc;">DPO Ostrava</span>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:6px;padding:10px 22px;border-bottom:1px solid rgba(148,163,184,0.16);background:rgba(15,23,42,0.9);flex-wrap:wrap;">
+          <button type="button" data-menu-tab="modes" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Herní režimy</button>
+          <button type="button" data-menu-tab="controls" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Ovládání (Keybinds)</button>
+          <button type="button" data-menu-tab="tutorial" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Tutoriál — Značky a signály</button>
+          <button type="button" data-menu-tab="settings" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Obraz a zvuk</button>
+        </div>
+
+        <div style="padding:18px 22px;overflow-y:auto;flex:1;box-sizing:border-box;">
+          <!-- TAB 1: MODES -->
+          <section data-menu-panel="modes">
+            <div style="display:grid;grid-template-columns:minmax(0,1.55fr) minmax(240px,1fr);gap:14px;align-items:start;">
+              <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.45);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                  <div>
+                    <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;">Režim 1 • Aktivní</div>
+                    <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#f8fafc;">Směna DPO &amp; Volná jízda</h2>
+                  </div>
+                  <span style="padding:3px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(34,197,94,0.2);border:1px solid rgba(74,222,128,0.5);color:#86efac;">Hratelné</span>
+                </div>
+
+                <div data-role="line-cards" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;"></div>
+
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:9px 11px;border-radius:9px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.2);margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span style="font-size:0.74rem;color:#94a3b8;font-weight:600;">Režim:</span>
+                    <button type="button" data-role="mode-nav" style="cursor:pointer;padding:4px 9px;border-radius:6px;font-size:0.74rem;font-weight:700;">Směna (navigace)</button>
+                    <button type="button" data-role="mode-free" style="cursor:pointer;padding:4px 9px;border-radius:6px;font-size:0.74rem;font-weight:700;">Volná jízda</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span style="font-size:0.74rem;color:#94a3b8;font-weight:600;">Směr:</span>
+                    <button type="button" data-role="dir-forward" style="cursor:pointer;padding:4px 9px;border-radius:6px;font-size:0.74rem;font-weight:700;">Tam</button>
+                    <button type="button" data-role="dir-reverse" style="cursor:pointer;padding:4px 9px;border-radius:6px;font-size:0.74rem;font-weight:700;">Zpět</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span style="font-size:0.74rem;color:#94a3b8;font-weight:600;">Doba:</span>
+                    <button type="button" data-time="day" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Den</button>
+                    <button type="button" data-time="dusk" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Soumrak</button>
+                    <button type="button" data-time="night" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Noc</button>
+                  </div>
+                </div>
+
+                <div style="padding:8px 10px;border-radius:9px;background:rgba(15,23,42,0.75);border:1px solid rgba(148,163,184,0.18);margin-bottom:12px;">
+                  <div style="font-size:0.71rem;color:#94a3b8;margin-bottom:5px;font-weight:600;">Trasa a zastávky linky:</div>
+                  <div data-role="stops-list" style="display:flex;flex-wrap:wrap;gap:4px;font-size:0.72rem;line-height:1.4;"></div>
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <span style="font-size:0.73rem;color:#94a3b8;">Ovládání: stupňový řadič <b>B4..0..J4</b> • <b>Esc</b> pauza &amp; menu</span>
+                  <button type="button" data-role="menu-start" style="cursor:pointer;padding:9px 20px;border-radius:9px;font-size:0.88rem;font-weight:800;border:1px solid rgba(56,189,248,0.85);background:#0284c7;color:#ffffff;">Zahájit jízdu</button>
+                </div>
+              </div>
+
+              <!-- MODE 2: CAREER (IN DEVELOPMENT) -->
+              <div data-role="mode-career" style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.48);border:1px dashed rgba(148,163,184,0.35);display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+                  <div>
+                    <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#f59e0b;font-weight:700;">Režim 2 • Náhled</div>
+                    <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#e2e8f0;">Kariéra &amp; Výzvy</h2>
+                  </div>
+                  <span style="padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.45);color:#fde68a;white-space:nowrap;">Ve vývoji</span>
+                </div>
+                <p style="margin:0;font-size:0.78rem;line-height:1.45;color:#cbd5e1;">
+                  <b>Připravujeme v dalším milníku.</b> Strukturovaný kariérní postup řidiče DPO Ostrava s postupným odemykáním vozů (Stadler Tango NF2, T3R.P) a scénářů podle reálného provozu.
+                </p>
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:#94a3b8;">
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
+                    <b style="color:#e2e8f0;">Ranní špička • Hlavní nádraží</b><br/>Přísný jízdní řád a hustý silniční provoz
+                  </div>
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
+                    <b style="color:#e2e8f0;">Výluka na Náměstí Republiky</b><br/>Odklon přes výhybky s manuálním stavěním
+                  </div>
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
+                    <b style="color:#e2e8f0;">Noční rozjezd • Komfort 95 %+</b><br/>Plynulá jízda bez prudkého brzdění
+                  </div>
+                </div>
+                <button type="button" disabled style="margin-top:auto;padding:8px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(148,163,184,0.25);background:rgba(30,41,59,0.55);color:#94a3b8;cursor:not-allowed;">
+                  Připravujeme v dalším milníku
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: CONTROLS / KEYBINDS -->
+          <section data-menu-panel="controls" style="display:none;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div>
+                <h2 style="margin:0;font-size:1rem;font-weight:800;color:#f8fafc;">Nastavení ovládání — přebindování kláves</h2>
+                <div style="font-size:0.76rem;color:#94a3b8;">Klikněte na klávesu a stiskněte novou. Duplicitní klávesa se automaticky bezpečně prohodí.</div>
+              </div>
+              <button type="button" data-role="reset-keybinds" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(248,113,113,0.45);background:rgba(127,29,29,0.35);color:#fecaca;">Obnovit výchozí</button>
+            </div>
+            <div data-role="keybind-notice" style="display:none;margin-bottom:10px;padding:7px 10px;border-radius:8px;background:rgba(14,116,144,0.32);border:1px solid rgba(56,189,248,0.45);font-size:0.76rem;color:#bae6fd;"></div>
+            <div data-role="keybind-rows" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;"></div>
+          </section>
+
+          <!-- TAB 3: TUTORIAL -->
+          <section data-menu-panel="tutorial" style="display:none;">
+            <h2 style="margin:0 0 10px;font-size:1rem;font-weight:800;color:#f8fafc;">Tutoriál — Dopravní značky, čočky a ovládání tramvaje</h2>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:12px;">
+              <!-- Card 1: Czech tram signals -->
+              <div style="padding:12px 14px;border-radius:11px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.22);">
+                <div style="font-size:0.84rem;font-weight:800;color:#7dd3fc;margin-bottom:8px;">1. České tramvajové čočky</div>
+                <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px;">
+                  ${renderCockySvg({ tl: true, tc: false, tr: true, bc: false }, 'Stůj (čekejte)', '#ef4444')}
+                  ${renderCockySvg({ tl: false, tc: true, tr: false, bc: true }, 'Jízda přímo', '#22c55e')}
+                  ${renderCockySvg({ tl: true, tc: false, tr: false, bc: true }, 'Jízda vlevo', '#22c55e')}
+                  ${renderCockySvg({ tl: false, tc: false, tr: true, bc: true }, 'Jízda vpravo', '#22c55e')}
+                </div>
+                <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
+                  Dvě horní krajní tečky znamenají <b>Stůj</b> — zastavte před bílou stop čárou. Pokuta se uděluje až při projetí více než <b>6,5 m</b> za stop čáru rychlostí nad 5 km/h nebo při vjetí do křižovatky.
+                </p>
+              </div>
+
+              <!-- Card 2: Switch signals -->
+              <div style="padding:12px 14px;border-radius:11px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.22);">
+                <div style="font-size:0.84rem;font-weight:800;color:#fde68a;margin-bottom:8px;">2. Výhybkové návěstidlo (15 km/h)</div>
+                <div style="display:flex;align-items:center;justify-content:center;gap:14px;padding:10px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid rgba(148,163,184,0.18);margin-bottom:8px;">
+                  <svg width="86" height="54" viewBox="0 0 86 54" aria-hidden="true">
+                    <rect x="4" y="4" width="78" height="46" rx="7" fill="#090d16" stroke="#f59e0b" stroke-width="2"/>
+                    <path d="M22 36 L22 18 M22 18 L15 25 M22 18 L29 25" stroke="#64748b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                    <path d="M43 38 L43 16 M43 16 L37 22 M43 16 L49 22" stroke="#fef08a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                    <path d="M64 36 L64 24 Q64 18 72 18 M72 18 L66 13 M72 18 L66 23" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                  </svg>
+                  ${renderSpeedSignSvg('15', 'Výhybka')}
+                </div>
+                <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
+                  Výhybku před tramvají přehazujete klávesou <b>G</b> (lze přebindovat). Jakmile na výhybku najede podvozek, automaticky se <b>uzamkne (🔒)</b>. Přes výhybku jezděte max. <b>15 km/h</b>.
+                </p>
+              </div>
+
+              <!-- Card 3: Speed limits, stepped controller, stop cycle -->
+              <div style="padding:12px 14px;border-radius:11px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.22);">
+                <div style="font-size:0.84rem;font-weight:800;color:#86efac;margin-bottom:8px;">3. Limity, stupňový řadič a zastávky</div>
+                <div style="display:flex;align-items:center;justify-content:space-around;gap:8px;padding:8px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid rgba(148,163,184,0.18);margin-bottom:8px;">
+                  ${renderSpeedSignSvg('50', 'Rovinka')}
+                  ${renderSpeedSignSvg('30', 'Oblouk <70 m')}
+                  ${renderSpeedSignSvg('15', 'Smyčka <30 m')}
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:2px;padding:5px 7px;border-radius:6px;background:#090d16;border:1px solid rgba(56,189,248,0.28);font-size:0.68rem;font-weight:700;margin-bottom:8px;">
+                  <span style="color:#f59e0b;">B4..B1</span>
+                  <span style="color:#94a3b8;">← S | Q →</span>
+                  <span style="color:#f8fafc;">0 % Výběh</span>
+                  <span style="color:#94a3b8;">← | W →</span>
+                  <span style="color:#38bdf8;">J1..J4</span>
+                </div>
+                <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
+                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>Mezerník</b> je kolejnicová brzda. V zastávce zastavte u označníku a otevřete dveře (<b>E</b>).
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 4: SETTINGS -->
+          <section data-menu-panel="settings" style="display:none;">
+            <h2 style="margin:0 0 12px;font-size:1rem;font-weight:800;color:#f8fafc;">Nastavení obrazu a zvuku</h2>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
+              <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.35);">
+                <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;margin-bottom:8px;">Zvukový engine (Web Audio API)</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.78rem;color:#cbd5e1;margin-bottom:6px;">
+                  <span>Celková hlasitost simulátoru</span>
+                  <span data-role="volume-pct" style="font-weight:800;color:#38bdf8;font-variant-numeric:tabular-nums;">${Math.round(initial.volume01 * 100)} %</span>
+                </div>
+                <input data-role="volume-slider" type="range" min="0" max="100" step="1" value="${Math.round(initial.volume01 * 100)}" style="width:100%;accent-color:#0284c7;cursor:pointer;margin-bottom:10px;" />
+                <button type="button" data-role="test-bell-btn" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(56,189,248,0.5);background:rgba(14,116,144,0.32);color:#e0f2fe;">
+                  Vyzkoušet zvonek
+                </button>
+              </div>
+
+              <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.48);border:1px dashed rgba(148,163,184,0.35);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                  <div style="font-size:0.86rem;font-weight:800;color:#e2e8f0;">Nastavení grafiky a rozlišení</div>
+                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(148,163,184,0.18);color:#cbd5e1;">Připravujeme</span>
+                </div>
+                <p style="margin:0 0 10px;font-size:0.76rem;line-height:1.45;color:#cbd5e1;">
+                  <b>Nastavení grafiky a rozlišení — doplníme v dalším kroku.</b>
+                </p>
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:#94a3b8;">
+                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                    <span>Rozlišení / Pixel Ratio</span><span>Auto (max 2×)</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                    <span>Dynamické stíny</span><span>PCF Soft (2048 px)</span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                    <span>Streamování mapy</span><span>3×3 chunky (512 m)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+
+    container.appendChild(this.backdrop);
+
+    for (const tab of ['modes', 'controls', 'tutorial', 'settings'] as MainMenuTab[]) {
+      const btn = this.backdrop.querySelector<HTMLButtonElement>(`[data-menu-tab="${tab}"]`)!;
+      const panel = this.backdrop.querySelector<HTMLElement>(`[data-menu-panel="${tab}"]`)!;
+      this.tabButtons.set(tab, btn);
+      this.tabPanels.set(tab, panel);
+      btn.addEventListener('click', () => this.setActiveTab(tab));
+    }
+
+    this.lineCardsEl = this.backdrop.querySelector('[data-role="line-cards"]')!;
+    this.stopsListEl = this.backdrop.querySelector('[data-role="stops-list"]')!;
+    this.dirForwardBtn = this.backdrop.querySelector('[data-role="dir-forward"]')!;
+    this.dirReverseBtn = this.backdrop.querySelector('[data-role="dir-reverse"]')!;
+    this.modeNavBtn = this.backdrop.querySelector('[data-role="mode-nav"]')!;
+    this.modeFreeBtn = this.backdrop.querySelector('[data-role="mode-free"]')!;
+    this.startBtn = this.backdrop.querySelector('[data-role="menu-start"]')!;
+    this.resumeBtn = this.backdrop.querySelector('[data-role="menu-resume"]')!;
+    this.keybindRowsEl = this.backdrop.querySelector('[data-role="keybind-rows"]')!;
+    this.keybindNoticeEl = this.backdrop.querySelector('[data-role="keybind-notice"]')!;
+    this.resetKeybindsBtn = this.backdrop.querySelector('[data-role="reset-keybinds"]')!;
+    this.volumeSliderEl = this.backdrop.querySelector('[data-role="volume-slider"]')!;
+    this.volumePctEl = this.backdrop.querySelector('[data-role="volume-pct"]')!;
+    this.testBellBtn = this.backdrop.querySelector('[data-role="test-bell-btn"]')!;
+
+    for (const t of ['day', 'dusk', 'night'] as TimeOfDay[]) {
+      const btn = this.backdrop.querySelector<HTMLButtonElement>(`[data-time="${t}"]`)!;
+      this.timeButtons.set(t, btn);
+      btn.addEventListener('click', () => {
+        this.selectedTime = t;
+        this.renderModesTab();
+        this.callbacks.onSelectTimeOfDay(t);
+      });
+    }
+
+    this.dirForwardBtn.addEventListener('click', () => {
+      this.selectedDirection = 'forward';
+      this.renderModesTab();
+    });
+    this.dirReverseBtn.addEventListener('click', () => {
+      this.selectedDirection = 'reverse';
+      this.renderModesTab();
+    });
+    this.modeNavBtn.addEventListener('click', () => {
+      this.selectedDriveMode = 'navigation';
+      this.renderModesTab();
+    });
+    this.modeFreeBtn.addEventListener('click', () => {
+      this.selectedDriveMode = 'free';
+      this.renderModesTab();
+    });
+
+    this.startBtn.addEventListener('click', () => {
+      this.hasStartedOnce = true;
+      this.setVisible(false);
+      this.callbacks.onStartShift({
+        lineId: this.selectedLineId,
+        direction: this.selectedDirection,
+        timeOfDay: this.selectedTime,
+        driveMode: this.selectedDriveMode,
+      });
+    });
+
+    this.resumeBtn.addEventListener('click', () => {
+      this.setVisible(false);
+      this.callbacks.onResume();
+    });
+
+    this.resetKeybindsBtn.addEventListener('click', () => {
+      this.listeningAction = null;
+      this.keyBindings = resetKeyBindings(this.getStorage());
+      this.showKeybindNotice('Výchozí rozložení kláves bylo obnoveno.');
+      this.renderControlsTab();
+      this.callbacks.onKeyBindingsChange({ ...this.keyBindings });
+    });
+
+    this.volumeSliderEl.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, Number(this.volumeSliderEl.value) || 0));
+      this.volumePctEl.textContent = `${pct} %`;
+      this.callbacks.onVolumeChange(pct / 100);
+    });
+
+    this.testBellBtn.addEventListener('click', () => {
+      this.callbacks.onTestBell();
+    });
+
+    window.addEventListener('keydown', this.handleCaptureKeyDown, true);
+
+    this.setActiveTab('modes');
+    this.renderModesTab();
+    this.renderControlsTab();
+  }
+
+  private getStorage(): Storage | null {
+    try {
+      return typeof window !== 'undefined' ? window.localStorage : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readonly handleCaptureKeyDown = (ev: KeyboardEvent): void => {
+    if (!this.visible || !this.listeningAction) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+
+    const action = this.listeningAction;
+    this.listeningAction = null;
+
+    if (ev.code === 'Escape') {
+      this.showKeybindNotice('Změna klávesy zrušena.');
+      this.renderControlsTab();
+      return;
+    }
+
+    const res = assignKeyBinding(this.keyBindings, action, ev.code);
+    this.keyBindings = res.bindings;
+    saveKeyBindings(this.keyBindings, this.getStorage());
+
+    const actionDef = KEY_ACTION_DEFINITIONS.find((d) => d.id === action);
+    if (res.swappedWith) {
+      const otherDef = KEY_ACTION_DEFINITIONS.find((d) => d.id === res.swappedWith);
+      this.showKeybindNotice(
+        `Klávesa ${formatKeyCodeLabel(ev.code)} přiřazena akci „${actionDef?.label ?? action}“ (prohozena s „${otherDef?.label ?? res.swappedWith}“).`
+      );
+    } else {
+      this.showKeybindNotice(
+        `Klávesa ${formatKeyCodeLabel(ev.code)} uložena pro „${actionDef?.label ?? action}“.`
+      );
+    }
+
+    this.renderControlsTab();
+    this.callbacks.onKeyBindingsChange({ ...this.keyBindings });
+  };
+
+  private showKeybindNotice(text: string): void {
+    this.keybindNoticeEl.style.display = 'block';
+    this.keybindNoticeEl.textContent = text;
+  }
+
+  isVisible(): boolean {
+    return this.visible;
+  }
+
+  isListeningForKey(): boolean {
+    return this.visible && this.listeningAction !== null;
+  }
+
+  setVisible(open: boolean): void {
+    this.visible = open;
+    if (!open) {
+      this.listeningAction = null;
+      this.renderControlsTab();
+    }
+    this.backdrop.style.display = open ? 'flex' : 'none';
+    this.resumeBtn.style.display = this.hasStartedOnce ? 'inline-block' : 'none';
+  }
+
+  setActiveTab(tab: MainMenuTab): void {
+    this.activeTab = tab;
+    if (tab !== 'controls') {
+      this.listeningAction = null;
+    }
+    for (const [t, btn] of this.tabButtons.entries()) {
+      const active = t === this.activeTab;
+      btn.style.border = active
+        ? '1px solid rgba(56,189,248,0.8)'
+        : '1px solid rgba(148,163,184,0.28)';
+      btn.style.background = active ? 'rgba(14,116,144,0.45)' : 'rgba(30,41,59,0.65)';
+      btn.style.color = active ? '#ffffff' : '#cbd5e1';
+    }
+    for (const [t, panel] of this.tabPanels.entries()) {
+      panel.style.display = t === this.activeTab ? 'block' : 'none';
+    }
+  }
+
+  setTimeOfDay(time: TimeOfDay): void {
+    this.selectedTime = time;
+    this.renderModesTab();
+  }
+
+  markStarted(): void {
+    this.hasStartedOnce = true;
+    this.resumeBtn.style.display = 'inline-block';
+  }
+
+  private renderModesTab(): void {
+    this.lineCardsEl.innerHTML = '';
+    for (const line of DPO_LINES) {
+      const active = line.id === this.selectedLineId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-line-id', line.id);
+      btn.style.cssText = [
+        'cursor:pointer',
+        'text-align:left',
+        'padding:9px 11px',
+        'border-radius:9px',
+        `border:1px solid ${active ? 'rgba(56,189,248,0.85)' : 'rgba(148,163,184,0.24)'}`,
+        `background:${active ? 'rgba(14,116,144,0.34)' : 'rgba(15,23,42,0.75)'}`,
+        'color:#f8fafc',
+        'display:flex',
+        'align-items:center',
+        'gap:9px',
+      ].join(';');
+      btn.innerHTML = `
+        <span style="width:30px;height:30px;border-radius:8px;background:${line.badgeColor};display:inline-flex;align-items:center;justify-content:center;font-weight:900;font-size:0.95rem;color:#ffffff;flex-shrink:0;">${line.number}</span>
+        <span style="min-width:0;">
+          <div style="font-size:0.8rem;font-weight:700;color:#f8fafc;">Linka ${line.number}</div>
+          <div style="font-size:0.7rem;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${line.reverseDestination} ↔ ${line.forwardDestination}</div>
+        </span>
+      `;
+      btn.addEventListener('click', () => {
+        this.selectedLineId = line.id;
+        this.renderModesTab();
+      });
+      this.lineCardsEl.appendChild(btn);
+    }
+
+    const activeLine = DPO_LINES.find((l) => l.id === this.selectedLineId) ?? DPO_LINES[1];
+    this.dirForwardBtn.textContent = `→ ${activeLine.forwardDestination}`;
+    this.dirReverseBtn.textContent = `← ${activeLine.reverseDestination}`;
+
+    const styleToggle = (
+      btn: HTMLButtonElement,
+      isActive: boolean,
+      activeBorder = 'rgba(56,189,248,0.78)',
+      activeBg = 'rgba(14,116,144,0.45)',
+      activeColor = '#ffffff'
+    ): void => {
+      btn.style.border = `1px solid ${isActive ? activeBorder : 'rgba(148,163,184,0.3)'}`;
+      btn.style.background = isActive ? activeBg : 'rgba(30,41,59,0.7)';
+      btn.style.color = isActive ? activeColor : '#cbd5e1';
+    };
+
+    styleToggle(this.dirForwardBtn, this.selectedDirection === 'forward');
+    styleToggle(this.dirReverseBtn, this.selectedDirection === 'reverse');
+    styleToggle(
+      this.modeNavBtn,
+      this.selectedDriveMode === 'navigation',
+      'rgba(52,211,153,0.75)',
+      'rgba(16,185,129,0.32)',
+      '#ecfdf5'
+    );
+    styleToggle(this.modeFreeBtn, this.selectedDriveMode === 'free');
+
+    for (const [t, btn] of this.timeButtons.entries()) {
+      const isActive = t === this.selectedTime;
+      btn.textContent = LIGHTING_PRESETS[t].label;
+      styleToggle(
+        btn,
+        isActive,
+        'rgba(250,204,21,0.85)',
+        'rgba(202,138,4,0.34)',
+        '#fef08a'
+      );
+    }
+
+    const stops =
+      this.selectedDirection === 'forward'
+        ? activeLine.stopNames
+        : [...activeLine.stopNames].reverse();
+    this.stopsListEl.innerHTML = stops
+      .map((s, idx) => {
+        const isEndpoint = idx === 0 || idx === stops.length - 1;
+        const badge = isEndpoint
+          ? 'background:rgba(56,189,248,0.22);border:1px solid rgba(56,189,248,0.45);color:#e0f2fe;font-weight:700;'
+          : 'background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.22);color:#cbd5e1;';
+        const arrow = idx < stops.length - 1 ? '<span style="color:#64748b;">›</span>' : '';
+        return `<span style="padding:2px 6px;border-radius:6px;${badge}">${s}</span>${arrow}`;
+      })
+      .join(' ');
+  }
+
+  private renderControlsTab(): void {
+    this.keybindRowsEl.innerHTML = '';
+    for (const def of KEY_ACTION_DEFINITIONS) {
+      const isListening = this.listeningAction === def.id;
+      const row = document.createElement('div');
+      row.style.cssText = [
+        'display:flex',
+        'align-items:center',
+        'justify-content:space-between',
+        'gap:10px',
+        'padding:8px 11px',
+        'border-radius:9px',
+        'background:rgba(2,6,23,0.62)',
+        `border:1px solid ${isListening ? 'rgba(250,204,21,0.8)' : 'rgba(148,163,184,0.22)'}`,
+      ].join(';');
+
+      const info = document.createElement('div');
+      info.style.cssText = 'min-width:0;';
+      info.innerHTML = `
+        <div style="font-size:0.8rem;font-weight:700;color:#f8fafc;">${def.label}</div>
+        <div style="font-size:0.69rem;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${def.description}</div>
+      `;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-keybind-action', def.id);
+      btn.style.cssText = [
+        'cursor:pointer',
+        'padding:5px 11px',
+        'border-radius:7px',
+        'font-size:0.76rem',
+        'font-weight:800',
+        'white-space:nowrap',
+        'flex-shrink:0',
+        `border:1px solid ${isListening ? 'rgba(250,204,21,0.9)' : 'rgba(56,189,248,0.5)'}`,
+        `background:${isListening ? 'rgba(202,138,4,0.35)' : 'rgba(14,116,144,0.32)'}`,
+        `color:${isListening ? '#fef08a' : '#e0f2fe'}`,
+      ].join(';');
+      btn.textContent = isListening
+        ? 'Stiskni novou klávesu…'
+        : formatKeyCodeLabel(this.keyBindings[def.id]);
+
+      btn.addEventListener('click', () => {
+        this.listeningAction = this.listeningAction === def.id ? null : def.id;
+        this.renderControlsTab();
+      });
+
+      row.appendChild(info);
+      row.appendChild(btn);
+      this.keybindRowsEl.appendChild(row);
+    }
+  }
+
+  dispose(): void {
+    window.removeEventListener('keydown', this.handleCaptureKeyDown, true);
+    this.backdrop.remove();
+  }
+}

@@ -227,4 +227,73 @@ describe('TrackNetwork switches and route navigation', () => {
     const guideVystaviste = network.computeRouteGuidance(spawnPos, vystaviste!);
     expect(guideVystaviste.reachable).toBe(true);
   });
+
+  it('smooths curve radii for 50/30/15 km/h limits, warns 60+ m ahead, filters <1s flickers, and applies 2.5s grace period', () => {
+    // 1. Curve of R ~ 45 m with slight OSM node jitter -> 30 km/h (NOT 15 km/h!)
+    const arcPts: [number, number][] = [];
+    const radius45 = 45;
+    for (let i = 0; i <= 20; i++) {
+      const a = (i / 20) * (Math.PI * 0.5);
+      const jitter = i > 0 && i < 20 && i % 2 === 0 ? 0.12 : 0;
+      arcPts.push([
+        (radius45 + jitter) * (1 - Math.cos(a)),
+        -80 - (radius45 + jitter) * Math.sin(a),
+      ]);
+    }
+    const curveNet = TrackNetwork.fromRawTracks([
+      {
+        id: 10,
+        nodeIds: [1, 2],
+        points: [[0, 0], [0, -80], ...arcPts.slice(1)],
+      },
+    ]);
+    const edge = curveNet.getEdges()[0];
+    const onStraight = { edgeId: edge.id, forward: 1 as const, offsetOnEdge: 20, passedEdges: [] };
+    expect(curveNet.getSpeedLimitAtPosition(onStraight).limitKmh).toBe(50);
+
+    // 60+ m warning before entering the 30 km/h curve at z = -80 (distance from offset 20 is ~60-66m)
+    const warning = curveNet.findUpcomingSpeedLimitReduction(onStraight, 50, 75);
+    expect(warning).not.toBeNull();
+    expect(warning!.limitKmh).toBe(30);
+    expect(warning!.distanceMeters).toBeGreaterThanOrEqual(50);
+
+    const inMediumCurve = { edgeId: edge.id, forward: 1 as const, offsetOnEdge: 112, passedEdges: [] };
+    const mediumLimit = curveNet.getSpeedLimitAtPosition(inMediumCurve);
+    expect(mediumLimit.limitKmh).toBe(30);
+    expect(mediumLimit.curveRadiusMeters).toBeGreaterThan(32);
+
+    // 2. Sharp loop R = 20 m -> 15 km/h
+    const tightPts: [number, number][] = [];
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI;
+      tightPts.push([20 * (1 - Math.cos(a)), -40 - 20 * Math.sin(a)]);
+    }
+    const tightNet = TrackNetwork.fromRawTracks([
+      { id: 11, nodeIds: [3, 4], points: [[0, 0], [0, -40], ...tightPts.slice(1)] },
+    ]);
+    const tightEdge = tightNet.getEdges()[0];
+    const inSharpLoop = { edgeId: tightEdge.id, forward: 1 as const, offsetOnEdge: 70, passedEdges: [] };
+    expect(tightNet.getSpeedLimitAtPosition(inSharpLoop).limitKmh).toBe(15);
+
+    // 3. Transient <1s limit change is filtered out; sustained >1s triggers 30 km/h + 2.5s grace period
+    let state = {
+      ...createInitialNetworkTramState(inMediumCurve),
+      speed: 12.5, // 45 km/h entering 30 km/h curve
+    };
+    for (let i = 0; i < 6; i++) {
+      // 0.6 s < 1.0 s -> still 50 km/h (no flicker!)
+      state = curveNet.stepTram(state, { accelerate: false, brakeOrReverse: false, emergencyBrake: false }, 0.1);
+    }
+    expect(state.speedLimitKmh).toBe(50);
+    expect(state.overspeed).toBe(false);
+
+    for (let i = 0; i < 6; i++) {
+      // Now > 1.0 s -> transitions to 30 km/h with 2.5 s grace period (no unfair overspeed penalty)
+      state = curveNet.stepTram(state, { accelerate: false, brakeOrReverse: false, emergencyBrake: false }, 0.1);
+    }
+    expect(state.speedLimitKmh).toBe(30);
+    expect(state.speedLimitGraceRemainingSec).toBeGreaterThan(1.5);
+    expect(state.overspeed).toBe(false);
+    expect(state.comfort).toBe(100);
+  });
 });
