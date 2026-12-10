@@ -3,7 +3,15 @@ import type { TrackPath } from './trackGraph.ts';
 export interface TramState {
   readonly distance: number;
   readonly speed: number; // m/s (positive = forward)
-  readonly throttle: number; // -1..1 indicator
+  readonly throttle: number; // -1..1 indicator (mirrors controller lever)
+  readonly controller: number; // -1..1 traction/brake lever position
+  readonly acceleration: number; // m/s^2 longitudinal acceleration
+  readonly jerk: number; // m/s^3 longitudinal jerk
+  readonly passengerCount: number;
+  readonly comfort: number; // 0..100 passenger comfort %
+  readonly speedLimitKmh: number;
+  readonly overspeed: boolean;
+  readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
 }
@@ -13,6 +21,9 @@ export interface TramControls {
   readonly brakeOrReverse: boolean;
   readonly emergencyBrake: boolean;
   readonly doorsOpen?: boolean;
+  readonly passengerCount?: number;
+  readonly speedLimitKmh?: number;
+  readonly inSwitchOrCurveZone?: boolean;
 }
 
 export interface TramConfig {
@@ -24,6 +35,19 @@ export interface TramConfig {
   readonly rollingDrag: number;
   readonly aeroDragCoeff: number;
   readonly trackEndMargin: number;
+  readonly emptyMassKg: number;
+  readonly passengerMassKg: number;
+  readonly maxTractionForceN: number;
+  readonly maxServiceBrakeForceN: number;
+  readonly magneticTrackBrakeForceN: number;
+  readonly rollingResistanceCoeff: number;
+  readonly aeroDragFactor: number;
+  readonly controllerRampUpRate: number;
+  readonly controllerBrakeRampRate: number;
+  readonly controllerReleaseRate: number;
+  readonly standardSpeedLimitKmh: number;
+  readonly switchCurveSpeedLimitKmh: number;
+  readonly sharpCurveRadiusMeters: number;
 }
 
 export interface Pose2D {
@@ -48,13 +72,39 @@ export const DEFAULT_TRAM_CONFIG: TramConfig = {
   rollingDrag: 0.08, // m/s^2
   aeroDragCoeff: 0.0022,
   trackEndMargin: 14.0,
+  emptyMassKg: 33000, // Stadler Tango NF2 tare mass (~33 t)
+  passengerMassKg: 75,
+  maxTractionForceN: 52000,
+  maxServiceBrakeForceN: 68000,
+  magneticTrackBrakeForceN: 62000,
+  rollingResistanceCoeff: 0.008,
+  aeroDragFactor: 2.57,
+  controllerRampUpRate: 2.6,
+  controllerBrakeRampRate: 4.5,
+  controllerReleaseRate: 3.0,
+  standardSpeedLimitKmh: 50,
+  switchCurveSpeedLimitKmh: 15,
+  sharpCurveRadiusMeters: 45,
 };
 
-export function createInitialTramState(startDistance: number): TramState {
+export const DEFAULT_PASSENGER_COUNT = 28;
+
+export function createInitialTramState(
+  startDistance: number,
+  passengerCount = DEFAULT_PASSENGER_COUNT
+): TramState {
   return {
     distance: startDistance,
     speed: 0,
     throttle: 0,
+    controller: 0,
+    acceleration: 0,
+    jerk: 0,
+    passengerCount,
+    comfort: 100,
+    speedLimitKmh: DEFAULT_TRAM_CONFIG.standardSpeedLimitKmh,
+    overspeed: false,
+    magneticBrakeActive: false,
     braking: false,
     emergencyBrake: false,
   };
@@ -63,6 +113,14 @@ export function createInitialTramState(startDistance: number): TramState {
 export interface TramMotionStep {
   readonly speed: number;
   readonly throttle: number;
+  readonly controller: number;
+  readonly acceleration: number;
+  readonly jerk: number;
+  readonly passengerCount: number;
+  readonly comfort: number;
+  readonly speedLimitKmh: number;
+  readonly overspeed: boolean;
+  readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
 }
@@ -71,61 +129,118 @@ export function stepTramSpeed(
   currentSpeed: number,
   controls: TramControls,
   clampedDt: number,
-  cfg: TramConfig
+  cfg: TramConfig,
+  prevController = 0,
+  prevAcceleration = 0,
+  prevComfort = 100
 ): TramMotionStep {
+  const passengerCount = Math.max(0, Math.round(controls.passengerCount ?? DEFAULT_PASSENGER_COUNT));
+  const totalMassKg = Math.max(10000, cfg.emptyMassKg + passengerCount * cfg.passengerMassKg);
+  const speedLimitKmh =
+    controls.speedLimitKmh ??
+    (controls.inSwitchOrCurveZone ? cfg.switchCurveSpeedLimitKmh : cfg.standardSpeedLimitKmh);
+
   let speed = currentSpeed;
-  let throttle = 0;
+  let controller = prevController;
   let braking = false;
   const emergency = controls.emergencyBrake;
+  let magneticBrakeActive = false;
+
+  // 1. Update tram controller lever (-1..+1)
+  if (emergency) {
+    controller = -1;
+    magneticBrakeActive = true;
+    braking = Math.abs(speed) > 0.01;
+  } else if (controls.doorsOpen) {
+    // Door-open traction interlock: block positive drive, apply service brake if rolling
+    if (Math.abs(speed) > 0.01) {
+      controller = -0.8;
+      braking = true;
+    } else {
+      controller = 0;
+    }
+  } else if (controls.accelerate && !controls.brakeOrReverse) {
+    if (speed < -0.05) {
+      braking = true;
+      controller = Math.min(1, Math.max(0.25, controller + cfg.controllerBrakeRampRate * clampedDt));
+    } else {
+      if (controller < 0) {
+        controller = 0;
+      }
+      controller = Math.min(1, controller + cfg.controllerRampUpRate * clampedDt);
+    }
+  } else if (controls.brakeOrReverse && !controls.accelerate) {
+    if (speed > 0.005) {
+      braking = true;
+      if (controller > 0) {
+        controller = 0;
+      }
+      controller = Math.max(-1, controller - cfg.controllerBrakeRampRate * clampedDt);
+    } else {
+      if (controller > 0) {
+        controller = 0;
+      }
+      controller = Math.max(-0.45, controller - cfg.controllerRampUpRate * 0.75 * clampedDt);
+    }
+  } else {
+    // Coasting: smoothly center controller lever back to 0
+    const step = cfg.controllerReleaseRate * clampedDt;
+    if (Math.abs(controller) <= step) {
+      controller = 0;
+    } else {
+      controller -= Math.sign(controller) * step;
+    }
+  }
+
+  // 2. Compute longitudinal forces & mass inertia (F = m * a)
+  const rollingForce = totalMassKg * 9.81 * cfg.rollingResistanceCoeff;
+  const aeroForce = cfg.aeroDragFactor * speed * speed;
+  const resistanceForce = rollingForce + aeroForce;
 
   if (emergency) {
-    braking = Math.abs(speed) > 0.01;
-    throttle = -1;
-    if (Math.abs(speed) <= cfg.emergencyBrakeDecel * clampedDt) {
+    const totalBrakeForce =
+      cfg.maxServiceBrakeForceN + cfg.magneticTrackBrakeForceN + resistanceForce;
+    const decel = totalBrakeForce / totalMassKg;
+    if (Math.abs(speed) <= decel * clampedDt) {
       speed = 0;
     } else {
-      speed -= Math.sign(speed) * cfg.emergencyBrakeDecel * clampedDt;
+      speed -= Math.sign(speed) * decel * clampedDt;
     }
   } else if (controls.doorsOpen) {
-    // Door-open traction interlock: hold stationary or gently brake to 0
-    throttle = 0;
     if (Math.abs(speed) > 0.01) {
-      braking = true;
-      const step = cfg.serviceBrakeDecel * clampedDt;
-      if (Math.abs(speed) <= step) {
+      const decel = (cfg.maxServiceBrakeForceN * 0.8 + resistanceForce) / totalMassKg;
+      if (Math.abs(speed) <= decel * clampedDt) {
         speed = 0;
       } else {
-        speed -= Math.sign(speed) * step;
+        speed -= Math.sign(speed) * decel * clampedDt;
       }
     } else {
       speed = 0;
     }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {
-      // Braking from reverse to forward
-      braking = true;
-      throttle = 1;
-      speed = Math.min(0, speed + cfg.serviceBrakeDecel * clampedDt);
+      const decel = (cfg.maxServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
+      speed = Math.min(0, speed + decel * clampedDt);
     } else {
-      throttle = 1;
-      const drag = cfg.rollingDrag + cfg.aeroDragCoeff * speed * speed;
-      speed = Math.min(cfg.maxForwardSpeed, speed + Math.max(0.2, cfg.maxAccel - drag) * clampedDt);
+      const netForce = controller * cfg.maxTractionForceN - resistanceForce;
+      const accel = netForce / totalMassKg;
+      speed = Math.max(0, Math.min(cfg.maxForwardSpeed, speed + accel * clampedDt));
     }
   } else if (controls.brakeOrReverse && !controls.accelerate) {
-    if (speed > 0.08) {
-      // Service braking forward
-      braking = true;
-      throttle = -0.7;
-      speed = Math.max(0, speed - cfg.serviceBrakeDecel * clampedDt);
+    if (speed > 0.005) {
+      const brakeLevel = Math.max(0.15, Math.abs(controller));
+      const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+      speed = Math.max(0, speed - decel * clampedDt);
     } else {
-      // Gentle reverse traction
-      throttle = -0.5;
-      speed = Math.max(-cfg.maxReverseSpeed, speed - cfg.maxAccel * 0.6 * clampedDt);
+      const revEffort = Math.max(0.15, Math.abs(controller));
+      const revForce = revEffort * cfg.maxTractionForceN * 0.55 - resistanceForce;
+      const revAccel = Math.max(0.1, revForce / totalMassKg);
+      speed = Math.max(-cfg.maxReverseSpeed, speed - revAccel * clampedDt);
     }
   } else {
-    // Coasting resistance
+    // Coasting resistance deceleration
     if (Math.abs(speed) > 0.001) {
-      const decel = cfg.rollingDrag + cfg.aeroDragCoeff * speed * speed;
+      const decel = resistanceForce / totalMassKg;
       const step = decel * clampedDt;
       if (Math.abs(speed) <= step) {
         speed = 0;
@@ -137,9 +252,38 @@ export function stepTramSpeed(
     }
   }
 
+  // 3. Longitudinal acceleration, jerk, speed limit & passenger comfort (0..100%)
+  const actualAccel = (speed - currentSpeed) / clampedDt;
+  const jerk = Math.abs(actualAccel - prevAcceleration) / clampedDt;
+  const speedKmh = Math.abs(speed) * 3.6;
+  const overspeed = speedKmh > speedLimitKmh + 1.0;
+
+  let comfort = prevComfort;
+  if (overspeed) {
+    const excess = speedKmh - speedLimitKmh;
+    const rate = speedLimitKmh <= 15 ? 1.8 + excess * 0.45 : 0.8 + excess * 0.25;
+    comfort -= rate * clampedDt;
+  }
+  if (magneticBrakeActive && Math.abs(currentSpeed) > 1.0) {
+    comfort -= 9.0 * clampedDt;
+  } else if (jerk > 4.5 && Math.abs(currentSpeed) > 0.5) {
+    comfort -= Math.min(4.0, (jerk - 4.5) * 0.6) * clampedDt;
+  } else if (!overspeed && !magneticBrakeActive && jerk < 2.0 && Math.abs(speed) > 0.5) {
+    comfort += 0.35 * clampedDt;
+  }
+  comfort = Math.max(0, Math.min(100, comfort));
+
   return {
     speed,
-    throttle,
+    throttle: controller,
+    controller,
+    acceleration: actualAccel,
+    jerk,
+    passengerCount,
+    comfort,
+    speedLimitKmh,
+    overspeed,
+    magneticBrakeActive,
     braking,
     emergencyBrake: emergency,
   };
@@ -158,7 +302,15 @@ export function stepTramPhysics(
     return state;
   }
 
-  const motion = stepTramSpeed(state.speed, controls, clampedDt, cfg);
+  const motion = stepTramSpeed(
+    state.speed,
+    controls,
+    clampedDt,
+    cfg,
+    state.controller,
+    state.acceleration,
+    state.comfort
+  );
   let speed = motion.speed;
 
   const margin = Math.min(cfg.trackEndMargin, trackLength * 0.45);
@@ -182,6 +334,14 @@ export function stepTramPhysics(
     distance: nextDist,
     speed,
     throttle: motion.throttle,
+    controller: motion.controller,
+    acceleration: motion.acceleration,
+    jerk: motion.jerk,
+    passengerCount: motion.passengerCount,
+    comfort: motion.comfort,
+    speedLimitKmh: motion.speedLimitKmh,
+    overspeed: motion.overspeed,
+    magneticBrakeActive: motion.magneticBrakeActive,
     braking: motion.braking,
     emergencyBrake: motion.emergencyBrake,
   };

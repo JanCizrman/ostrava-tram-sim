@@ -1,6 +1,8 @@
 import {
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  type DoorPhase,
+  type StopCyclePhase,
   type UpcomingSwitchInfo,
 } from '../core/index.ts';
 import type { CameraMode } from './cameraController.ts';
@@ -9,13 +11,30 @@ export type DriveMode = 'free' | 'navigation';
 
 export interface HudSnapshot {
   readonly speedKmh: number;
+  readonly speedLimitKmh: number;
+  readonly overspeed: boolean;
+  readonly inSwitchOrCurveZone: boolean;
+  readonly controller: number;
+  readonly magneticBrakeActive: boolean;
+  readonly comfort: number;
+  readonly passengerCount: number;
+  readonly driverScore: number;
+  readonly lineLabel: string;
+  readonly doorPhase: DoorPhase;
+  readonly doorsOpen: boolean;
+  readonly stopCyclePhase: StopCyclePhase;
+  readonly boardingRemainingSec: number;
+  readonly boardingTotalSec: number;
+  readonly scheduleDeviationSec: number;
+  readonly formattedDeviation: string;
+  readonly nextScheduledStopName: string | null;
+  readonly stopCycleMessage: string;
   readonly stopName: string;
   readonly stopDistanceMeters: number | null;
   readonly cameraMode: CameraMode;
   readonly throttle: number;
   readonly emergencyBrake: boolean;
   readonly loadedChunks: number;
-  readonly doorsOpen: boolean;
   readonly announcementText: string;
   readonly atStop: boolean;
   readonly hintText: string;
@@ -30,6 +49,7 @@ export interface TramHudCallbacks {
   readonly onToggleCamera: () => void;
   readonly onToggleDoors: () => void;
   readonly onToggleSwitch: () => void;
+  readonly onRingBell: () => void;
   readonly onDriveModeChange: (mode: DriveMode) => void;
   readonly onSelectDestination: (stopName: string) => void;
 }
@@ -37,10 +57,22 @@ export interface TramHudCallbacks {
 export class TramHud {
   private readonly root: HTMLDivElement;
   private readonly speedEl: HTMLElement;
-  private readonly stopEl: HTMLElement;
+  private readonly speedLimitEl: HTMLElement;
+  private readonly speedLimitTagEl: HTMLElement;
   private readonly cameraEl: HTMLElement;
-  private readonly throttleFillEl: HTMLElement;
   private readonly doorsBadgeEl: HTMLElement;
+  private readonly controllerLabelEl: HTMLElement;
+  private readonly controllerPctEl: HTMLElement;
+  private readonly controllerPosEl: HTMLElement;
+  private readonly controllerNegEl: HTMLElement;
+  private readonly comfortEl: HTMLElement;
+  private readonly passengersEl: HTMLElement;
+  private readonly scoreEl: HTMLElement;
+  private readonly lineLabelEl: HTMLElement;
+  private readonly deviationBadgeEl: HTMLElement;
+  private readonly stopCycleMsgEl: HTMLElement;
+  private readonly boardingBarWrapEl: HTMLElement;
+  private readonly boardingBarFillEl: HTMLElement;
   private readonly announcementEl: HTMLElement;
   private readonly switchBoxEl: HTMLElement;
   private readonly switchTextEl: HTMLElement;
@@ -50,10 +82,12 @@ export class TramHud {
   private readonly navPanelEl: HTMLElement;
   private readonly destSelectEl: HTMLSelectElement;
   private readonly navHintEl: HTMLElement;
+  private readonly stopEl: HTMLElement;
   private readonly hintEl: HTMLElement;
   private readonly camBtn: HTMLButtonElement;
   private readonly doorsBtn: HTMLButtonElement;
   private readonly switchBtn: HTMLButtonElement;
+  private readonly bellBtn: HTMLButtonElement;
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
     this.root = document.createElement('div');
@@ -63,7 +97,7 @@ export class TramHud {
       'left:0',
       'right:0',
       'bottom:0',
-      'padding:20px',
+      'padding:16px',
       'pointer-events:none',
       'font-family:system-ui,-apple-system,sans-serif',
       'z-index:100',
@@ -76,73 +110,116 @@ export class TramHud {
     ].join(';');
 
     this.root.innerHTML = `
-      <div data-role="hud-panel" style="width:350px;max-width:calc(100vw - 40px);padding:14px 18px;border-radius:14px;background:rgba(15,23,42,0.88);backdrop-filter:blur(10px);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.42);box-sizing:border-box;">
-        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;">
-          <span style="font-size:0.74rem;letter-spacing:0.06em;text-transform:uppercase;color:#38bdf8;font-weight:700;">DPO Ostrava • nOVA NF2</span>
-          <span data-role="camera" style="font-size:0.74rem;color:#cbd5e1;white-space:nowrap;">Volná kamera</span>
+      <div data-role="hud-panel" style="width:366px;max-width:calc(100vw - 32px);padding:13px 16px;border-radius:14px;background:rgba(15,23,42,0.89);backdrop-filter:blur(10px);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.44);box-sizing:border-box;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;">
+          <span style="font-size:0.72rem;letter-spacing:0.06em;text-transform:uppercase;color:#38bdf8;font-weight:700;">DPO Ostrava • nOVA NF2</span>
+          <span data-role="camera" style="font-size:0.72rem;color:#cbd5e1;white-space:nowrap;">Volná kamera</span>
         </div>
 
-        <div style="margin:8px 0 10px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <div style="display:flex;align-items:baseline;gap:6px;">
-            <span data-role="speed" style="font-size:2.15rem;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:#f8fafc;">0</span>
-            <span style="font-size:0.95rem;color:#94a3b8;">km/h</span>
+        <div style="margin:6px 0 8px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div style="display:flex;align-items:baseline;gap:5px;">
+              <span data-role="speed" style="font-size:2.05rem;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;color:#f8fafc;">0</span>
+              <span style="font-size:0.88rem;color:#94a3b8;">km/h</span>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:1px;">
+              <span data-role="speed-limit" style="width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:0.8rem;font-weight:800;font-variant-numeric:tabular-nums;background:#f8fafc;color:#0f172a;border:3px solid #ef4444;box-sizing:border-box;">50</span>
+              <span data-role="speed-limit-tag" style="font-size:0.62rem;color:#94a3b8;white-space:nowrap;">Limit</span>
+            </div>
           </div>
-          <span data-role="doors" style="padding:4px 10px;border-radius:999px;font-size:0.72rem;font-weight:700;letter-spacing:0.04em;background:rgba(148,163,184,0.18);border:1px solid rgba(148,163,184,0.35);color:#cbd5e1;white-space:nowrap;">
+          <span data-role="doors" style="padding:4px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;letter-spacing:0.04em;background:rgba(148,163,184,0.18);border:1px solid rgba(148,163,184,0.35);color:#cbd5e1;white-space:nowrap;">
             DVEŘE ZAVŘENY
           </span>
         </div>
 
-        <div style="height:4px;border-radius:99px;background:rgba(148,163,184,0.24);overflow:hidden;margin-bottom:10px;">
-          <div data-role="bar" style="height:100%;width:0%;background:#00b4d8;transition:width 60ms linear;"></div>
+        <div style="margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;font-size:0.71rem;color:#94a3b8;margin-bottom:3px;">
+            <span data-role="controller-label">Řadič (výběh)</span>
+            <span data-role="controller-pct" style="font-variant-numeric:tabular-nums;font-weight:700;color:#cbd5e1;">0 %</span>
+          </div>
+          <div style="position:relative;height:7px;border-radius:99px;background:rgba(148,163,184,0.22);overflow:hidden;">
+            <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(248,250,252,0.45);z-index:2;"></div>
+            <div data-role="controller-neg" style="position:absolute;right:50%;top:0;bottom:0;width:0%;background:#f59e0b;transition:width 50ms linear;"></div>
+            <div data-role="controller-pos" style="position:absolute;left:50%;top:0;bottom:0;width:0%;background:#00b4d8;transition:width 50ms linear;"></div>
+          </div>
         </div>
 
-        <div data-role="announcement" style="padding:7px 10px;border-radius:8px;background:rgba(2,6,23,0.72);border:1px solid rgba(245,158,11,0.35);font-size:0.84rem;font-weight:600;color:#fcd34d;margin-bottom:8px;">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;font-size:0.72rem;">
+          <div style="padding:5px 7px;border-radius:7px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.2);text-align:center;">
+            <div style="color:#94a3b8;font-size:0.65rem;">Komfort</div>
+            <div data-role="comfort" style="font-weight:700;color:#86efac;font-variant-numeric:tabular-nums;">100 %</div>
+          </div>
+          <div style="padding:5px 7px;border-radius:7px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.2);text-align:center;">
+            <div style="color:#94a3b8;font-size:0.65rem;">Cestující</div>
+            <div data-role="passengers" style="font-weight:700;color:#e2e8f0;font-variant-numeric:tabular-nums;">28</div>
+          </div>
+          <div style="padding:5px 7px;border-radius:7px;background:rgba(2,6,23,0.62);border:1px solid rgba(148,163,184,0.2);text-align:center;">
+            <div style="color:#94a3b8;font-size:0.65rem;">Skóre směny</div>
+            <div data-role="score" style="font-weight:700;color:#38bdf8;font-variant-numeric:tabular-nums;">100 b.</div>
+          </div>
+        </div>
+
+        <div style="padding:7px 10px;border-radius:8px;background:rgba(2,6,23,0.72);border:1px solid rgba(56,189,248,0.26);margin-bottom:7px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+            <span data-role="line-label" style="font-size:0.72rem;font-weight:700;color:#7dd3fc;">Linka 2 • Centrum</span>
+            <span data-role="deviation" style="padding:1px 7px;border-radius:5px;font-size:0.72rem;font-weight:700;font-variant-numeric:tabular-nums;background:rgba(34,197,94,0.22);color:#bbf7d0;">0:00</span>
+          </div>
+          <div data-role="stop-cycle-msg" style="font-size:0.76rem;font-weight:600;color:#e2e8f0;">—</div>
+          <div data-role="boarding-wrap" style="display:none;margin-top:5px;height:4px;border-radius:99px;background:rgba(148,163,184,0.22);overflow:hidden;">
+            <div data-role="boarding-fill" style="height:100%;width:0%;background:#22c55e;transition:width 80ms linear;"></div>
+          </div>
+        </div>
+
+        <div data-role="announcement" style="padding:6px 10px;border-radius:8px;background:rgba(2,6,23,0.72);border:1px solid rgba(245,158,11,0.35);font-size:0.8rem;font-weight:600;color:#fcd34d;margin-bottom:7px;">
           Příští zastávka: —
         </div>
 
-        <div data-role="switch-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(2,6,23,0.68);border:1px solid rgba(56,189,248,0.28);margin-bottom:8px;">
-          <span data-role="switch-text" style="font-size:0.79rem;color:#cbd5e1;">Výhybka: —</span>
-          <span data-role="switch-dir" style="padding:2px 8px;border-radius:6px;font-size:0.76rem;font-weight:700;background:rgba(56,189,248,0.18);color:#e0f2fe;white-space:nowrap;">—</span>
+        <div data-role="switch-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(2,6,23,0.68);border:1px solid rgba(56,189,248,0.28);margin-bottom:7px;">
+          <span data-role="switch-text" style="font-size:0.77rem;color:#cbd5e1;">Výhybka: —</span>
+          <span data-role="switch-dir" style="padding:2px 8px;border-radius:6px;font-size:0.74rem;font-weight:700;background:rgba(56,189,248,0.18);color:#e0f2fe;white-space:nowrap;">—</span>
         </div>
 
-        <div style="display:flex;gap:6px;margin-bottom:8px;">
-          <button type="button" data-role="mode-free" style="flex:1;pointer-events:auto;cursor:pointer;padding:5px 8px;border-radius:7px;font-size:0.74rem;font-weight:600;border:1px solid rgba(56,189,248,0.55);background:rgba(14,116,144,0.35);color:#f8fafc;">
+        <div style="display:flex;gap:6px;margin-bottom:7px;">
+          <button type="button" data-role="mode-free" style="flex:1;pointer-events:auto;cursor:pointer;padding:4px 8px;border-radius:7px;font-size:0.73rem;font-weight:600;border:1px solid rgba(56,189,248,0.55);background:rgba(14,116,144,0.35);color:#f8fafc;">
             Volná jízda
           </button>
-          <button type="button" data-role="mode-nav" style="flex:1;pointer-events:auto;cursor:pointer;padding:5px 8px;border-radius:7px;font-size:0.74rem;font-weight:600;border:1px solid rgba(148,163,184,0.3);background:rgba(30,41,59,0.55);color:#cbd5e1;">
+          <button type="button" data-role="mode-nav" style="flex:1;pointer-events:auto;cursor:pointer;padding:4px 8px;border-radius:7px;font-size:0.73rem;font-weight:600;border:1px solid rgba(148,163,184,0.3);background:rgba(30,41,59,0.55);color:#cbd5e1;">
             Navigace na cíl
           </button>
         </div>
 
-        <div data-role="nav-panel" style="display:none;padding:8px 10px;border-radius:8px;background:rgba(2,6,23,0.68);border:1px solid rgba(148,163,184,0.25);margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-            <label style="font-size:0.74rem;color:#94a3b8;white-space:nowrap;">Cíl trasy:</label>
-            <select data-role="dest-select" style="flex:1;pointer-events:auto;padding:4px 6px;border-radius:6px;background:#0f172a;color:#f8fafc;border:1px solid rgba(56,189,248,0.4);font-size:0.76rem;"></select>
+        <div data-role="nav-panel" style="display:none;padding:7px 9px;border-radius:8px;background:rgba(2,6,23,0.68);border:1px solid rgba(148,163,184,0.25);margin-bottom:7px;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:5px;">
+            <label style="font-size:0.72rem;color:#94a3b8;white-space:nowrap;">Cíl trasy:</label>
+            <select data-role="dest-select" style="flex:1;pointer-events:auto;padding:3px 6px;border-radius:6px;background:#0f172a;color:#f8fafc;border:1px solid rgba(56,189,248,0.4);font-size:0.74rem;"></select>
           </div>
-          <div data-role="nav-hint" style="font-size:0.76rem;font-weight:600;color:#fcd34d;line-height:1.35;"></div>
+          <div data-role="nav-hint" style="font-size:0.74rem;font-weight:600;color:#fcd34d;line-height:1.3;"></div>
         </div>
 
-        <div data-role="stop" style="font-size:0.8rem;color:#cbd5e1;">
+        <div data-role="stop" style="font-size:0.76rem;color:#cbd5e1;">
           Nejbližší zastávka: —
         </div>
-        <div data-role="hint" style="display:none;margin-top:6px;font-size:0.76rem;font-weight:600;color:#fca5a5;"></div>
+        <div data-role="hint" style="display:none;margin-top:5px;font-size:0.74rem;font-weight:600;color:#fca5a5;"></div>
       </div>
 
-      <div style="max-width:calc(100vw - 40px);display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 14px;border-radius:10px;background:rgba(15,23,42,0.78);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,0.24);font-size:0.78rem;color:#cbd5e1;box-sizing:border-box;">
-        <span><b>W / ↑</b> zrychlení</span>
-        <span><b>S / ↓</b> brzda / couvání</span>
-        <span><b>G</b> výhybka</span>
+      <div style="max-width:calc(100vw - 32px);display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:8px 13px;border-radius:10px;background:rgba(15,23,42,0.8);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,0.24);font-size:0.76rem;color:#cbd5e1;box-sizing:border-box;">
+        <span><b>W / ↑</b> tah</span>
+        <span><b>S / ↓</b> brzda</span>
+        <span><b>Mezerník</b> mag. brzda</span>
         <span><b>E</b> dveře</span>
-        <span><b>Mezerník</b> nouzová brzda</span>
+        <span><b>G</b> výhybka</span>
+        <span><b>H</b> zvonek</span>
         <span><b>C</b> kamera</span>
-        <span><b>Myš</b> rozhlédnutí</span>
-        <button type="button" data-role="switch-btn" style="pointer-events:auto;cursor:pointer;padding:4px 10px;border-radius:6px;border:1px solid rgba(52,211,153,0.55);background:rgba(16,185,129,0.22);color:#d1fae5;font-size:0.76rem;font-weight:600;">
+        <button type="button" data-role="bell-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(244,114,182,0.5);background:rgba(219,39,119,0.2);color:#fce7f3;font-size:0.74rem;font-weight:600;">
+          Zvonek (H)
+        </button>
+        <button type="button" data-role="switch-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(52,211,153,0.55);background:rgba(16,185,129,0.22);color:#d1fae5;font-size:0.74rem;font-weight:600;">
           Výhybka (G)
         </button>
-        <button type="button" data-role="doors-btn" style="pointer-events:auto;cursor:pointer;padding:4px 10px;border-radius:6px;border:1px solid rgba(251,191,36,0.45);background:rgba(217,119,6,0.22);color:#fef3c7;font-size:0.76rem;font-weight:600;">
+        <button type="button" data-role="doors-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(251,191,36,0.45);background:rgba(217,119,6,0.22);color:#fef3c7;font-size:0.74rem;font-weight:600;">
           Dveře (E)
         </button>
-        <button type="button" data-role="cam-btn" style="pointer-events:auto;cursor:pointer;padding:4px 10px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(0,153,184,0.25);color:#e0f2fe;font-size:0.76rem;font-weight:600;">
+        <button type="button" data-role="cam-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(0,153,184,0.25);color:#e0f2fe;font-size:0.74rem;font-weight:600;">
           Kamera (C)
         </button>
       </div>
@@ -150,10 +227,22 @@ export class TramHud {
 
     container.appendChild(this.root);
     this.speedEl = this.root.querySelector('[data-role="speed"]')!;
-    this.stopEl = this.root.querySelector('[data-role="stop"]')!;
+    this.speedLimitEl = this.root.querySelector('[data-role="speed-limit"]')!;
+    this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
     this.cameraEl = this.root.querySelector('[data-role="camera"]')!;
-    this.throttleFillEl = this.root.querySelector('[data-role="bar"]')!;
     this.doorsBadgeEl = this.root.querySelector('[data-role="doors"]')!;
+    this.controllerLabelEl = this.root.querySelector('[data-role="controller-label"]')!;
+    this.controllerPctEl = this.root.querySelector('[data-role="controller-pct"]')!;
+    this.controllerPosEl = this.root.querySelector('[data-role="controller-pos"]')!;
+    this.controllerNegEl = this.root.querySelector('[data-role="controller-neg"]')!;
+    this.comfortEl = this.root.querySelector('[data-role="comfort"]')!;
+    this.passengersEl = this.root.querySelector('[data-role="passengers"]')!;
+    this.scoreEl = this.root.querySelector('[data-role="score"]')!;
+    this.lineLabelEl = this.root.querySelector('[data-role="line-label"]')!;
+    this.deviationBadgeEl = this.root.querySelector('[data-role="deviation"]')!;
+    this.stopCycleMsgEl = this.root.querySelector('[data-role="stop-cycle-msg"]')!;
+    this.boardingBarWrapEl = this.root.querySelector('[data-role="boarding-wrap"]')!;
+    this.boardingBarFillEl = this.root.querySelector('[data-role="boarding-fill"]')!;
     this.announcementEl = this.root.querySelector('[data-role="announcement"]')!;
     this.switchBoxEl = this.root.querySelector('[data-role="switch-box"]')!;
     this.switchTextEl = this.root.querySelector('[data-role="switch-text"]')!;
@@ -163,14 +252,17 @@ export class TramHud {
     this.navPanelEl = this.root.querySelector('[data-role="nav-panel"]')!;
     this.destSelectEl = this.root.querySelector('[data-role="dest-select"]')!;
     this.navHintEl = this.root.querySelector('[data-role="nav-hint"]')!;
+    this.stopEl = this.root.querySelector('[data-role="stop"]')!;
     this.hintEl = this.root.querySelector('[data-role="hint"]')!;
     this.camBtn = this.root.querySelector('[data-role="cam-btn"]')!;
     this.doorsBtn = this.root.querySelector('[data-role="doors-btn"]')!;
     this.switchBtn = this.root.querySelector('[data-role="switch-btn"]')!;
+    this.bellBtn = this.root.querySelector('[data-role="bell-btn"]')!;
 
     this.camBtn.addEventListener('click', callbacks.onToggleCamera);
     this.doorsBtn.addEventListener('click', callbacks.onToggleDoors);
     this.switchBtn.addEventListener('click', callbacks.onToggleSwitch);
+    this.bellBtn.addEventListener('click', callbacks.onRingBell);
     this.modeFreeBtn.addEventListener('click', () => callbacks.onDriveModeChange('free'));
     this.modeNavBtn.addEventListener('click', () => callbacks.onDriveModeChange('navigation'));
     this.destSelectEl.addEventListener('change', () => {
@@ -194,10 +286,32 @@ export class TramHud {
 
   update(snapshot: HudSnapshot): void {
     this.speedEl.textContent = String(Math.round(snapshot.speedKmh));
+    this.speedEl.style.color = snapshot.overspeed ? '#fca5a5' : '#f8fafc';
+
+    this.speedLimitEl.textContent = String(Math.round(snapshot.speedLimitKmh));
+    if (snapshot.overspeed) {
+      this.speedLimitEl.style.background = '#dc2626';
+      this.speedLimitEl.style.color = '#ffffff';
+      this.speedLimitEl.style.borderColor = '#fca5a5';
+      this.speedLimitTagEl.textContent = 'PŘEKROČENO!';
+      this.speedLimitTagEl.style.color = '#fca5a5';
+    } else {
+      this.speedLimitEl.style.background = '#f8fafc';
+      this.speedLimitEl.style.color = '#0f172a';
+      this.speedLimitEl.style.borderColor = '#ef4444';
+      this.speedLimitTagEl.textContent = snapshot.inSwitchOrCurveZone ? 'Výhybka/oblouk' : 'Limit';
+      this.speedLimitTagEl.style.color = snapshot.inSwitchOrCurveZone ? '#fbbf24' : '#94a3b8';
+    }
+
     this.cameraEl.textContent =
       snapshot.cameraMode === 'cab' ? 'Kabina řidiče' : 'Volná kamera';
 
-    if (snapshot.doorsOpen) {
+    if (snapshot.doorPhase === 'closing') {
+      this.doorsBadgeEl.textContent = 'ZAVÍRÁNÍ DVEŘÍ';
+      this.doorsBadgeEl.style.background = 'rgba(245,158,11,0.28)';
+      this.doorsBadgeEl.style.borderColor = 'rgba(251,191,36,0.75)';
+      this.doorsBadgeEl.style.color = '#fef3c7';
+    } else if (snapshot.doorsOpen) {
       this.doorsBadgeEl.textContent = 'DVEŘE OTEVŘENY';
       this.doorsBadgeEl.style.background = 'rgba(22,163,74,0.3)';
       this.doorsBadgeEl.style.borderColor = 'rgba(74,222,128,0.75)';
@@ -207,6 +321,77 @@ export class TramHud {
       this.doorsBadgeEl.style.background = 'rgba(148,163,184,0.18)';
       this.doorsBadgeEl.style.borderColor = 'rgba(148,163,184,0.35)';
       this.doorsBadgeEl.style.color = '#cbd5e1';
+    }
+
+    // Bipolar controller bar (-100%..+100%)
+    const ctrlPct = Math.round(snapshot.controller * 100);
+    if (snapshot.magneticBrakeActive) {
+      this.controllerLabelEl.textContent = 'Elektromagnetická brzda';
+      this.controllerPctEl.textContent = 'MAG -100 %';
+      this.controllerPctEl.style.color = '#fca5a5';
+      this.controllerNegEl.style.width = '50%';
+      this.controllerNegEl.style.background = '#ef4444';
+      this.controllerPosEl.style.width = '0%';
+    } else if (ctrlPct > 0) {
+      this.controllerLabelEl.textContent = 'Řadič — tah motorů';
+      this.controllerPctEl.textContent = `+${ctrlPct} %`;
+      this.controllerPctEl.style.color = '#7dd3fc';
+      this.controllerPosEl.style.width = `${Math.min(50, (ctrlPct / 100) * 50)}%`;
+      this.controllerNegEl.style.width = '0%';
+    } else if (ctrlPct < 0) {
+      this.controllerLabelEl.textContent = 'Řadič — brzda / zpět';
+      this.controllerPctEl.textContent = `${ctrlPct} %`;
+      this.controllerPctEl.style.color = '#fcd34d';
+      this.controllerNegEl.style.width = `${Math.min(50, (Math.abs(ctrlPct) / 100) * 50)}%`;
+      this.controllerNegEl.style.background = '#f59e0b';
+      this.controllerPosEl.style.width = '0%';
+    } else {
+      this.controllerLabelEl.textContent = 'Řadič — výběh';
+      this.controllerPctEl.textContent = '0 %';
+      this.controllerPctEl.style.color = '#cbd5e1';
+      this.controllerPosEl.style.width = '0%';
+      this.controllerNegEl.style.width = '0%';
+    }
+
+    // Comfort, passengers, score
+    const comfortInt = Math.round(snapshot.comfort);
+    this.comfortEl.textContent = `${comfortInt} %`;
+    this.comfortEl.style.color =
+      comfortInt >= 80 ? '#86efac' : comfortInt >= 50 ? '#fcd34d' : '#fca5a5';
+    this.passengersEl.textContent = String(snapshot.passengerCount);
+    this.scoreEl.textContent = `${snapshot.driverScore} b.`;
+
+    // Timetable & stop cycle strip
+    this.lineLabelEl.textContent = snapshot.lineLabel;
+    this.deviationBadgeEl.textContent = snapshot.formattedDeviation;
+    if (snapshot.scheduleDeviationSec > 15) {
+      this.deviationBadgeEl.style.background = 'rgba(239,68,68,0.26)';
+      this.deviationBadgeEl.style.color = '#fecaca';
+    } else if (snapshot.scheduleDeviationSec < -5) {
+      this.deviationBadgeEl.style.background = 'rgba(56,189,248,0.24)';
+      this.deviationBadgeEl.style.color = '#bae6fd';
+    } else {
+      this.deviationBadgeEl.style.background = 'rgba(34,197,94,0.22)';
+      this.deviationBadgeEl.style.color = '#bbf7d0';
+    }
+
+    this.stopCycleMsgEl.textContent = snapshot.stopCycleMessage;
+    this.stopCycleMsgEl.style.color =
+      snapshot.stopCyclePhase === 'ready_to_close'
+        ? '#86efac'
+        : snapshot.stopCyclePhase === 'in_zone_ready' || snapshot.stopCyclePhase === 'boarding'
+          ? '#fde68a'
+          : '#e2e8f0';
+
+    if (snapshot.stopCyclePhase === 'boarding' && snapshot.boardingTotalSec > 0) {
+      const progress = Math.max(
+        0,
+        Math.min(100, (1 - snapshot.boardingRemainingSec / snapshot.boardingTotalSec) * 100)
+      );
+      this.boardingBarWrapEl.style.display = 'block';
+      this.boardingBarFillEl.style.width = `${progress.toFixed(1)}%`;
+    } else {
+      this.boardingBarWrapEl.style.display = 'none';
     }
 
     this.announcementEl.textContent = snapshot.announcementText;
@@ -283,14 +468,6 @@ export class TramHud {
       this.hintEl.style.display = 'none';
       this.hintEl.textContent = '';
     }
-
-    const barPct = Math.min(100, Math.round(Math.abs(snapshot.throttle) * 100));
-    this.throttleFillEl.style.width = `${barPct}%`;
-    this.throttleFillEl.style.background = snapshot.emergencyBrake
-      ? '#ef4444'
-      : snapshot.throttle < 0
-        ? '#f59e0b'
-        : '#00b4d8';
   }
 
   dispose(): void {

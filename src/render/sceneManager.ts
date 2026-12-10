@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { TramAudioEngine } from '../audio/tramAudio.ts';
 import {
+  ShiftTimetable,
   TrackNetwork,
+  createInitialNetworkTramState,
   findNearestStop,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
@@ -20,6 +23,14 @@ declare global {
   interface Window {
     __TRAM_SIM__?: {
       speedKmh: number;
+      speedLimitKmh: number;
+      overspeed: boolean;
+      controller: number;
+      comfort: number;
+      passengerCount: number;
+      driverScore: number;
+      stopCyclePhase: string;
+      formattedDeviation: string;
       stopName: string;
       cameraMode: string;
       loadedChunks: number;
@@ -52,6 +63,8 @@ export class OstravaSceneManager {
   private readonly cameraController: TramCameraController;
   private readonly hud: TramHud;
   private readonly chunkManager: WorldChunkManager;
+  private readonly audio = new TramAudioEngine();
+  private readonly timetable = new ShiftTimetable();
 
   private trackNetwork!: TrackNetwork;
   private switchVisuals: SwitchVisualManager | null = null;
@@ -63,7 +76,7 @@ export class OstravaSceneManager {
   private selectedDestinationName: string | null = null;
 
   private tramState!: NetworkTramState;
-  private doorsOpen = false;
+  private lastDoorPhase: 'closed' | 'open' | 'closing' = 'closed';
   private statusHint = '';
   private statusHintUntilMs = 0;
   private readonly controls: {
@@ -138,6 +151,7 @@ export class OstravaSceneManager {
       onToggleCamera: () => this.toggleCamera(),
       onToggleDoors: () => this.toggleDoors(),
       onToggleSwitch: () => this.toggleNextSwitch(),
+      onRingBell: () => this.ringBell(),
       onDriveModeChange: (mode) => this.setDriveMode(mode),
       onSelectDestination: (stopName) => this.selectDestination(stopName),
     });
@@ -150,16 +164,17 @@ export class OstravaSceneManager {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('pointerdown', this.onFirstGesture);
   }
 
   async start(): Promise<void> {
     const manifest = await this.chunkManager.init();
-    this.stops = manifest.stopsSummary;
-
-    const [allTrackSegments, nearbyRoads] = await Promise.all([
+    const [allTrackSegments, nearbyRoads, allStops] = await Promise.all([
       this.chunkManager.loadAllTrackSegments(),
       this.chunkManager.loadRoadsNearTracks(),
+      this.chunkManager.loadAllStops(),
     ]);
+    this.stops = allStops.length > 0 ? allStops : manifest.stopsSummary;
     this.allTracks = allTrackSegments;
     this.allRoads = nearbyRoads;
 
@@ -179,13 +194,10 @@ export class OstravaSceneManager {
 
     this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
     const startPos = this.trackNetwork.findInitialSpawnPosition({ x: 205, z: -222 }, 48);
-    this.tramState = {
-      position: startPos,
-      speed: 0,
-      throttle: 0,
-      braking: false,
-      emergencyBrake: false,
-    };
+    this.tramState = createInitialNetworkTramState(startPos, 28);
+
+    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(startPos, this.stops);
+    this.timetable.initializeSchedule(orderedStops);
 
     this.switchVisuals = new SwitchVisualManager(this.trackNetwork, this.allTracks);
     this.scene.add(this.switchVisuals.group);
@@ -230,28 +242,40 @@ export class OstravaSceneManager {
     this.chunkGroups.delete(key);
   }
 
+  private readonly onFirstGesture = (): void => {
+    this.audio.unlock();
+  };
+
   private toggleCamera(): void {
+    this.audio.unlock();
     const mode = this.cameraController.toggleMode();
     this.tram.setCabViewVisibility(mode === 'cab');
   }
 
+  private ringBell(): void {
+    this.audio.unlock();
+    this.audio.playBell();
+    this.setTemporaryHint('Zvonek tramvaje', 900);
+  }
+
   private toggleDoors(): void {
-    if (this.doorsOpen) {
-      this.doorsOpen = false;
-      this.statusHint = '';
-      this.tram.setDoorsOpen(false);
+    this.audio.unlock();
+    const res = this.timetable.requestToggleDoors(this.tramState.speed);
+    if (!res.ok) {
+      this.setTemporaryHint(res.message, 2400);
       return;
     }
-    if (Math.abs(this.tramState.speed) >= 0.35) {
-      this.setTemporaryHint('Zastavte tramvaj před otevřením dveří', 2500);
-      return;
+    if (res.event === 'opened') {
+      this.tram.setDoorsOpen(true);
+      this.setTemporaryHint(res.message, 2200);
+    } else if (res.event === 'closing_started') {
+      this.audio.playDoorWarning();
+      this.setTemporaryHint(res.message, 1500);
     }
-    this.doorsOpen = true;
-    this.statusHint = '';
-    this.tram.setDoorsOpen(true);
   }
 
   private toggleNextSwitch(): void {
+    this.audio.unlock();
     if (!this.trackNetwork || !this.tramState) {
       return;
     }
@@ -266,6 +290,14 @@ export class OstravaSceneManager {
     }
     const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcoming?.locked ? upcoming.switchId : null);
+
+    // Sync upcoming timetable stops with the newly chosen track branch
+    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
+      this.tramState.position,
+      this.stops
+    );
+    this.timetable.syncRouteStops(orderedStops);
+
     if (result.newDirection) {
       const arrow = formatSwitchDirectionArrow(result.newDirection);
       const label = formatSwitchDirectionLabel(result.newDirection);
@@ -274,6 +306,7 @@ export class OstravaSceneManager {
   }
 
   private setDriveMode(mode: DriveMode): void {
+    this.audio.unlock();
     this.driveMode = mode;
     if (mode === 'navigation' && this.trackNetwork && this.tramState) {
       this.reachableStops = this.trackNetwork.getReachableStops(
@@ -314,6 +347,7 @@ export class OstravaSceneManager {
   };
 
   private readonly onKeyDown = (ev: KeyboardEvent): void => {
+    this.audio.unlock();
     switch (ev.code) {
       case 'KeyW':
       case 'ArrowUp':
@@ -340,6 +374,11 @@ export class OstravaSceneManager {
       case 'KeyG':
         if (!ev.repeat) {
           this.toggleNextSwitch();
+        }
+        break;
+      case 'KeyH':
+        if (!ev.repeat) {
+          this.ringBell();
         }
         break;
     }
@@ -370,14 +409,16 @@ export class OstravaSceneManager {
     const dt = (nowMs - this.lastTimeMs) / 1000;
     this.lastTimeMs = nowMs;
 
+    const doorsOpenNow = this.lastDoorPhase !== 'closed';
     const currentControls: TramControls = {
       accelerate: this.controls.accelerate,
       brakeOrReverse: this.controls.brakeOrReverse,
       emergencyBrake: this.controls.emergencyBrake,
-      doorsOpen: this.doorsOpen,
+      doorsOpen: doorsOpenNow,
+      passengerCount: this.tramState.passengerCount,
     };
 
-    if (this.doorsOpen && (this.controls.accelerate || this.controls.brakeOrReverse)) {
+    if (doorsOpenNow && (this.controls.accelerate || this.controls.brakeOrReverse)) {
       this.setTemporaryHint('Zavřete dveře (E) před odjezdem', 1800);
     } else if (nowMs > this.statusHintUntilMs) {
       this.statusHint = '';
@@ -388,8 +429,38 @@ export class OstravaSceneManager {
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
 
+    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
+      this.tramState.position,
+      this.stops
+    );
+    const tt = this.timetable.step(
+      dt,
+      pose.joint,
+      this.tramState.speed,
+      orderedStops,
+      this.tramState.overspeed,
+      this.tramState.comfort
+    );
+    if (tt.doorPhase !== this.lastDoorPhase) {
+      this.lastDoorPhase = tt.doorPhase;
+      this.tram.setDoorsOpen(tt.doorPhase === 'open');
+    }
+    this.tramState = {
+      ...this.tramState,
+      passengerCount: tt.passengerCount,
+    };
+
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null);
+
+    this.audio.update({
+      dt,
+      speedMs: this.tramState.speed,
+      controller: this.tramState.controller,
+      braking: this.tramState.braking,
+      magneticBrake: this.tramState.magneticBrakeActive,
+      inSwitchZone: this.tramState.inSwitchOrCurveZone,
+    });
 
     // Keep ground and shadow frustum centered near the tram
     this.groundMesh.position.set(pose.joint.x, -0.02, pose.joint.z);
@@ -406,7 +477,7 @@ export class OstravaSceneManager {
       this.tramState.position,
       this.tramState.speed,
       this.stops,
-      this.doorsOpen
+      tt.doorsOpen
     );
 
     let navigationInstruction = '';
@@ -428,13 +499,30 @@ export class OstravaSceneManager {
 
     this.hud.update({
       speedKmh,
+      speedLimitKmh: this.tramState.speedLimitKmh,
+      overspeed: this.tramState.overspeed,
+      inSwitchOrCurveZone: this.tramState.inSwitchOrCurveZone,
+      controller: this.tramState.controller,
+      magneticBrakeActive: this.tramState.magneticBrakeActive,
+      comfort: this.tramState.comfort,
+      passengerCount: tt.passengerCount,
+      driverScore: tt.driverScore,
+      lineLabel: tt.lineLabel,
+      doorPhase: tt.doorPhase,
+      doorsOpen: tt.doorsOpen,
+      stopCyclePhase: tt.stopCyclePhase,
+      boardingRemainingSec: tt.boardingRemainingSec,
+      boardingTotalSec: tt.boardingTotalSec,
+      scheduleDeviationSec: tt.scheduleDeviationSec,
+      formattedDeviation: tt.formattedDeviation,
+      nextScheduledStopName: tt.nextScheduledStopName,
+      stopCycleMessage: tt.stopCycleMessage,
       stopName,
       stopDistanceMeters: nearest?.distanceMeters ?? null,
       cameraMode,
       throttle: this.tramState.throttle,
       emergencyBrake: this.tramState.emergencyBrake,
       loadedChunks,
-      doorsOpen: this.doorsOpen,
       announcementText: announcement.announcementText,
       atStop: announcement.atStop,
       hintText: this.statusHint,
@@ -451,11 +539,19 @@ export class OstravaSceneManager {
 
     window.__TRAM_SIM__ = {
       speedKmh: Math.round(speedKmh * 10) / 10,
+      speedLimitKmh: this.tramState.speedLimitKmh,
+      overspeed: this.tramState.overspeed,
+      controller: Math.round(this.tramState.controller * 100) / 100,
+      comfort: Math.round(this.tramState.comfort),
+      passengerCount: tt.passengerCount,
+      driverScore: tt.driverScore,
+      stopCyclePhase: tt.stopCyclePhase,
+      formattedDeviation: tt.formattedDeviation,
       stopName,
       cameraMode,
       loadedChunks,
       trackLengthMeters: Math.round(totalTrackLen),
-      doorsOpen: this.doorsOpen,
+      doorsOpen: tt.doorsOpen,
       announcementText: announcement.announcementText,
       switchCount: this.trackNetwork.getSwitches().length,
       nearestSwitch: upcomingSwitch
@@ -481,6 +577,8 @@ export class OstravaSceneManager {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('pointerdown', this.onFirstGesture);
+    this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
     this.switchVisuals?.dispose();

@@ -88,4 +88,91 @@ describe('tramPhysics', () => {
     expect(state.speed).toBe(0);
     expect(state.distance).toBe(50);
   });
+
+  it('models mass inertia, service braking distance, and shorter magnetic emergency braking distance', () => {
+    // 1. Empty tram accelerates faster than heavily loaded tram (140 passengers)
+    let emptyTram = createInitialTramState(50, 0);
+    let loadedTram = createInitialTramState(50, 140);
+    for (let i = 0; i < 40; i++) {
+      emptyTram = stepTramPhysics(
+        emptyTram,
+        { accelerate: true, brakeOrReverse: false, emergencyBrake: false, passengerCount: 0 },
+        0.1,
+        1000
+      );
+      loadedTram = stepTramPhysics(
+        loadedTram,
+        { accelerate: true, brakeOrReverse: false, emergencyBrake: false, passengerCount: 140 },
+        0.1,
+        1000
+      );
+    }
+    expect(emptyTram.speed).toBeGreaterThan(loadedTram.speed);
+    expect(emptyTram.controller).toBeCloseTo(1.0, 2);
+
+    // 2. From 50 km/h (13.89 m/s), magnetic track brake stops significantly shorter than service brake
+    let serviceState = { ...createInitialTramState(50, 28), speed: 13.89 };
+    let magneticState = { ...createInitialTramState(50, 28), speed: 13.89 };
+    for (let i = 0; i < 200; i++) {
+      if (serviceState.speed > 0) {
+        serviceState = stepTramPhysics(
+          serviceState,
+          { accelerate: false, brakeOrReverse: true, emergencyBrake: false },
+          0.05,
+          1000
+        );
+      }
+      if (magneticState.speed > 0) {
+        magneticState = stepTramPhysics(
+          magneticState,
+          { accelerate: false, brakeOrReverse: false, emergencyBrake: true },
+          0.05,
+          1000
+        );
+      }
+    }
+    const serviceDist = serviceState.distance - 50;
+    const magneticDist = magneticState.distance - 50;
+    expect(serviceState.speed).toBe(0);
+    expect(magneticState.speed).toBe(0);
+    expect(magneticDist).toBeGreaterThan(18);
+    expect(serviceDist).toBeGreaterThan(magneticDist * 1.4);
+  });
+
+  it('penalizes passenger comfort when exceeding the 15 km/h switch/curve limit', () => {
+    let fastSwitch = { ...createInitialTramState(50, 28), speed: 10.0 }; // 36 km/h in 15 km/h zone
+    let safeSwitch = { ...createInitialTramState(50, 28), speed: 3.8 }; // 13.7 km/h in 15 km/h zone
+
+    for (let i = 0; i < 20; i++) {
+      fastSwitch = stepTramPhysics(
+        fastSwitch,
+        {
+          accelerate: false,
+          brakeOrReverse: false,
+          emergencyBrake: false,
+          speedLimitKmh: 15,
+          inSwitchOrCurveZone: true,
+        },
+        0.1,
+        1000
+      );
+      safeSwitch = stepTramPhysics(
+        safeSwitch,
+        {
+          accelerate: false,
+          brakeOrReverse: false,
+          emergencyBrake: false,
+          speedLimitKmh: 15,
+          inSwitchOrCurveZone: true,
+        },
+        0.1,
+        1000
+      );
+    }
+
+    expect(fastSwitch.overspeed).toBe(true);
+    expect(fastSwitch.comfort).toBeLessThan(90);
+    expect(safeSwitch.overspeed).toBe(false);
+    expect(safeSwitch.comfort).toBe(100);
+  });
 });

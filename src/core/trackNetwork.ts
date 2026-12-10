@@ -9,6 +9,7 @@ import {
   type Vec2,
 } from './trackGraph.ts';
 import {
+  DEFAULT_PASSENGER_COUNT,
   DEFAULT_TRAM_CONFIG,
   stepTramSpeed,
   type ArticulatedPose,
@@ -76,8 +77,52 @@ export interface NetworkTramState {
   readonly position: NetworkTramPosition;
   readonly speed: number;
   readonly throttle: number;
+  readonly controller: number;
+  readonly acceleration: number;
+  readonly jerk: number;
+  readonly passengerCount: number;
+  readonly comfort: number;
+  readonly speedLimitKmh: number;
+  readonly overspeed: boolean;
+  readonly inSwitchOrCurveZone: boolean;
+  readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
+}
+
+export interface SpeedLimitInfo {
+  readonly limitKmh: number;
+  readonly reason: 'normal' | 'switch' | 'curve';
+  readonly curveRadiusMeters: number;
+  readonly inSwitchZone: boolean;
+}
+
+export interface RouteStopDistance {
+  readonly stop: StopPoint;
+  readonly distanceMeters: number;
+  readonly lateralMeters: number;
+}
+
+export function createInitialNetworkTramState(
+  position: NetworkTramPosition,
+  passengerCount = DEFAULT_PASSENGER_COUNT
+): NetworkTramState {
+  return {
+    position,
+    speed: 0,
+    throttle: 0,
+    controller: 0,
+    acceleration: 0,
+    jerk: 0,
+    passengerCount,
+    comfort: 100,
+    speedLimitKmh: DEFAULT_TRAM_CONFIG.standardSpeedLimitKmh,
+    overspeed: false,
+    inSwitchOrCurveZone: false,
+    magneticBrakeActive: false,
+    braking: false,
+    emergencyBrake: false,
+  };
 }
 
 export interface UpcomingSwitchInfo {
@@ -1068,6 +1113,64 @@ export class TrackNetwork {
     };
   }
 
+  computeCurveRadiusMeters(pos: NetworkTramPosition): number {
+    const normalizeAngleDelta = (delta: number): number => {
+      let a = delta;
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return Math.abs(a);
+    };
+
+    const sBack = this.sampleFromPosition(pos, -8);
+    const sAhead = this.sampleFromPosition(pos, 8);
+    const sLookA = this.sampleFromPosition(pos, 4);
+    const sLookB = this.sampleFromPosition(pos, 20);
+
+    const span1 = Math.hypot(sAhead.x - sBack.x, sAhead.z - sBack.z);
+    const d1 = normalizeAngleDelta(sAhead.heading - sBack.heading);
+    const r1 = span1 > 4 && d1 > 1e-3 ? 16 / d1 : Infinity;
+
+    const span2 = Math.hypot(sLookB.x - sLookA.x, sLookB.z - sLookA.z);
+    const d2 = normalizeAngleDelta(sLookB.heading - sLookA.heading);
+    const r2 = span2 > 4 && d2 > 1e-3 ? 16 / d2 : Infinity;
+
+    return Math.min(r1, r2);
+  }
+
+  getSpeedLimitAtPosition(
+    pos: NetworkTramPosition,
+    overrides: Partial<TramConfig> = {}
+  ): SpeedLimitInfo {
+    const cfg: TramConfig = { ...DEFAULT_TRAM_CONFIG, ...overrides };
+    const curveRadiusMeters = this.computeCurveRadiusMeters(pos);
+    const upcoming = this.findUpcomingSwitch(pos, 28);
+
+    if (upcoming && (upcoming.locked || upcoming.distanceMeters <= 25)) {
+      return {
+        limitKmh: cfg.switchCurveSpeedLimitKmh,
+        reason: 'switch',
+        curveRadiusMeters,
+        inSwitchZone: true,
+      };
+    }
+
+    if (curveRadiusMeters < cfg.sharpCurveRadiusMeters) {
+      return {
+        limitKmh: cfg.switchCurveSpeedLimitKmh,
+        reason: 'curve',
+        curveRadiusMeters,
+        inSwitchZone: false,
+      };
+    }
+
+    return {
+      limitKmh: cfg.standardSpeedLimitKmh,
+      reason: 'normal',
+      curveRadiusMeters,
+      inSwitchZone: false,
+    };
+  }
+
   stepTram(
     state: NetworkTramState,
     controls: TramControls,
@@ -1080,7 +1183,23 @@ export class TrackNetwork {
       return state;
     }
 
-    const motion = stepTramSpeed(state.speed, controls, clampedDt, cfg);
+    const limitInfo = this.getSpeedLimitAtPosition(state.position, overrides);
+    const inSwitchOrCurveZone =
+      controls.inSwitchOrCurveZone ?? limitInfo.reason !== 'normal';
+    const motion = stepTramSpeed(
+      state.speed,
+      {
+        ...controls,
+        passengerCount: controls.passengerCount ?? state.passengerCount,
+        speedLimitKmh: controls.speedLimitKmh ?? limitInfo.limitKmh,
+        inSwitchOrCurveZone,
+      },
+      clampedDt,
+      cfg,
+      state.controller,
+      state.acceleration,
+      state.comfort
+    );
     let speed = motion.speed;
     let delta = speed * clampedDt;
 
@@ -1113,6 +1232,15 @@ export class TrackNetwork {
       position: nextPosition,
       speed,
       throttle: motion.throttle,
+      controller: motion.controller,
+      acceleration: motion.acceleration,
+      jerk: motion.jerk,
+      passengerCount: motion.passengerCount,
+      comfort: motion.comfort,
+      speedLimitKmh: motion.speedLimitKmh,
+      overspeed: motion.overspeed,
+      inSwitchOrCurveZone,
+      magneticBrakeActive: motion.magneticBrakeActive,
       braking: motion.braking,
       emergencyBrake: motion.emergencyBrake,
     };
@@ -1494,6 +1622,70 @@ export class TrackNetwork {
     const centerSample = this.sampleFromPosition(pos, 0);
     const currentArc = localPath.findClosestDistance(centerSample.x, centerSample.z);
     return computePathStopAnnouncement(localPath, currentArc, speed, stops, doorsOpen);
+  }
+
+  getOrderedActiveRouteStops(
+    pos: NetworkTramPosition,
+    stops: readonly StopPoint[],
+    maxLookaheadMeters = 3500
+  ): RouteStopDistance[] {
+    const sampleStep = 5;
+    const backSpan = 30;
+    const pts: Vec2[] = [];
+
+    for (let d = -backSpan; d <= maxLookaheadMeters; d += sampleStep) {
+      const s = this.sampleFromPosition(pos, d);
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(s.x - last.x, s.z - last.z) >= 0.25) {
+        pts.push({ x: s.x, z: s.z });
+      }
+    }
+
+    if (pts.length < 2) {
+      return [];
+    }
+
+    const localPath = new TrackPath(pts, 0);
+    const centerSample = this.sampleFromPosition(pos, 0);
+    const currentArc = localPath.findClosestDistance(centerSample.x, centerSample.z);
+
+    const matched: RouteStopDistance[] = [];
+    for (const stop of stops) {
+      const trimmed = stop.name.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const arc = localPath.findClosestDistance(stop.x, stop.z);
+      const projected = localPath.sampleAtDistance(arc);
+      const lateral = Math.hypot(stop.x - projected.x, stop.z - projected.z);
+      if (lateral > 26) {
+        continue;
+      }
+      const delta = arc - currentArc;
+      if (delta < -22) {
+        continue;
+      }
+      const existingIdx = matched.findIndex(
+        (m) =>
+          m.stop.name.toLowerCase() === trimmed.toLowerCase() &&
+          Math.abs(m.distanceMeters - delta) < 70
+      );
+      const entry: RouteStopDistance = {
+        stop: { id: stop.id, name: trimmed, x: stop.x, z: stop.z },
+        distanceMeters: delta,
+        lateralMeters: lateral,
+      };
+      if (existingIdx >= 0) {
+        if (lateral < matched[existingIdx].lateralMeters) {
+          matched[existingIdx] = entry;
+        }
+      } else {
+        matched.push(entry);
+      }
+    }
+
+    matched.sort((a, b) => a.distanceMeters - b.distanceMeters);
+    return matched;
   }
 }
 

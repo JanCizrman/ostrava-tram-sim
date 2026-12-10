@@ -15,3 +15,4 @@ export const CHUNK_SIZE_METERS = 512;
 export * from './trackGraph.ts';
 export * from './tramPhysics.ts';
 export * from './trackNetwork.ts';
+export * from './timetable.ts';

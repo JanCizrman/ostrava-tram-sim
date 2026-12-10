@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   TrackNetwork,
+  createInitialNetworkTramState,
   type NetworkTramState,
   type RawTrackSegment,
   type StopPoint,
@@ -84,18 +85,12 @@ describe('TrackNetwork switches and route navigation', () => {
     expect(switches[0].branches[1].direction).toBe('left');
 
     const stemEdge = network.getEdge(switches[0].stemEdgeId)!;
-    const startState: NetworkTramState = {
-      position: {
-        edgeId: stemEdge.id,
-        forward: switches[0].stemForward,
-        offsetOnEdge: 25,
-        passedEdges: [],
-      },
-      speed: 0,
-      throttle: 0,
-      braking: false,
-      emergencyBrake: false,
-    };
+    const startState = createInitialNetworkTramState({
+      edgeId: stemEdge.id,
+      forward: switches[0].stemForward,
+      offsetOnEdge: 25,
+      passedEdges: [],
+    });
 
     const upcoming = network.findUpcomingSwitch(startState.position);
     expect(upcoming).not.toBeNull();
@@ -120,16 +115,15 @@ describe('TrackNetwork switches and route navigation', () => {
     const netStraight = TrackNetwork.fromRawTracks(buildYJunctionTracks());
     const swStraight = netStraight.getSwitches()[0];
     const startStraight: NetworkTramState = {
-      position: {
+      ...createInitialNetworkTramState({
         edgeId: swStraight.stemEdgeId,
         forward: swStraight.stemForward,
         offsetOnEdge: 30,
         passedEdges: [],
-      },
+      }),
       speed: 8,
       throttle: 1,
-      braking: false,
-      emergencyBrake: false,
+      controller: 1,
     };
 
     const straightRun = driveSteps(netStraight, startStraight, 180, 0.05);
@@ -142,16 +136,15 @@ describe('TrackNetwork switches and route navigation', () => {
     const netLeft = TrackNetwork.fromRawTracks(buildYJunctionTracks());
     const swLeft = netLeft.getSwitches()[0];
     const startLeft: NetworkTramState = {
-      position: {
+      ...createInitialNetworkTramState({
         edgeId: swLeft.stemEdgeId,
         forward: swLeft.stemForward,
         offsetOnEdge: 30,
         passedEdges: [],
-      },
+      }),
       speed: 8,
       throttle: 1,
-      braking: false,
-      emergencyBrake: false,
+      controller: 1,
     };
 
     const toggleRes = netLeft.toggleNextSwitch(startLeft.position);
@@ -171,16 +164,13 @@ describe('TrackNetwork switches and route navigation', () => {
 
     // Place tram right before switch toe (distance from joint to switch = 6 m <= 12.5 m)
     const occupiedState: NetworkTramState = {
-      position: {
+      ...createInitialNetworkTramState({
         edgeId: sw.stemEdgeId,
         forward: sw.stemForward,
         offsetOnEdge: 74,
         passedEdges: [],
-      },
+      }),
       speed: 4,
-      throttle: 0,
-      braking: false,
-      emergencyBrake: false,
     };
 
     expect(network.isSwitchOccupied(occupiedState.position, sw.id)).toBe(true);

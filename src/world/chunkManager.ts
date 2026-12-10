@@ -1,4 +1,4 @@
-import type { OsmChunk, OsmManifest, OsmRoad, OsmTrack } from './osmTypes.ts';
+import type { OsmChunk, OsmManifest, OsmRoad, OsmStop, OsmTrack } from './osmTypes.ts';
 
 export type JsonFetcher = (url: string) => Promise<Response>;
 
@@ -181,6 +181,40 @@ export class WorldChunkManager {
       })
     );
     return Array.from(roadsById.values());
+  }
+
+  /**
+   * Loads all named tram platform stops across chunks containing stops.
+   */
+  async loadAllStops(): Promise<OsmStop[]> {
+    const manifest = this.getManifest();
+    const stopEntries = manifest.chunks.filter((c) => c.stops > 0);
+    const stopsById = new Map<number, OsmStop>();
+    await Promise.all(
+      stopEntries.map(async (entry) => {
+        const key = getChunkKey(entry.cx, entry.cz);
+        const cached = this.loadedChunks.get(key);
+        if (cached) {
+          for (const stop of cached.stops) {
+            if (stop.name.trim()) {
+              stopsById.set(stop.id, stop);
+            }
+          }
+          return;
+        }
+        const res = await this.fetcher(`${this.baseUrl}/${entry.file}`);
+        if (!res.ok) {
+          return;
+        }
+        const chunk = (await res.json()) as OsmChunk;
+        for (const stop of chunk.stops) {
+          if (stop.name.trim()) {
+            stopsById.set(stop.id, stop);
+          }
+        }
+      })
+    );
+    return Array.from(stopsById.values());
   }
 
   /**
