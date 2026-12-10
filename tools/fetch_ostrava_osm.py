@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,11 +24,12 @@ EARTH_RADIUS_M = 6_378_137.0
 
 # (south, west, north, east)
 MVP_BBOX = (49.8130, 18.2580, 49.8560, 18.3020)
-FULL_OSTRAVA_BBOX = (49.7600, 18.1400, 49.8750, 18.3600)
+FULL_OSTRAVA_BBOX = (49.7650, 18.1450, 49.8650, 18.3350)
 DEFAULT_OVERPASS_URLS = (
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
 )
 
 
@@ -39,6 +41,38 @@ def wgs84_to_local(lat: float, lon: float) -> tuple[float, float]:
     x = round(EARTH_RADIUS_M * d_lon * math.cos(lat0_rad), 3) or 0.0
     z = round(-EARTH_RADIUS_M * d_lat, 3) or 0.0
     return x, z
+
+
+def build_tram_only_query(bbox: tuple[float, float, float, float]) -> str:
+    """Build lightweight Overpass QL query for tram tracks and stops only."""
+    south, west, north, east = bbox
+    box = f"{south},{west},{north},{east}"
+    return (
+        "[out:json][timeout:120];\n"
+        "(\n"
+        f'  way["railway"="tram"]({box});\n'
+        f'  node["railway"="tram_stop"]({box});\n'
+        f'  node["public_transport"="platform"]["tram"="yes"]({box});\n'
+        f'  node["public_transport"="stop_position"]["tram"="yes"]({box});\n'
+        ");\n"
+        "(._;>;);\n"
+        "out body;\n"
+    )
+
+
+def build_roads_buildings_query(bbox: tuple[float, float, float, float]) -> str:
+    """Build Overpass QL query for roads and buildings inside a corridor tile."""
+    south, west, north, east = bbox
+    box = f"{south},{west},{north},{east}"
+    return (
+        "[out:json][timeout:180];\n"
+        "(\n"
+        f'  way["highway"~"^(primary|secondary|tertiary|residential|unclassified|pedestrian)$"]({box});\n'
+        f'  way["building"]({box});\n'
+        ");\n"
+        "(._;>;);\n"
+        "out body;\n"
+    )
 
 
 def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
@@ -60,28 +94,63 @@ def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
     )
 
 
-def fetch_overpass(query: str, endpoint: str | None = None) -> dict[str, Any]:
-    """Execute Overpass QL query over HTTP POST with fallback mirrors."""
+def fetch_overpass(query: str, endpoint: str | None = None, rounds: int = 3) -> dict[str, Any]:
+    """Execute Overpass QL query over HTTP POST with fallback mirrors and retries."""
     endpoints = (endpoint,) if endpoint else DEFAULT_OVERPASS_URLS
     payload = urllib.parse.urlencode({"data": query}).encode("utf-8")
     last_error: Exception | None = None
-    for url in endpoints:
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "User-Agent": "ostrava-tram-sim/0.1 (https://github.com/JanCizrman/ostrava-tram-sim)",
-                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            last_error = exc
-            print(f"Mirror failed ({url}): {exc}")
+    for attempt in range(rounds):
+        if attempt > 0:
+            wait_s = 3.0 * attempt
+            print(f"Retrying Overpass query (attempt {attempt + 1}/{rounds}) after {wait_s:.0f}s...", flush=True)
+            time.sleep(wait_s)
+        for url in endpoints:
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "User-Agent": "ostrava-tram-sim/0.1 (https://github.com/JanCizrman/ostrava-tram-sim)",
+                    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                last_error = exc
+                print(f"Mirror failed ({url}): {exc}", flush=True)
     raise RuntimeError(f"All Overpass API mirrors failed: {last_error}") from last_error
+
+
+def fetch_full_ostrava_merged(bbox: tuple[float, float, float, float]) -> dict[str, Any]:
+    """Fetch tram network first, then query roads & buildings for the 3 Ostrava DPO corridors."""
+    print("Fetching full Ostrava DPO tram tracks and stops...", flush=True)
+    tram_data = fetch_overpass(build_tram_only_query(bbox))
+    elements_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+
+    for el in tram_data.get("elements", []):
+        key = (str(el.get("type")), int(el.get("id")))
+        elements_by_key[key] = el
+
+    corridor_boxes: list[tuple[str, tuple[float, float, float, float]]] = [
+        ("Poruba - Svinov - Mariánské Hory", (49.8120, 18.1450, 49.8550, 18.2580)),
+        ("Dolní Vítkovice - Zábřeh - Výškovice - Nová huť", (49.7650, 18.2000, 49.8200, 18.3150)),
+        ("Centrum - Hlavní nádraží - Přívoz - Hranečník", (49.8150, 18.2550, 49.8650, 18.3350)),
+    ]
+
+    for idx, (label, cbox) in enumerate(corridor_boxes, start=1):
+        if idx > 1:
+            time.sleep(1.5)
+        print(f"Fetching roads/buildings corridor {idx}/3 ({label})...", flush=True)
+        tile_data = fetch_overpass(build_roads_buildings_query(cbox))
+        for el in tile_data.get("elements", []):
+            key = (str(el.get("type")), int(el.get("id")))
+            if key not in elements_by_key:
+                elements_by_key[key] = el
+
+    print(f"Merged {len(elements_by_key)} unique OSM elements across Ostrava.", flush=True)
+    return {"elements": list(elements_by_key.values())}
 
 
 def chunk_coords_for_point(x: float, z: float, chunk_size: int) -> tuple[int, int]:
@@ -257,6 +326,39 @@ def partition_into_chunks(
             )
 
     connectivity = validate_track_connectivity(all_tracks)
+
+    # Spatial corridor filtering on large maps to keep chunk payloads compact
+    if all_tracks:
+        cell_size = 150.0
+        track_cells: set[tuple[int, int]] = set()
+        for tr in all_tracks:
+            for px, pz in tr["points"]:
+                gx = math.floor(px / cell_size)
+                gz = math.floor(pz / cell_size)
+                track_cells.add((gx, gz))
+
+        def near_tracks(pts: list[list[float]], cell_radius: int) -> bool:
+            for px, pz in pts:
+                gx = math.floor(px / cell_size)
+                gz = math.floor(pz / cell_size)
+                for dx in range(-cell_radius, cell_radius + 1):
+                    for dz in range(-cell_radius, cell_radius + 1):
+                        if (gx + dx, gz + dz) in track_cells:
+                            return True
+            return False
+
+        filtered_chunks: dict[tuple[int, int], dict[str, Any]] = {}
+        for key, ch in chunks.items():
+            ch["buildings"] = [b for b in ch["buildings"] if near_tracks(b["points"], 2)]
+            ch["roads"] = [
+                r
+                for r in ch["roads"]
+                if near_tracks(r["points"], 3 if r["highway"] in {"primary", "secondary", "tertiary"} else 2)
+            ]
+            if ch["tracks"] or ch["stops"] or ch["roads"] or ch["buildings"]:
+                filtered_chunks[key] = ch
+        chunks = filtered_chunks
+
     return chunks, connectivity
 
 
@@ -268,20 +370,32 @@ def write_chunks_and_manifest(
     chunk_size: int,
     full_ostrava: bool,
 ) -> Path:
-    """Write chunk JSON files and manifest.json into output_dir."""
+    """Write chunk JSON files, network.json index, and manifest.json into output_dir."""
     chunks_dir = output_dir / "chunks"
     chunks_dir.mkdir(parents=True, exist_ok=True)
+    for old_file in chunks_dir.glob("chunk_*.json"):
+        old_file.unlink()
 
     manifest_chunks = []
     stops_by_name: dict[str, dict[str, Any]] = {}
+    all_tracks_by_id: dict[int, dict[str, Any]] = {}
+    all_stops_by_id: dict[int, dict[str, Any]] = {}
+    all_roads_by_id: dict[int, dict[str, Any]] = {}
+
     for (cx, cz), payload in sorted(chunks.items()):
         filename = f"chunk_{cx}_{cz}.json"
         (chunks_dir / filename).write_text(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
         )
+        for tr in payload["tracks"]:
+            all_tracks_by_id[tr["id"]] = tr
+        for rd in payload["roads"]:
+            all_roads_by_id[rd["id"]] = rd
         for stop in payload["stops"]:
             sname = str(stop.get("name", "")).strip()
+            if sname:
+                all_stops_by_id[stop["id"]] = stop
             if sname and sname not in stops_by_name:
                 stops_by_name[sname] = {
                     "id": stop["id"],
@@ -300,6 +414,36 @@ def write_chunks_and_manifest(
                 "buildings": len(payload["buildings"]),
             }
         )
+
+    # Compact network index for fast startup (tracks, stops, and roads near tracks)
+    track_cell_size = 65.0
+    near_track_cells: set[tuple[int, int]] = set()
+    for tr in all_tracks_by_id.values():
+        for px, pz in tr["points"]:
+            gx = math.floor(px / track_cell_size)
+            gz = math.floor(pz / track_cell_size)
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    near_track_cells.add((gx + dx, gz + dz))
+
+    crossing_roads = [
+        rd
+        for rd in all_roads_by_id.values()
+        if any(
+            (math.floor(px / track_cell_size), math.floor(pz / track_cell_size)) in near_track_cells
+            for px, pz in rd["points"]
+        )
+    ]
+
+    network_payload = {
+        "tracks": list(all_tracks_by_id.values()),
+        "stops": list(all_stops_by_id.values()),
+        "crossingRoads": crossing_roads,
+    }
+    (output_dir / "network.json").write_text(
+        json.dumps(network_payload, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
 
     manifest = {
         "origin": {"name": "Náměstí Republiky, Ostrava", "lat": ORIGIN_LAT, "lon": ORIGIN_LON},
@@ -365,6 +509,8 @@ def main() -> int:
 
     if args.input is not None:
         osm_data = json.loads(args.input.read_text(encoding="utf-8"))
+    elif args.full_ostrava:
+        osm_data = fetch_full_ostrava_merged(bbox)
     else:
         osm_data = fetch_overpass(query)
 

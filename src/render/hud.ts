@@ -65,6 +65,7 @@ export class TramHud {
   private readonly speedLimitEl: HTMLElement;
   private readonly speedLimitTagEl: HTMLElement;
   private readonly cameraEl: HTMLElement;
+  private readonly chunksBadgeEl: HTMLElement;
   private readonly doorsBadgeEl: HTMLElement;
   private readonly controllerLabelEl: HTMLElement;
   private readonly controllerPctEl: HTMLElement;
@@ -126,7 +127,10 @@ export class TramHud {
       <div data-role="hud-panel" style="width:366px;max-width:calc(100vw - 32px);padding:13px 16px;border-radius:14px;background:rgba(15,23,42,0.89);backdrop-filter:blur(10px);border:1px solid rgba(56,189,248,0.35);box-shadow:0 10px 28px rgba(0,0,0,0.44);box-sizing:border-box;">
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;">
           <span style="font-size:0.72rem;letter-spacing:0.06em;text-transform:uppercase;color:#38bdf8;font-weight:700;">DPO Ostrava • nOVA NF2</span>
-          <span data-role="camera" style="font-size:0.72rem;color:#cbd5e1;white-space:nowrap;">Volná kamera</span>
+          <span style="display:flex;align-items:center;gap:8px;white-space:nowrap;">
+            <span data-role="chunks-badge" style="font-size:0.68rem;color:#94a3b8;font-variant-numeric:tabular-nums;">3×3: 0</span>
+            <span data-role="camera" style="font-size:0.72rem;color:#cbd5e1;">Volná kamera</span>
+          </span>
         </div>
 
         <div style="margin:6px 0 8px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
@@ -260,6 +264,7 @@ export class TramHud {
     this.speedLimitEl = this.root.querySelector('[data-role="speed-limit"]')!;
     this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
     this.cameraEl = this.root.querySelector('[data-role="camera"]')!;
+    this.chunksBadgeEl = this.root.querySelector('[data-role="chunks-badge"]')!;
     this.doorsBadgeEl = this.root.querySelector('[data-role="doors"]')!;
     this.controllerLabelEl = this.root.querySelector('[data-role="controller-label"]')!;
     this.controllerPctEl = this.root.querySelector('[data-role="controller-pct"]')!;
@@ -343,6 +348,7 @@ export class TramHud {
 
     this.cameraEl.textContent =
       snapshot.cameraMode === 'cab' ? 'Kabina řidiče' : 'Volná kamera';
+    this.chunksBadgeEl.textContent = `Chunky: ${snapshot.loadedChunks}`;
 
     if (snapshot.doorPhase === 'closing') {
       this.doorsBadgeEl.textContent = 'ZAVÍRÁNÍ DVEŘÍ';

@@ -172,10 +172,14 @@ export class OstravaSceneManager {
       onSelectDestination: (stopName) => this.selectDestination(stopName),
     });
 
-    this.chunkManager = new WorldChunkManager('/data/osm', {
-      onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
-      onChunkUnloaded: (key) => this.handleChunkUnloaded(key),
-    });
+    this.chunkManager = new WorldChunkManager(
+      '/data/osm',
+      {
+        onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
+        onChunkUnloaded: (key) => this.handleChunkUnloaded(key),
+      },
+      { loadRadius: 1, unloadRadius: 2 }
+    );
 
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
@@ -257,13 +261,42 @@ export class OstravaSceneManager {
     this.loop(this.lastTimeMs);
   }
 
+  private filterNearChunk<T extends { points: readonly (readonly [number, number])[] }>(
+    items: readonly T[],
+    chunk: OsmChunk,
+    margin = 160
+  ): T[] {
+    const minX = chunk.cx * chunk.chunkSize - margin;
+    const maxX = (chunk.cx + 1) * chunk.chunkSize + margin;
+    const minZ = chunk.cz * chunk.chunkSize - margin;
+    const maxZ = (chunk.cz + 1) * chunk.chunkSize + margin;
+    return items.filter((item) =>
+      item.points.some(([px, pz]) => px >= minX && px <= maxX && pz >= minZ && pz <= maxZ)
+    );
+  }
+
+  private syncAiRoads(): void {
+    if (!this.aiTraffic || !this.tramState) return;
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    const loadedRoads = this.chunkManager.getLoadedRoads();
+    const merged = loadedRoads.length > 0 ? loadedRoads : this.allRoads;
+    this.aiTraffic.setActiveRoads(merged, pose.joint);
+  }
+
   private handleChunkLoaded(key: string, chunk: OsmChunk): void {
     if (this.chunkGroups.has(key) || this.disposed) {
       return;
     }
-    const group = buildChunkGroup(key, chunk, this.allTracks, this.allRoads);
+    const localTracks = this.filterNearChunk(this.allTracks, chunk, 160);
+    const localRoads = this.filterNearChunk(
+      chunk.roads.length > 0 ? [...chunk.roads, ...this.allRoads] : this.allRoads,
+      chunk,
+      160
+    );
+    const group = buildChunkGroup(key, chunk, localTracks, localRoads);
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
+    this.syncAiRoads();
   }
 
   private handleChunkUnloaded(key: string): void {
@@ -274,6 +307,7 @@ export class OstravaSceneManager {
     this.worldGroup.remove(group);
     disposeChunkGroup(group);
     this.chunkGroups.delete(key);
+    this.syncAiRoads();
   }
 
   private readonly onFirstGesture = (): void => {

@@ -1,4 +1,11 @@
-import type { OsmChunk, OsmManifest, OsmRoad, OsmStop, OsmTrack } from './osmTypes.ts';
+import type {
+  OsmChunk,
+  OsmManifest,
+  OsmNetworkIndex,
+  OsmRoad,
+  OsmStop,
+  OsmTrack,
+} from './osmTypes.ts';
 
 export type JsonFetcher = (url: string) => Promise<Response>;
 
@@ -80,10 +87,12 @@ export class WorldChunkManager {
   private readonly unloadRadius: number;
 
   private manifest: OsmManifest | null = null;
+  private networkIndex: OsmNetworkIndex | null | undefined = undefined;
   private readonly chunkMeta = new Map<string, string>();
   private readonly loadedChunks = new Map<string, OsmChunk>();
   private readonly inflight = new Map<string, Promise<OsmChunk | null>>();
   private lastCenterKey = '';
+  private unloadedCount = 0;
 
   constructor(
     baseUrl = '/data/osm',
@@ -126,11 +135,56 @@ export class WorldChunkManager {
     return this.loadedChunks.size;
   }
 
+  getUnloadedCount(): number {
+    return this.unloadedCount;
+  }
+
+  getLoadedRoads(): OsmRoad[] {
+    const byId = new Map<number, OsmRoad>();
+    for (const chunk of this.loadedChunks.values()) {
+      for (const road of chunk.roads) {
+        byId.set(road.id, road);
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  /**
+   * Loads pre-indexed network.json (1 HTTP request) if present; returns null if unavailable
+   * so chunk-by-chunk fallback continues to work seamlessly.
+   */
+  async loadNetworkIndex(): Promise<OsmNetworkIndex | null> {
+    if (this.networkIndex !== undefined) {
+      return this.networkIndex;
+    }
+    try {
+      const res = await this.fetcher(`${this.baseUrl}/network.json`);
+      if (!res.ok) {
+        this.networkIndex = null;
+        return null;
+      }
+      const data = (await res.json()) as OsmNetworkIndex;
+      if (data && Array.isArray(data.tracks) && Array.isArray(data.stops)) {
+        this.networkIndex = data;
+        return data;
+      }
+      this.networkIndex = null;
+      return null;
+    } catch {
+      this.networkIndex = null;
+      return null;
+    }
+  }
+
   /**
    * Reads chunks that contain tram tracks (`entry.tracks > 0`) to assemble the drivable
    * route graph without mounting distant building/road 3D meshes into the scene.
    */
   async loadAllTrackSegments(): Promise<OsmTrack[]> {
+    const idx = await this.loadNetworkIndex();
+    if (idx && idx.tracks.length > 0) {
+      return [...idx.tracks];
+    }
     const manifest = this.getManifest();
     const trackEntries = manifest.chunks.filter((c) => c.tracks > 0);
     const tracks: OsmTrack[] = [];
@@ -152,6 +206,10 @@ export class WorldChunkManager {
    * so catenary pole placement has complete cross-chunk road geometry.
    */
   async loadRoadsNearTracks(): Promise<OsmRoad[]> {
+    const idx = await this.loadNetworkIndex();
+    if (idx && Array.isArray(idx.crossingRoads) && idx.crossingRoads.length > 0) {
+      return [...idx.crossingRoads];
+    }
     const manifest = this.getManifest();
     const trackEntries = manifest.chunks.filter((c) => c.tracks > 0);
     const targetEntries = manifest.chunks.filter((entry) =>
@@ -187,6 +245,10 @@ export class WorldChunkManager {
    * Loads all named tram platform stops across chunks containing stops.
    */
   async loadAllStops(): Promise<OsmStop[]> {
+    const idx = await this.loadNetworkIndex();
+    if (idx && idx.stops.length > 0) {
+      return [...idx.stops];
+    }
     const manifest = this.getManifest();
     const stopEntries = manifest.chunks.filter((c) => c.stops > 0);
     const stopsById = new Map<number, OsmStop>();
@@ -255,6 +317,7 @@ export class WorldChunkManager {
 
     for (const key of diff.toUnload) {
       this.loadedChunks.delete(key);
+      this.unloadedCount++;
       this.callbacks.onChunkUnloaded?.(key);
     }
 

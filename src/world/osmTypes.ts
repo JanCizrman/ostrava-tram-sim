@@ -67,3 +67,9 @@ export interface OsmManifest {
   readonly stopsSummary: readonly OsmStop[];
   readonly chunks: readonly ManifestChunkEntry[];
 }
+
+export interface OsmNetworkIndex {
+  readonly tracks: readonly OsmTrack[];
+  readonly stops: readonly OsmStop[];
+  readonly crossingRoads: readonly OsmRoad[];
+}

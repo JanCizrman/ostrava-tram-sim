@@ -275,15 +275,25 @@ describe('stopPlacement and mesh geometry', () => {
       if (chunk.tracks.length === 0) {
         continue;
       }
-      const poles = computeCatenaryPoles(chunk.tracks, allTracks, allRoads);
+      const minX = chunk.cx * chunk.chunkSize - 120;
+      const maxX = (chunk.cx + 1) * chunk.chunkSize + 120;
+      const minZ = chunk.cz * chunk.chunkSize - 120;
+      const maxZ = (chunk.cz + 1) * chunk.chunkSize + 120;
+      const localTracks = allTracks.filter((tr) =>
+        tr.points.some(([px, pz]) => px >= minX && px <= maxX && pz >= minZ && pz <= maxZ)
+      );
+      const localRoads = allRoads.filter((rd) =>
+        rd.points.some(([px, pz]) => px >= minX && px <= maxX && pz >= minZ && pz <= maxZ)
+      );
+      const poles = computeCatenaryPoles(chunk.tracks, localTracks, localRoads);
       totalPoles += poles.length;
 
       for (const pole of poles) {
-        expect(minDistancePointToTracks(pole.x, pole.z, allTracks)).toBeGreaterThanOrEqual(
+        expect(minDistancePointToTracks(pole.x, pole.z, localTracks)).toBeGreaterThanOrEqual(
           MIN_POLE_TRACK_CLEARANCE
         );
         expect(
-          minRoadClearance(pole.x, pole.z, allRoads),
+          minRoadClearance(pole.x, pole.z, localRoads),
           `Pole at (${pole.x.toFixed(1)}, ${pole.z.toFixed(1)}) intrudes into road`
         ).toBeGreaterThanOrEqual(POLE_ROAD_MARGIN);
       }
