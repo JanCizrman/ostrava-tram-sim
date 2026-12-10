@@ -8,6 +8,7 @@ export interface RawTrackSegment {
   readonly nodeIds: readonly number[];
   readonly points: readonly (readonly [number, number])[];
   readonly name?: string;
+  readonly oneway?: string;
 }
 
 export interface TrackSample {
@@ -261,7 +262,7 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
-function buildSmoothSplinePoints(rawPoints: readonly Vec2[], stepMeters = 1.5): Vec2[] {
+export function buildSmoothSplinePoints(rawPoints: readonly Vec2[], stepMeters = 1.5): Vec2[] {
   if (rawPoints.length <= 2) {
     return [...rawPoints];
   }

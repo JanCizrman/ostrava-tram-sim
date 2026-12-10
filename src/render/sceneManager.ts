@@ -1,21 +1,19 @@
 import * as THREE from 'three';
 import {
-  TrackPath,
-  computeArticulatedPose,
-  computeStopAnnouncement,
-  createInitialTramState,
-  extractContinuousRoute,
+  TrackNetwork,
   findNearestStop,
-  stepTramPhysics,
+  formatSwitchDirectionArrow,
+  formatSwitchDirectionLabel,
+  type NetworkTramState,
   type StopPoint,
   type TramControls,
-  type TramState,
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
-import type { OsmChunk, OsmTrack } from '../world/osmTypes.ts';
+import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup } from './chunkMeshBuilder.ts';
-import { TramHud } from './hud.ts';
+import { TramHud, type DriveMode } from './hud.ts';
+import { SwitchVisualManager } from './switchVisuals.ts';
 import { StadlerTangoNF2 } from './tramModel.ts';
 
 declare global {
@@ -28,6 +26,17 @@ declare global {
       trackLengthMeters: number;
       doorsOpen: boolean;
       announcementText: string;
+      switchCount: number;
+      nearestSwitch: {
+        id: string;
+        distanceMeters: number;
+        direction: string;
+        branchIndex: number;
+        locked: boolean;
+      } | null;
+      driveMode: DriveMode;
+      navigationTarget: string | null;
+      navigationInstruction: string;
     };
   }
 }
@@ -44,13 +53,19 @@ export class OstravaSceneManager {
   private readonly hud: TramHud;
   private readonly chunkManager: WorldChunkManager;
 
-  private trackPath!: TrackPath;
+  private trackNetwork!: TrackNetwork;
+  private switchVisuals: SwitchVisualManager | null = null;
   private allTracks: OsmTrack[] = [];
+  private allRoads: OsmRoad[] = [];
   private stops: readonly StopPoint[] = [];
-  private tramState: TramState = createInitialTramState(0);
+  private reachableStops: StopPoint[] = [];
+  private driveMode: DriveMode = 'free';
+  private selectedDestinationName: string | null = null;
+
+  private tramState!: NetworkTramState;
   private doorsOpen = false;
-  private doorHint = '';
-  private doorHintUntilMs = 0;
+  private statusHint = '';
+  private statusHintUntilMs = 0;
   private readonly controls: {
     accelerate: boolean;
     brakeOrReverse: boolean;
@@ -119,11 +134,13 @@ export class OstravaSceneManager {
       window.innerWidth / Math.max(1, window.innerHeight)
     );
 
-    this.hud = new TramHud(
-      container,
-      () => this.toggleCamera(),
-      () => this.toggleDoors()
-    );
+    this.hud = new TramHud(container, {
+      onToggleCamera: () => this.toggleCamera(),
+      onToggleDoors: () => this.toggleDoors(),
+      onToggleSwitch: () => this.toggleNextSwitch(),
+      onDriveModeChange: (mode) => this.setDriveMode(mode),
+      onSelectDestination: (stopName) => this.selectDestination(stopName),
+    });
 
     this.chunkManager = new WorldChunkManager('/data/osm', {
       onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
@@ -139,29 +156,52 @@ export class OstravaSceneManager {
     const manifest = await this.chunkManager.init();
     this.stops = manifest.stopsSummary;
 
-    const allTrackSegments = await this.chunkManager.loadAllTrackSegments();
+    const [allTrackSegments, nearbyRoads] = await Promise.all([
+      this.chunkManager.loadAllTrackSegments(),
+      this.chunkManager.loadRoadsNearTracks(),
+    ]);
     this.allTracks = allTrackSegments;
-    const route = extractContinuousRoute(allTrackSegments, { x: 0, z: 0 });
-    this.trackPath =
-      route.length >= 2
-        ? new TrackPath(route, 1.5)
-        : new TrackPath(
-            [
-              { x: 0, z: -200 },
-              { x: 0, z: 200 },
-            ],
-            1.5
-          );
+    this.allRoads = nearbyRoads;
 
-    // Spawn tram near Náměstí Republiky (0, 0)
-    const startDist = this.trackPath.findClosestDistance(0, 0);
-    const clampedStart = Math.max(
-      20,
-      Math.min(Math.max(20, this.trackPath.totalLength - 20), startDist)
+    const networkTracks: OsmTrack[] =
+      allTrackSegments.length > 0
+        ? allTrackSegments
+        : [
+            {
+              id: -1,
+              nodeIds: [-1, -2],
+              points: [
+                [0, -200],
+                [0, 200],
+              ],
+            },
+          ];
+
+    this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
+    const startPos = this.trackNetwork.findInitialSpawnPosition({ x: 205, z: -222 }, 48);
+    this.tramState = {
+      position: startPos,
+      speed: 0,
+      throttle: 0,
+      braking: false,
+      emergencyBrake: false,
+    };
+
+    this.switchVisuals = new SwitchVisualManager(this.trackNetwork, this.allTracks);
+    this.scene.add(this.switchVisuals.group);
+
+    this.reachableStops = this.trackNetwork.getReachableStops(startPos, this.stops);
+    const defaultStop =
+      this.reachableStops.find((s) => s.name === 'Hlavní nádraží') ??
+      this.reachableStops[0] ??
+      null;
+    this.selectedDestinationName = defaultStop ? defaultStop.name : null;
+    this.hud.setDestinations(
+      this.reachableStops.map((s) => s.name),
+      this.selectedDestinationName
     );
-    this.tramState = createInitialTramState(clampedStart);
 
-    const initialPose = computeArticulatedPose(this.trackPath, this.tramState.distance);
+    const initialPose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
     this.tram.updateFromPose(initialPose);
     this.cameraController.update(initialPose);
 
@@ -175,7 +215,7 @@ export class OstravaSceneManager {
     if (this.chunkGroups.has(key) || this.disposed) {
       return;
     }
-    const group = buildChunkGroup(key, chunk, this.allTracks);
+    const group = buildChunkGroup(key, chunk, this.allTracks, this.allRoads);
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
   }
@@ -198,18 +238,72 @@ export class OstravaSceneManager {
   private toggleDoors(): void {
     if (this.doorsOpen) {
       this.doorsOpen = false;
-      this.doorHint = '';
+      this.statusHint = '';
       this.tram.setDoorsOpen(false);
       return;
     }
     if (Math.abs(this.tramState.speed) >= 0.35) {
-      this.doorHint = 'Zastavte tramvaj před otevřením dveří';
-      this.doorHintUntilMs = performance.now() + 2500;
+      this.setTemporaryHint('Zastavte tramvaj před otevřením dveří', 2500);
       return;
     }
     this.doorsOpen = true;
-    this.doorHint = '';
+    this.statusHint = '';
     this.tram.setDoorsOpen(true);
+  }
+
+  private toggleNextSwitch(): void {
+    if (!this.trackNetwork || !this.tramState) {
+      return;
+    }
+    const result = this.trackNetwork.toggleNextSwitch(this.tramState.position);
+    if (result.reason === 'occupied') {
+      this.setTemporaryHint('Výhybka zablokována – podvozek tramvaje stojí na výhybce', 2500);
+      return;
+    }
+    if (result.reason === 'none_ahead') {
+      this.setTemporaryHint('Žádná výhybka do 150 m před tramvají', 2200);
+      return;
+    }
+    const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
+    this.switchVisuals?.sync(upcoming?.locked ? upcoming.switchId : null);
+    if (result.newDirection) {
+      const arrow = formatSwitchDirectionArrow(result.newDirection);
+      const label = formatSwitchDirectionLabel(result.newDirection);
+      this.setTemporaryHint(`Výhybka přehozena: ${arrow} ${label}`, 1600);
+    }
+  }
+
+  private setDriveMode(mode: DriveMode): void {
+    this.driveMode = mode;
+    if (mode === 'navigation' && this.trackNetwork && this.tramState) {
+      this.reachableStops = this.trackNetwork.getReachableStops(
+        this.tramState.position,
+        this.stops
+      );
+      if (
+        !this.selectedDestinationName ||
+        !this.reachableStops.some((s) => s.name === this.selectedDestinationName)
+      ) {
+        const preferred =
+          this.reachableStops.find((s) => s.name === 'Hlavní nádraží') ??
+          this.reachableStops[0] ??
+          null;
+        this.selectedDestinationName = preferred ? preferred.name : null;
+      }
+      this.hud.setDestinations(
+        this.reachableStops.map((s) => s.name),
+        this.selectedDestinationName
+      );
+    }
+  }
+
+  private selectDestination(stopName: string): void {
+    this.selectedDestinationName = stopName;
+  }
+
+  private setTemporaryHint(text: string, durationMs: number): void {
+    this.statusHint = text;
+    this.statusHintUntilMs = performance.now() + durationMs;
   }
 
   private readonly onResize = (): void => {
@@ -241,6 +335,11 @@ export class OstravaSceneManager {
       case 'KeyE':
         if (!ev.repeat) {
           this.toggleDoors();
+        }
+        break;
+      case 'KeyG':
+        if (!ev.repeat) {
+          this.toggleNextSwitch();
         }
         break;
     }
@@ -279,22 +378,18 @@ export class OstravaSceneManager {
     };
 
     if (this.doorsOpen && (this.controls.accelerate || this.controls.brakeOrReverse)) {
-      this.doorHint = 'Zavřete dveře (E) před odjezdem';
-      this.doorHintUntilMs = nowMs + 1800;
-    } else if (nowMs > this.doorHintUntilMs) {
-      this.doorHint = '';
+      this.setTemporaryHint('Zavřete dveře (E) před odjezdem', 1800);
+    } else if (nowMs > this.statusHintUntilMs) {
+      this.statusHint = '';
     }
 
-    this.tramState = stepTramPhysics(
-      this.tramState,
-      currentControls,
-      dt,
-      this.trackPath.totalLength
-    );
-
-    const pose = computeArticulatedPose(this.trackPath, this.tramState.distance);
+    this.tramState = this.trackNetwork.stepTram(this.tramState, currentControls, dt);
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
+
+    const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
+    this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null);
 
     // Keep ground and shadow frustum centered near the tram
     this.groundMesh.position.set(pose.joint.x, -0.02, pose.joint.z);
@@ -307,13 +402,27 @@ export class OstravaSceneManager {
     const speedKmh = Math.abs(this.tramState.speed) * 3.6;
     const nearest = findNearestStop(pose.joint.x, pose.joint.z, this.stops);
     const stopName = nearest?.name ?? 'Náměstí Republiky';
-    const announcement = computeStopAnnouncement(
-      this.trackPath,
-      this.tramState.distance,
+    const announcement = this.trackNetwork.computeStopAnnouncement(
+      this.tramState.position,
       this.tramState.speed,
       this.stops,
       this.doorsOpen
     );
+
+    let navigationInstruction = '';
+    let navigationAligned = true;
+    if (this.driveMode === 'navigation' && this.selectedDestinationName) {
+      const targetStop = this.reachableStops.find((s) => s.name === this.selectedDestinationName);
+      if (targetStop) {
+        const guidance = this.trackNetwork.computeRouteGuidance(
+          this.tramState.position,
+          targetStop
+        );
+        navigationInstruction = guidance.instructionText;
+        navigationAligned = guidance.alreadyAligned;
+      }
+    }
+
     const cameraMode = this.cameraController.getMode();
     const loadedChunks = this.chunkManager.getLoadedCount();
 
@@ -328,17 +437,39 @@ export class OstravaSceneManager {
       doorsOpen: this.doorsOpen,
       announcementText: announcement.announcementText,
       atStop: announcement.atStop,
-      hintText: this.doorHint,
+      hintText: this.statusHint,
+      upcomingSwitch,
+      driveMode: this.driveMode,
+      navigationTarget: this.selectedDestinationName,
+      navigationInstruction,
+      navigationAligned,
     });
+
+    const totalTrackLen = this.trackNetwork
+      .getEdges()
+      .reduce((sum, edge) => sum + edge.length, 0);
 
     window.__TRAM_SIM__ = {
       speedKmh: Math.round(speedKmh * 10) / 10,
       stopName,
       cameraMode,
       loadedChunks,
-      trackLengthMeters: Math.round(this.trackPath.totalLength),
+      trackLengthMeters: Math.round(totalTrackLen),
       doorsOpen: this.doorsOpen,
       announcementText: announcement.announcementText,
+      switchCount: this.trackNetwork.getSwitches().length,
+      nearestSwitch: upcomingSwitch
+        ? {
+            id: upcomingSwitch.switchId,
+            distanceMeters: upcomingSwitch.distanceMeters,
+            direction: upcomingSwitch.direction,
+            branchIndex: upcomingSwitch.activeBranchIndex,
+            locked: upcomingSwitch.locked,
+          }
+        : null,
+      driveMode: this.driveMode,
+      navigationTarget: this.selectedDestinationName,
+      navigationInstruction,
     };
 
     this.renderer.render(this.scene, this.cameraController.camera);
@@ -352,6 +483,7 @@ export class OstravaSceneManager {
     window.removeEventListener('keyup', this.onKeyUp);
     this.cameraController.dispose();
     this.hud.dispose();
+    this.switchVisuals?.dispose();
     for (const group of this.chunkGroups.values()) {
       disposeChunkGroup(group);
     }

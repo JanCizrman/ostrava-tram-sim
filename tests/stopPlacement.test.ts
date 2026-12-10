@@ -1,15 +1,18 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
-import type { OsmChunk, OsmStop, OsmTrack } from '../src/world/osmTypes.ts';
+import type { OsmChunk, OsmRoad, OsmStop, OsmTrack } from '../src/world/osmTypes.ts';
 import {
   CATENARY_POLE_SPACING,
   MIN_PLATFORM_TRACK_CLEARANCE,
   MIN_POLE_TRACK_CLEARANCE,
+  POLE_ROAD_MARGIN,
   computeCatenaryPoles,
   computeStopPlatforms,
   distanceSegmentToAabb2D,
+  isPointInRoadIntersection,
   minDistancePointToTracks,
   minDistanceRectToTracks,
+  minRoadClearance,
 } from '../src/world/stopPlacement.ts';
 import { appendBoxRibbon } from '../src/render/chunkMeshBuilder.ts';
 
@@ -158,5 +161,134 @@ describe('stopPlacement and mesh geometry', () => {
     }
 
     expect(totalPlatforms).toBeGreaterThanOrEqual(30);
+  });
+
+  it('shifts catenary poles off adjacent vehicle roads onto the sidewalk', () => {
+    const tracks: OsmTrack[] = [
+      {
+        id: 10,
+        nodeIds: [1, 2],
+        points: [
+          [0, 0],
+          [0, 120],
+        ],
+      },
+    ];
+    // Primary road (halfWidth = 4.2m) flanking both sides at x = +4.0 and x = -4.0
+    const roads: OsmRoad[] = [
+      {
+        id: 20,
+        highway: 'primary',
+        name: 'Test Primary',
+        points: [
+          [4.0, -20],
+          [4.0, 140],
+        ],
+      },
+      {
+        id: 21,
+        highway: 'secondary',
+        name: 'Test Secondary',
+        points: [
+          [-3.2, -20],
+          [-3.2, 140],
+        ],
+      },
+    ];
+
+    const poles = computeCatenaryPoles(tracks, tracks, roads);
+    expect(poles.length).toBeGreaterThan(0);
+    for (const pole of poles) {
+      expect(minDistancePointToTracks(pole.x, pole.z, tracks)).toBeGreaterThanOrEqual(
+        MIN_POLE_TRACK_CLEARANCE
+      );
+      expect(minRoadClearance(pole.x, pole.z, roads)).toBeGreaterThanOrEqual(POLE_ROAD_MARGIN);
+    }
+  });
+
+  it('omits catenary poles inside wide multi-road intersections', () => {
+    const tracks: OsmTrack[] = [
+      {
+        id: 30,
+        nodeIds: [1, 2],
+        points: [
+          [0, 0],
+          [0, 24],
+        ],
+      },
+    ];
+    // Wide crossing primary roads covering both sides at z = 10
+    const roads: OsmRoad[] = [
+      {
+        id: 40,
+        highway: 'primary',
+        name: 'Cross A',
+        points: [
+          [-30, 10],
+          [30, 10],
+        ],
+      },
+      {
+        id: 41,
+        highway: 'primary',
+        name: 'Cross B',
+        points: [
+          [0, -20],
+          [0, 40],
+        ],
+      },
+      {
+        id: 42,
+        highway: 'primary',
+        name: 'Cross C',
+        points: [
+          [-30, 4],
+          [30, 16],
+        ],
+      },
+    ];
+
+    const poles = computeCatenaryPoles(tracks, tracks, roads);
+    for (const pole of poles) {
+      expect(minRoadClearance(pole.x, pole.z, roads)).toBeGreaterThanOrEqual(POLE_ROAD_MARGIN);
+      expect(isPointInRoadIntersection(pole.x, pole.z, roads, 1.2)).toBe(false);
+    }
+  });
+
+  it('places zero catenary poles inside Ostrava OSM vehicle roads', () => {
+    const chunks = Object.values(osmChunkModules).map(
+      (mod) => mod.default ?? (mod as unknown as OsmChunk)
+    );
+    const allTracks: OsmTrack[] = [];
+    const roadById = new Map<number, OsmRoad>();
+
+    for (const chunk of chunks) {
+      allTracks.push(...chunk.tracks);
+      for (const road of chunk.roads) {
+        roadById.set(road.id, road);
+      }
+    }
+    const allRoads = Array.from(roadById.values());
+
+    let totalPoles = 0;
+    for (const chunk of chunks) {
+      if (chunk.tracks.length === 0) {
+        continue;
+      }
+      const poles = computeCatenaryPoles(chunk.tracks, allTracks, allRoads);
+      totalPoles += poles.length;
+
+      for (const pole of poles) {
+        expect(minDistancePointToTracks(pole.x, pole.z, allTracks)).toBeGreaterThanOrEqual(
+          MIN_POLE_TRACK_CLEARANCE
+        );
+        expect(
+          minRoadClearance(pole.x, pole.z, allRoads),
+          `Pole at (${pole.x.toFixed(1)}, ${pole.z.toFixed(1)}) intrudes into road`
+        ).toBeGreaterThanOrEqual(POLE_ROAD_MARGIN);
+      }
+    }
+
+    expect(totalPoles).toBeGreaterThan(50);
   });
 });

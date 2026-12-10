@@ -3,6 +3,7 @@ import type { OsmBuilding, OsmChunk, OsmRoad, OsmStop, OsmTrack } from '../world
 import {
   computeCatenaryPoles,
   computeStopPlatforms,
+  getRoadHalfWidth,
   type PlacedCatenaryPole,
   type PlacedPlatform,
 } from '../world/stopPlacement.ts';
@@ -311,6 +312,7 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
 function buildCatenaryMeshes(
   chunkTracks: readonly OsmTrack[],
   allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
   group: THREE.Group
 ): void {
   if (chunkTracks.length === 0) {
@@ -346,7 +348,7 @@ function buildCatenaryMeshes(
     group.add(mesh);
   }
 
-  const poles: PlacedCatenaryPole[] = computeCatenaryPoles(chunkTracks, allTracks);
+  const poles: PlacedCatenaryPole[] = computeCatenaryPoles(chunkTracks, allTracks, allRoads);
   if (poles.length === 0) {
     return;
   }
@@ -412,21 +414,6 @@ function buildCatenaryMeshes(
   strutInst.instanceMatrix.needsUpdate = true;
 
   group.add(mastInst, armInst, strutInst);
-}
-
-function getRoadHalfWidth(highway: string): number {
-  switch (highway) {
-    case 'primary':
-      return 4.2;
-    case 'secondary':
-      return 3.5;
-    case 'tertiary':
-      return 3.0;
-    case 'pedestrian':
-      return 2.2;
-    default:
-      return 2.6;
-  }
 }
 
 function appendDashedCenterline(
@@ -768,13 +755,14 @@ function buildStopMeshes(
 export function buildChunkGroup(
   key: string,
   chunk: OsmChunk,
-  allTracks: readonly OsmTrack[] = chunk.tracks
+  allTracks: readonly OsmTrack[] = chunk.tracks,
+  allRoads: readonly OsmRoad[] = chunk.roads
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = `chunk-${key}`;
   buildRoadMesh(chunk.roads, group);
   buildTrackMeshes(chunk.tracks, group);
-  buildCatenaryMeshes(chunk.tracks, allTracks, group);
+  buildCatenaryMeshes(chunk.tracks, allTracks, allRoads, group);
   buildStopMeshes(chunk.stops, allTracks, group);
   buildBuildingsMesh(chunk.buildings, group);
   return group;

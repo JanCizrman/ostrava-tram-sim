@@ -1,4 +1,4 @@
-import type { OsmChunk, OsmManifest, OsmTrack } from './osmTypes.ts';
+import type { OsmChunk, OsmManifest, OsmRoad, OsmTrack } from './osmTypes.ts';
 
 export type JsonFetcher = (url: string) => Promise<Response>;
 
@@ -145,6 +145,42 @@ export class WorldChunkManager {
       })
     );
     return tracks;
+  }
+
+  /**
+   * Reads roads from all track-bearing chunks and their immediate 1-chunk neighbors
+   * so catenary pole placement has complete cross-chunk road geometry.
+   */
+  async loadRoadsNearTracks(): Promise<OsmRoad[]> {
+    const manifest = this.getManifest();
+    const trackEntries = manifest.chunks.filter((c) => c.tracks > 0);
+    const targetEntries = manifest.chunks.filter((entry) =>
+      trackEntries.some(
+        (tc) => Math.abs(entry.cx - tc.cx) <= 1 && Math.abs(entry.cz - tc.cz) <= 1
+      )
+    );
+    const roadsById = new Map<number, OsmRoad>();
+    await Promise.all(
+      targetEntries.map(async (entry) => {
+        const key = getChunkKey(entry.cx, entry.cz);
+        const cached = this.loadedChunks.get(key);
+        if (cached) {
+          for (const road of cached.roads) {
+            roadsById.set(road.id, road);
+          }
+          return;
+        }
+        const res = await this.fetcher(`${this.baseUrl}/${entry.file}`);
+        if (!res.ok) {
+          return;
+        }
+        const chunk = (await res.json()) as OsmChunk;
+        for (const road of chunk.roads) {
+          roadsById.set(road.id, road);
+        }
+      })
+    );
+    return Array.from(roadsById.values());
   }
 
   /**

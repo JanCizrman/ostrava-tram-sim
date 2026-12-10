@@ -1,4 +1,4 @@
-import type { OsmStop, OsmTrack } from './osmTypes.ts';
+import type { OsmRoad, OsmStop, OsmTrack } from './osmTypes.ts';
 
 export const TRAM_HALF_WIDTH = 1.23;
 export const MIN_PLATFORM_TRACK_CLEARANCE = 1.35;
@@ -7,6 +7,230 @@ export const DEFAULT_PLATFORM_OFFSET = 2.45;
 export const MIN_POLE_TRACK_CLEARANCE = 1.75;
 export const CATENARY_POLE_SPACING = 28;
 export const CATENARY_POLE_OFFSET = 2.65;
+export const POLE_ROAD_MARGIN = 0.35;
+export const POLE_CURB_TARGET = 0.55;
+export const MAX_POLE_ARM_REACH = 9.0;
+
+export function getRoadHalfWidth(highway: string): number {
+  switch (highway) {
+    case 'primary':
+      return 4.2;
+    case 'secondary':
+      return 3.5;
+    case 'tertiary':
+      return 3.0;
+    case 'pedestrian':
+      return 2.2;
+    default:
+      return 2.6;
+  }
+}
+
+export function isVehicleRoad(road: OsmRoad): boolean {
+  return road.highway !== 'pedestrian';
+}
+
+interface PolylineClosestPoint {
+  readonly dist: number;
+  readonly closestX: number;
+  readonly closestZ: number;
+  readonly tangentX: number;
+  readonly tangentZ: number;
+}
+
+function closestPointOnPolyline2D(
+  px: number,
+  pz: number,
+  points: readonly (readonly [number, number])[]
+): PolylineClosestPoint | null {
+  if (points.length < 2) {
+    return null;
+  }
+  let bestDistSq = Infinity;
+  let bestX = points[0][0];
+  let bestZ = points[0][1];
+  let bestTx = 0;
+  let bestTz = -1;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const [ax, az] = points[i];
+    const [bx, bz] = points[i + 1];
+    const abx = bx - ax;
+    const abz = bz - az;
+    const lenSq = abx * abx + abz * abz;
+    let t = 0;
+    let tx = 0;
+    let tz = -1;
+    if (lenSq > 1e-10) {
+      t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+      const len = Math.sqrt(lenSq);
+      tx = abx / len;
+      tz = abz / len;
+    }
+    const qx = ax + abx * t;
+    const qz = az + abz * t;
+    const dx = px - qx;
+    const dz = pz - qz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestX = qx;
+      bestZ = qz;
+      bestTx = tx;
+      bestTz = tz;
+    }
+  }
+
+  return {
+    dist: Math.sqrt(bestDistSq),
+    closestX: bestX,
+    closestZ: bestZ,
+    tangentX: bestTx,
+    tangentZ: bestTz,
+  };
+}
+
+interface IndexedRoad {
+  readonly road: OsmRoad;
+  readonly halfWidth: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+}
+
+function indexVehicleRoads(roads: readonly OsmRoad[]): IndexedRoad[] {
+  const indexed: IndexedRoad[] = [];
+  for (const road of roads) {
+    if (!isVehicleRoad(road) || road.points.length < 2) {
+      continue;
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const [x, z] of road.points) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    indexed.push({
+      road,
+      halfWidth: getRoadHalfWidth(road.highway),
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+    });
+  }
+  return indexed;
+}
+
+function minRoadClearanceIndexed(x: number, z: number, roads: readonly IndexedRoad[]): number {
+  let minClearance = Infinity;
+  for (const item of roads) {
+    const pad = item.halfWidth + 10;
+    if (x < item.minX - pad || x > item.maxX + pad || z < item.minZ - pad || z > item.maxZ + pad) {
+      continue;
+    }
+    const closest = closestPointOnPolyline2D(x, z, item.road.points);
+    if (!closest) {
+      continue;
+    }
+    const clearance = closest.dist - item.halfWidth;
+    if (clearance < minClearance) {
+      minClearance = clearance;
+    }
+  }
+  return minClearance;
+}
+
+function isPointInRoadIntersectionIndexed(
+  x: number,
+  z: number,
+  roads: readonly IndexedRoad[],
+  margin = 2.0
+): boolean {
+  const matched: { tx: number; tz: number }[] = [];
+  for (const item of roads) {
+    const pad = item.halfWidth + margin;
+    if (x < item.minX - pad || x > item.maxX + pad || z < item.minZ - pad || z > item.maxZ + pad) {
+      continue;
+    }
+    const closest = closestPointOnPolyline2D(x, z, item.road.points);
+    if (!closest) {
+      continue;
+    }
+    if (closest.dist <= pad) {
+      for (const prev of matched) {
+        const dot = Math.abs(prev.tx * closest.tangentX + prev.tz * closest.tangentZ);
+        if (dot < 0.82) {
+          return true;
+        }
+      }
+      matched.push({ tx: closest.tangentX, tz: closest.tangentZ });
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns minimum signed distance from `(x, z)` to any vehicle road's asphalt edge.
+ * Negative values mean the point is inside the road carriageway.
+ */
+export function minRoadClearance(
+  x: number,
+  z: number,
+  roads: readonly OsmRoad[]
+): number {
+  let minClearance = Infinity;
+  for (const road of roads) {
+    if (!isVehicleRoad(road)) {
+      continue;
+    }
+    const closest = closestPointOnPolyline2D(x, z, road.points);
+    if (!closest) {
+      continue;
+    }
+    const clearance = closest.dist - getRoadHalfWidth(road.highway);
+    if (clearance < minClearance) {
+      minClearance = clearance;
+    }
+  }
+  return minClearance;
+}
+
+/**
+ * Detects whether `(x, z)` lies inside an intersection of 2 or more crossing vehicle roads.
+ */
+export function isPointInRoadIntersection(
+  x: number,
+  z: number,
+  roads: readonly OsmRoad[],
+  margin = 2.0
+): boolean {
+  const matched: { tx: number; tz: number }[] = [];
+  for (const road of roads) {
+    if (!isVehicleRoad(road)) {
+      continue;
+    }
+    const closest = closestPointOnPolyline2D(x, z, road.points);
+    if (!closest) {
+      continue;
+    }
+    if (closest.dist <= getRoadHalfWidth(road.highway) + margin) {
+      for (const prev of matched) {
+        const dot = Math.abs(prev.tx * closest.tangentX + prev.tz * closest.tangentZ);
+        if (dot < 0.82) {
+          return true;
+        }
+      }
+      matched.push({ tx: closest.tangentX, tz: closest.tangentZ });
+    }
+  }
+  return false;
+}
 
 export interface PlacedPlatform {
   readonly stopId: number;
@@ -430,10 +654,70 @@ export function computeStopPlatforms(
 
 export function computeCatenaryPoles(
   chunkTracks: readonly OsmTrack[],
-  allTracks: readonly OsmTrack[]
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[] = []
 ): PlacedCatenaryPole[] {
   const poles: PlacedCatenaryPole[] = [];
   const candidateOffsets = [CATENARY_POLE_OFFSET, 2.95];
+  const indexedRoads = indexVehicleRoads(allRoads);
+
+  // Pre-filter tracks to bounding box of chunkTracks + 25m for fast point-to-track clearance
+  let minTx = Infinity;
+  let maxTx = -Infinity;
+  let minTz = Infinity;
+  let maxTz = -Infinity;
+  for (const tr of chunkTracks) {
+    for (const [x, z] of tr.points) {
+      if (x < minTx) minTx = x;
+      if (x > maxTx) maxTx = x;
+      if (z < minTz) minTz = z;
+      if (z > maxTz) maxTz = z;
+    }
+  }
+  const nearTracks = allTracks.filter((tr) =>
+    tr.points.some(
+      ([x, z]) => x >= minTx - 25 && x <= maxTx + 25 && z >= minTz - 25 && z <= maxTz + 25
+    )
+  );
+  const nearRoads = indexedRoads.filter(
+    (r) =>
+      r.maxX >= minTx - 30 &&
+      r.minX <= maxTx + 30 &&
+      r.maxZ >= minTz - 30 &&
+      r.minZ <= maxTz + 30
+  );
+
+  const isValidPolePosition = (
+    poleX: number,
+    poleZ: number,
+    trackX: number,
+    trackZ: number,
+    localRoads: readonly IndexedRoad[]
+  ): { valid: boolean; trackClearance: number; distFromTrack: number } => {
+    const distFromTrack = Math.hypot(poleX - trackX, poleZ - trackZ);
+    if (distFromTrack > MAX_POLE_ARM_REACH) {
+      return { valid: false, trackClearance: -1, distFromTrack };
+    }
+    const tooCloseToPole = poles.some(
+      (other) => Math.hypot(other.x - poleX, other.z - poleZ) < 14
+    );
+    if (tooCloseToPole) {
+      return { valid: false, trackClearance: -1, distFromTrack };
+    }
+    const trackClearance = minDistancePointToTracks(poleX, poleZ, nearTracks);
+    if (trackClearance < MIN_POLE_TRACK_CLEARANCE) {
+      return { valid: false, trackClearance, distFromTrack };
+    }
+    if (localRoads.length > 0) {
+      if (minRoadClearanceIndexed(poleX, poleZ, localRoads) < POLE_ROAD_MARGIN) {
+        return { valid: false, trackClearance, distFromTrack };
+      }
+      if (isPointInRoadIntersectionIndexed(poleX, poleZ, localRoads, 1.2)) {
+        return { valid: false, trackClearance, distFromTrack };
+      }
+    }
+    return { valid: true, trackClearance, distFromTrack };
+  };
 
   for (const track of chunkTracks) {
     const pts = track.points;
@@ -474,33 +758,92 @@ export function computeCatenaryPoles(
         const sideB = { nx: -tz, nz: tx };
 
         let bestPole: PlacedCatenaryPole | null = null;
-        let bestClearance = -1;
+        let bestDistFromTrack = Infinity;
+        let bestTrackClearance = -1;
 
-        for (const offset of candidateOffsets) {
-          for (const side of [sideA, sideB]) {
+        const localRoads = nearRoads.filter(
+          (r) =>
+            px >= r.minX - r.halfWidth - 15 &&
+            px <= r.maxX + r.halfWidth + 15 &&
+            pz >= r.minZ - r.halfWidth - 15 &&
+            pz <= r.maxZ + r.halfWidth + 15
+        );
+
+        const considerCandidate = (candX: number, candZ: number): boolean => {
+          const check = isValidPolePosition(candX, candZ, px, pz, localRoads);
+          if (!check.valid) {
+            return false;
+          }
+          const better =
+            check.distFromTrack < bestDistFromTrack - 0.15 ||
+            (Math.abs(check.distFromTrack - bestDistFromTrack) <= 0.15 &&
+              check.trackClearance > bestTrackClearance);
+          if (better) {
+            bestDistFromTrack = check.distFromTrack;
+            bestTrackClearance = check.trackClearance;
+            const toTrackX = px - candX;
+            const toTrackZ = pz - candZ;
+            bestPole = {
+              x: candX,
+              z: candZ,
+              angle: Math.atan2(-toTrackZ, toTrackX),
+              armLength: Math.hypot(toTrackX, toTrackZ) + 0.35,
+            };
+            return true;
+          }
+          return false;
+        };
+
+        for (const side of [sideA, sideB]) {
+          let sideHasDefault = false;
+          for (const offset of candidateOffsets) {
             const poleX = px + side.nx * offset;
             const poleZ = pz + side.nz * offset;
-            const tooCloseToPole = poles.some(
-              (other) => Math.hypot(other.x - poleX, other.z - poleZ) < 14
-            );
-            if (tooCloseToPole) {
-              continue;
-            }
-            const clearance = minDistancePointToTracks(poleX, poleZ, allTracks);
-            if (clearance >= MIN_POLE_TRACK_CLEARANCE && clearance > bestClearance) {
-              bestClearance = clearance;
-              const toTrackX = px - poleX;
-              const toTrackZ = pz - poleZ;
-              bestPole = {
-                x: poleX,
-                z: poleZ,
-                angle: Math.atan2(-toTrackZ, toTrackX),
-                armLength: Math.hypot(toTrackX, toTrackZ) + 0.35,
-              };
+            if (considerCandidate(poleX, poleZ) && bestDistFromTrack <= 3.1) {
+              sideHasDefault = true;
+              break;
             }
           }
-          if (bestPole) {
-            break;
+
+          // If default positions on this side fall on a road, attempt perpendicular curb shift
+          if (!sideHasDefault && localRoads.length > 0) {
+            const probeX = px + side.nx * CATENARY_POLE_OFFSET;
+            const probeZ = pz + side.nz * CATENARY_POLE_OFFSET;
+
+            // Find the most intruding road near the probe point
+            let worstRoad: { item: IndexedRoad; closest: PolylineClosestPoint; clearance: number } | null =
+              null;
+            for (const item of localRoads) {
+              const closest = closestPointOnPolyline2D(probeX, probeZ, item.road.points);
+              if (!closest) {
+                continue;
+              }
+              const clearance = closest.dist - item.halfWidth;
+              if (!worstRoad || clearance < worstRoad.clearance) {
+                worstRoad = { item, closest, clearance };
+              }
+            }
+
+            if (worstRoad && worstRoad.clearance < POLE_ROAD_MARGIN) {
+              const halfW = worstRoad.item.halfWidth;
+              const c = worstRoad.closest;
+              const dx = probeX - c.closestX;
+              const dz = probeZ - c.closestZ;
+              const len = Math.hypot(dx, dz);
+              const outNx = len > 1e-4 ? dx / len : -c.tangentZ;
+              const outNz = len > 1e-4 ? dz / len : c.tangentX;
+
+              for (const curbMargin of [POLE_CURB_TARGET, 1.05]) {
+                const shiftDist = halfW + curbMargin;
+                considerCandidate(c.closestX + outNx * shiftDist, c.closestZ + outNz * shiftDist);
+                considerCandidate(c.closestX - outNx * shiftDist, c.closestZ - outNz * shiftDist);
+              }
+            }
+
+            // Also scan outward along track normal up to MAX_POLE_ARM_REACH
+            for (let ext = 3.5; ext <= MAX_POLE_ARM_REACH; ext += 0.75) {
+              considerCandidate(px + side.nx * ext, pz + side.nz * ext);
+            }
           }
         }
 

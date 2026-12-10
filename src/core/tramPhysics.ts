@@ -60,20 +60,20 @@ export function createInitialTramState(startDistance: number): TramState {
   };
 }
 
-export function stepTramPhysics(
-  state: TramState,
-  controls: TramControls,
-  dt: number,
-  trackLength: number,
-  overrides: Partial<TramConfig> = {}
-): TramState {
-  const cfg: TramConfig = { ...DEFAULT_TRAM_CONFIG, ...overrides };
-  const clampedDt = Math.max(0, Math.min(0.1, dt));
-  if (clampedDt === 0) {
-    return state;
-  }
+export interface TramMotionStep {
+  readonly speed: number;
+  readonly throttle: number;
+  readonly braking: boolean;
+  readonly emergencyBrake: boolean;
+}
 
-  let speed = state.speed;
+export function stepTramSpeed(
+  currentSpeed: number,
+  controls: TramControls,
+  clampedDt: number,
+  cfg: TramConfig
+): TramMotionStep {
+  let speed = currentSpeed;
   let throttle = 0;
   let braking = false;
   const emergency = controls.emergencyBrake;
@@ -137,6 +137,30 @@ export function stepTramPhysics(
     }
   }
 
+  return {
+    speed,
+    throttle,
+    braking,
+    emergencyBrake: emergency,
+  };
+}
+
+export function stepTramPhysics(
+  state: TramState,
+  controls: TramControls,
+  dt: number,
+  trackLength: number,
+  overrides: Partial<TramConfig> = {}
+): TramState {
+  const cfg: TramConfig = { ...DEFAULT_TRAM_CONFIG, ...overrides };
+  const clampedDt = Math.max(0, Math.min(0.1, dt));
+  if (clampedDt === 0) {
+    return state;
+  }
+
+  const motion = stepTramSpeed(state.speed, controls, clampedDt, cfg);
+  let speed = motion.speed;
+
   const margin = Math.min(cfg.trackEndMargin, trackLength * 0.45);
   const minDist = margin;
   const maxDist = Math.max(margin, trackLength - margin);
@@ -157,9 +181,9 @@ export function stepTramPhysics(
   return {
     distance: nextDist,
     speed,
-    throttle,
-    braking,
-    emergencyBrake: emergency,
+    throttle: motion.throttle,
+    braking: motion.braking,
+    emergencyBrake: motion.emergencyBrake,
   };
 }
 
