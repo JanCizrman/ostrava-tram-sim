@@ -2,15 +2,22 @@ import * as THREE from 'three';
 import { TramAudioEngine } from '../audio/tramAudio.ts';
 import {
   AiTrafficManager,
+  LIGHTING_PRESETS,
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
   createInitialNetworkTramState,
   findNearestStop,
+  formatHeadlightLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  nextHeadlightMode,
+  nextTimeOfDay,
+  resolveDpoLineShift,
+  type HeadlightMode,
   type NetworkTramState,
   type StopPoint,
+  type TimeOfDay,
   type TramControls,
   type UpcomingTramSignal,
   type Vec2,
@@ -19,8 +26,10 @@ import { WorldChunkManager } from '../world/chunkManager.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
-import { buildChunkGroup, disposeChunkGroup } from './chunkMeshBuilder.ts';
+import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
 import { TramHud, type DriveMode } from './hud.ts';
+import { DpoLineMenu, type LineMenuSelection } from './lineMenu.ts';
+import { TramMinimap } from './minimap.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
 import { StadlerTangoNF2 } from './tramModel.ts';
@@ -59,6 +68,12 @@ declare global {
       driveMode: DriveMode;
       navigationTarget: string | null;
       navigationInstruction: string;
+      activeLine: string;
+      buseText: string;
+      timeOfDay: TimeOfDay;
+      headlightMode: HeadlightMode;
+      minimapVisible: boolean;
+      menuOpen: boolean;
     };
   }
 }
@@ -69,10 +84,14 @@ export class OstravaSceneManager {
   private readonly worldGroup = new THREE.Group();
   private readonly chunkGroups = new Map<string, THREE.Group>();
   private readonly groundMesh: THREE.Mesh;
+  private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly streetPointLights: THREE.PointLight[] = [];
   private readonly tram: StadlerTangoNF2;
   private readonly cameraController: TramCameraController;
   private readonly hud: TramHud;
+  private readonly lineMenu: DpoLineMenu;
+  private readonly minimap: TramMinimap;
   private readonly chunkManager: WorldChunkManager;
   private readonly audio = new TramAudioEngine();
   private readonly timetable = new ShiftTimetable();
@@ -90,6 +109,10 @@ export class OstravaSceneManager {
   private reachableStops: StopPoint[] = [];
   private driveMode: DriveMode = 'free';
   private selectedDestinationName: string | null = null;
+  private activeLineNumber = '2';
+  private activeBuseDestination = 'Výškovice';
+  private timeOfDay: TimeOfDay = 'day';
+  private headlightMode: HeadlightMode = 'low';
 
   private tramState!: NetworkTramState;
   private lastDoorPhase: 'closed' | 'open' | 'closing' = 'closed';
@@ -123,8 +146,8 @@ export class OstravaSceneManager {
     this.scene.background = new THREE.Color(0x9bc4e2);
     this.scene.fog = new THREE.Fog(0x9bc4e2, 280, 1150);
 
-    const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x475569, 0.95);
-    this.scene.add(hemiLight);
+    this.hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x475569, 0.95);
+    this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xfff7e8, 1.55);
     this.sunLight.position.set(160, 240, 120);
@@ -139,6 +162,12 @@ export class OstravaSceneManager {
     this.sunLight.shadow.camera.bottom = -d;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xffd98a, 0, 34, 1.7);
+      this.scene.add(pl);
+      this.streetPointLights.push(pl);
+    }
 
     this.groundMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(5000, 5000),
@@ -170,6 +199,17 @@ export class OstravaSceneManager {
       onRingBell: () => this.ringBell(),
       onDriveModeChange: (mode) => this.setDriveMode(mode),
       onSelectDestination: (stopName) => this.selectDestination(stopName),
+      onOpenMenu: () => this.toggleMenu(),
+      onToggleMinimap: () => this.toggleMinimap(),
+      onCycleTimeOfDay: () => this.cycleTimeOfDay(),
+      onCycleHeadlights: () => this.cycleHeadlights(),
+    });
+
+    this.minimap = new TramMinimap(container);
+    this.lineMenu = new DpoLineMenu(container, {
+      onStartShift: (sel) => void this.startLineShift(sel),
+      onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
+      onSelectTimeOfDay: (time) => this.applyTimeOfDay(time),
     });
 
     this.chunkManager = new WorldChunkManager(
@@ -252,6 +292,10 @@ export class OstravaSceneManager {
       this.selectedDestinationName
     );
 
+    this.tram.setBuseDisplay(this.activeLineNumber, this.activeBuseDestination);
+    this.tram.setHeadlightMode(this.headlightMode);
+    this.applyTimeOfDay(this.timeOfDay);
+
     this.tram.updateFromPose(initialPose);
     this.cameraController.update(initialPose);
 
@@ -259,6 +303,138 @@ export class OstravaSceneManager {
 
     this.lastTimeMs = performance.now();
     this.loop(this.lastTimeMs);
+  }
+
+  private async startLineShift(selection: LineMenuSelection): Promise<void> {
+    this.audio.unlock();
+    if (!this.trackNetwork) return;
+
+    const shift = resolveDpoLineShift(
+      selection.lineId,
+      selection.direction,
+      this.trackNetwork,
+      this.stops
+    );
+
+    this.activeLineNumber = shift.lineNumber;
+    this.activeBuseDestination = shift.buseDestination;
+
+    this.tramState = createInitialNetworkTramState(shift.spawnPosition, 24);
+    this.lastDoorPhase = 'closed';
+    this.tram.setDoorsOpen(false);
+    this.tram.setBuseDisplay(shift.lineNumber, shift.buseDestination);
+
+    const ordered =
+      shift.orderedRouteStops.length > 0
+        ? shift.orderedRouteStops
+        : this.trackNetwork.getOrderedActiveRouteStops(shift.spawnPosition, this.stops);
+    this.timetable.resetShift(shift.lineLabel, ordered);
+
+    this.reachableStops = this.trackNetwork.getReachableStops(shift.spawnPosition, this.stops);
+    if (shift.targetStop) {
+      const match = this.reachableStops.find((s) => s.name === shift.targetStop!.name);
+      this.selectedDestinationName = match?.name ?? shift.targetStop.name;
+      if (match) {
+        this.driveMode = 'navigation';
+      }
+    }
+    this.hud.setDestinations(
+      this.reachableStops.map((s) => s.name),
+      this.selectedDestinationName
+    );
+
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    this.prevNosePos = { x: pose.cabEye.x, z: pose.cabEye.z };
+    this.tram.updateFromPose(pose);
+    this.cameraController.update(pose);
+
+    this.applyTimeOfDay(selection.timeOfDay);
+    this.lineMenu.markStarted();
+
+    await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.syncAiRoads();
+    this.setTemporaryHint(
+      `Zahájena směna: Linka ${shift.lineNumber} → ${shift.destinationName}`,
+      3000
+    );
+  }
+
+  private toggleMenu(): void {
+    this.audio.unlock();
+    this.lineMenu.setVisible(!this.lineMenu.isVisible());
+    this.controls.accelerate = false;
+    this.controls.brakeOrReverse = false;
+    this.controls.emergencyBrake = false;
+  }
+
+  private toggleMinimap(): void {
+    this.audio.unlock();
+    const visible = this.minimap.toggle();
+    this.setTemporaryHint(visible ? 'Minimapa zapnuta (M)' : 'Minimapa skryta (M)', 1200);
+  }
+
+  private cycleTimeOfDay(): void {
+    this.audio.unlock();
+    const next = nextTimeOfDay(this.timeOfDay);
+    this.applyTimeOfDay(next);
+    this.setTemporaryHint(`Denní doba: ${LIGHTING_PRESETS[next].label}`, 1500);
+  }
+
+  private applyTimeOfDay(time: TimeOfDay): void {
+    this.timeOfDay = time;
+    this.lineMenu.setTimeOfDay(time);
+    const preset = LIGHTING_PRESETS[time];
+
+    this.scene.background = new THREE.Color(preset.skyHex);
+    this.scene.fog = new THREE.Fog(preset.fogHex, preset.fogNear, preset.fogFar);
+    this.hemiLight.color.setHex(preset.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(preset.hemiGroundHex);
+    this.hemiLight.intensity = preset.hemiIntensity;
+    this.sunLight.color.setHex(preset.sunHex);
+    this.sunLight.intensity = preset.sunIntensity;
+    this.renderer.toneMappingExposure = preset.exposure;
+
+    setChunkNightFactor(preset.nightFactor);
+    this.tram.setNightLightingFactor(preset.nightFactor);
+  }
+
+  private cycleHeadlights(): void {
+    this.audio.unlock();
+    this.headlightMode = nextHeadlightMode(this.headlightMode);
+    this.tram.setHeadlightMode(this.headlightMode);
+    this.setTemporaryHint(`Světla tramvaje: ${formatHeadlightLabel(this.headlightMode)}`, 1400);
+  }
+
+  private updateStreetPointLights(px: number, pz: number, nightFactor: number): void {
+    if (nightFactor <= 0.1) {
+      for (const pl of this.streetPointLights) pl.intensity = 0;
+      return;
+    }
+    const candidates: { x: number; z: number; distSq: number }[] = [];
+    for (const group of this.chunkGroups.values()) {
+      const lamps = group.userData.lampPositions as readonly Vec2[] | undefined;
+      if (!lamps) continue;
+      for (const lamp of lamps) {
+        const dx = lamp.x - px;
+        const dz = lamp.z - pz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < 130 * 130) {
+          candidates.push({ x: lamp.x, z: lamp.z, distSq: dSq });
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    const intensity = 20 * nightFactor;
+    for (let i = 0; i < this.streetPointLights.length; i++) {
+      const pl = this.streetPointLights[i];
+      const c = candidates[i];
+      if (c) {
+        pl.position.set(c.x, 5.7, c.z);
+        pl.intensity = intensity;
+      } else {
+        pl.intensity = 0;
+      }
+    }
   }
 
   private filterNearChunk<T extends { points: readonly (readonly [number, number])[] }>(
@@ -449,6 +625,26 @@ export class OstravaSceneManager {
           this.ringBell();
         }
         break;
+      case 'KeyM':
+        if (!ev.repeat) {
+          this.toggleMinimap();
+        }
+        break;
+      case 'KeyN':
+        if (!ev.repeat) {
+          this.cycleTimeOfDay();
+        }
+        break;
+      case 'KeyL':
+        if (!ev.repeat) {
+          this.cycleHeadlights();
+        }
+        break;
+      case 'Escape':
+        if (!ev.repeat) {
+          this.toggleMenu();
+        }
+        break;
     }
   };
 
@@ -474,8 +670,10 @@ export class OstravaSceneManager {
     }
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = (nowMs - this.lastTimeMs) / 1000;
+    const rawDt = (nowMs - this.lastTimeMs) / 1000;
     this.lastTimeMs = nowMs;
+    const menuOpen = this.lineMenu.isVisible();
+    const dt = menuOpen ? 0 : rawDt;
 
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
     const currentControls: TramControls = {
@@ -557,11 +755,17 @@ export class OstravaSceneManager {
       inSwitchZone: this.tramState.inSwitchOrCurveZone,
     });
 
-    // Keep ground and shadow frustum centered near the tram
+    // Keep ground, dynamic street lights, and shadow frustum centered near the tram
+    const preset = LIGHTING_PRESETS[this.timeOfDay];
     this.groundMesh.position.set(pose.joint.x, -0.02, pose.joint.z);
-    this.sunLight.position.set(pose.joint.x + 140, 220, pose.joint.z + 110);
+    this.sunLight.position.set(
+      pose.joint.x + preset.sunOffset[0],
+      preset.sunOffset[1],
+      pose.joint.z + preset.sunOffset[2]
+    );
     this.sunLight.target.position.set(pose.joint.x, 0, pose.joint.z);
     this.sunLight.target.updateMatrixWorld();
+    this.updateStreetPointLights(pose.joint.x, pose.joint.z, preset.nightFactor);
 
     void this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
 
@@ -594,6 +798,27 @@ export class OstravaSceneManager {
     const upcomingSignal = this.signalManager
       ? this.signalManager.findUpcomingTramSignal(this.tramState.position, this.trackNetwork)
       : null;
+
+    this.tram.updateCabInstruments({
+      speedKmh,
+      speedLimitKmh: this.tramState.speedLimitKmh,
+      overspeed: this.tramState.overspeed,
+      doorPhase: tt.doorPhase,
+      controller: this.tramState.controller,
+      magneticBrakeActive: this.tramState.magneticBrakeActive,
+      upcomingSignal,
+    });
+
+    this.minimap.update({
+      playerX: pose.joint.x,
+      playerZ: pose.joint.z,
+      playerHeading: pose.frontSection.heading,
+      network: this.trackNetwork,
+      stops: this.stops,
+      intersections: this.signalManager?.getIntersections() ?? [],
+      aiTrams: this.aiTraffic?.getTrams() ?? [],
+      lockedSwitchId: upcomingSwitch?.locked ? upcomingSwitch.switchId : null,
+    });
 
     this.hud.update({
       speedKmh,
@@ -632,6 +857,9 @@ export class OstravaSceneManager {
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
       navigationAligned,
+      timeOfDay: this.timeOfDay,
+      headlightMode: this.headlightMode,
+      minimapVisible: this.minimap.isVisible(),
     });
 
     const totalTrackLen = this.trackNetwork
@@ -672,6 +900,12 @@ export class OstravaSceneManager {
       driveMode: this.driveMode,
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
+      activeLine: this.activeLineNumber,
+      buseText: `${this.activeLineNumber} ${this.activeBuseDestination}`,
+      timeOfDay: this.timeOfDay,
+      headlightMode: this.headlightMode,
+      minimapVisible: this.minimap.isVisible(),
+      menuOpen,
     };
 
     this.renderer.render(this.scene, this.cameraController.camera);
@@ -687,6 +921,8 @@ export class OstravaSceneManager {
     this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
+    this.minimap.dispose();
+    this.lineMenu.dispose();
     this.switchVisuals?.dispose();
     this.signalVisuals?.dispose();
     this.aiTrafficVisuals?.dispose();

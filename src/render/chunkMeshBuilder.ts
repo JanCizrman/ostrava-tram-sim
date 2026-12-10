@@ -4,6 +4,8 @@ import {
   computeCatenaryPoles,
   computeStopPlatforms,
   getRoadHalfWidth,
+  minDistancePointToTracks,
+  minRoadClearance,
   type PlacedCatenaryPole,
   type PlacedPlatform,
 } from '../world/stopPlacement.ts';
@@ -53,6 +55,8 @@ const sharedMaterials = {
     vertexColors: true,
     roughness: 0.82,
     metalness: 0.08,
+    emissive: 0x1e1b14,
+    emissiveIntensity: 0.0,
   }),
   buildingEdge: new THREE.LineBasicMaterial({
     color: 0x1e293b,
@@ -80,6 +84,8 @@ const sharedMaterials = {
     metalness: 0.2,
     transparent: true,
     opacity: 0.45,
+    emissive: 0xfef3c7,
+    emissiveIntensity: 0.0,
   }),
   catenaryPole: new THREE.MeshStandardMaterial({
     color: 0x475569,
@@ -92,7 +98,20 @@ const sharedMaterials = {
     metalness: 0.7,
     side: THREE.DoubleSide,
   }),
+  streetLampBulb: new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xfde047,
+    emissiveIntensity: 0.1,
+    roughness: 0.25,
+  }),
 };
+
+export function setChunkNightFactor(factor: number): void {
+  const n = Math.max(0, Math.min(1, factor));
+  sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 3.0;
+  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.42;
+  sharedMaterials.building.emissiveIntensity = n * 0.35;
+}
 
 export interface RibbonSpec {
   readonly points: readonly (readonly [number, number])[];
@@ -752,6 +771,99 @@ function buildStopMeshes(
   }
 }
 
+function buildStreetLampMeshes(
+  chunkRoads: readonly OsmRoad[],
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
+  group: THREE.Group
+): void {
+  const lamps: { x: number; z: number; angle: number }[] = [];
+  const majorHighways = new Set(['primary', 'secondary', 'tertiary']);
+
+  for (const road of chunkRoads) {
+    if (!majorHighways.has(road.highway) || road.points.length < 2) continue;
+    const curbOffset = getRoadHalfWidth(road.highway) + 0.85;
+    let accum = 22;
+
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const [ax, az] = road.points[i];
+      const [bx, bz] = road.points[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 1) continue;
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      const rightX = -uz;
+      const rightZ = ux;
+
+      let d = 0;
+      while (d < segLen) {
+        const stepNeed = 46 - accum;
+        if (d + stepNeed <= segLen) {
+          d += stepNeed;
+          accum = 0;
+          const side = lamps.length % 2 === 0 ? 1 : -1;
+          const px = ax + ux * d + rightX * curbOffset * side;
+          const pz = az + uz * d + rightZ * curbOffset * side;
+          if (
+            !lamps.some((l) => Math.hypot(l.x - px, l.z - pz) < 28) &&
+            minDistancePointToTracks(px, pz, allTracks) >= 2.2 &&
+            minRoadClearance(px, pz, allRoads) >= 0.35
+          ) {
+            lamps.push({
+              x: px,
+              z: pz,
+              angle: Math.atan2(-rightX * side, -rightZ * side),
+            });
+          }
+        } else {
+          accum += segLen - d;
+          break;
+        }
+      }
+    }
+  }
+
+  group.userData.lampPositions = lamps.map((l) => ({ x: l.x, z: l.z }));
+  if (lamps.length === 0) return;
+
+  const mastGeom = new THREE.CylinderGeometry(0.055, 0.085, 6.2, 6);
+  const armGeom = new THREE.BoxGeometry(0.07, 0.07, 1.35);
+  const bulbGeom = new THREE.BoxGeometry(0.24, 0.1, 0.45);
+
+  const masts = new THREE.InstancedMesh(mastGeom, sharedMaterials.catenaryPole, lamps.length);
+  const arms = new THREE.InstancedMesh(armGeom, sharedMaterials.catenaryPole, lamps.length);
+  const bulbs = new THREE.InstancedMesh(bulbGeom, sharedMaterials.streetLampBulb, lamps.length);
+  masts.name = 'chunk-streetlamp-masts';
+  arms.name = 'chunk-streetlamp-arms';
+  bulbs.name = 'chunk-streetlamp-bulbs';
+
+  const dummy = new THREE.Object3D();
+  lamps.forEach((lamp, i) => {
+    dummy.position.set(lamp.x, 3.0, lamp.z);
+    dummy.rotation.set(0, lamp.angle, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    masts.setMatrixAt(i, dummy.matrix);
+
+    const sinA = Math.sin(lamp.angle);
+    const cosA = Math.cos(lamp.angle);
+    dummy.position.set(lamp.x + sinA * 0.55, 6.08, lamp.z + cosA * 0.55);
+    dummy.updateMatrix();
+    arms.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(lamp.x + sinA * 1.1, 5.98, lamp.z + cosA * 1.1);
+    dummy.updateMatrix();
+    bulbs.setMatrixAt(i, dummy.matrix);
+  });
+
+  masts.instanceMatrix.needsUpdate = true;
+  arms.instanceMatrix.needsUpdate = true;
+  bulbs.instanceMatrix.needsUpdate = true;
+  group.add(masts, arms, bulbs);
+}
+
 export function buildChunkGroup(
   key: string,
   chunk: OsmChunk,
@@ -763,6 +875,7 @@ export function buildChunkGroup(
   buildRoadMesh(chunk.roads, group);
   buildTrackMeshes(chunk.tracks, group);
   buildCatenaryMeshes(chunk.tracks, allTracks, allRoads, group);
+  buildStreetLampMeshes(chunk.roads, allTracks, allRoads, group);
   buildStopMeshes(chunk.stops, allTracks, group);
   buildBuildingsMesh(chunk.buildings, group);
   return group;

@@ -1,9 +1,13 @@
 import {
+  LIGHTING_PRESETS,
+  formatHeadlightLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
   formatTramSignalLabel,
   type DoorPhase,
+  type HeadlightMode,
   type StopCyclePhase,
+  type TimeOfDay,
   type UpcomingSwitchInfo,
   type UpcomingTramSignal,
 } from '../core/index.ts';
@@ -48,6 +52,9 @@ export interface HudSnapshot {
   readonly navigationTarget: string | null;
   readonly navigationInstruction: string;
   readonly navigationAligned: boolean;
+  readonly timeOfDay: TimeOfDay;
+  readonly headlightMode: HeadlightMode;
+  readonly minimapVisible: boolean;
 }
 
 export interface TramHudCallbacks {
@@ -57,6 +64,10 @@ export interface TramHudCallbacks {
   readonly onRingBell: () => void;
   readonly onDriveModeChange: (mode: DriveMode) => void;
   readonly onSelectDestination: (stopName: string) => void;
+  readonly onOpenMenu: () => void;
+  readonly onToggleMinimap: () => void;
+  readonly onCycleTimeOfDay: () => void;
+  readonly onCycleHeadlights: () => void;
 }
 
 export class TramHud {
@@ -102,6 +113,10 @@ export class TramHud {
   private readonly doorsBtn: HTMLButtonElement;
   private readonly switchBtn: HTMLButtonElement;
   private readonly bellBtn: HTMLButtonElement;
+  private readonly menuBtn: HTMLButtonElement;
+  private readonly mapBtn: HTMLButtonElement;
+  private readonly timeBtn: HTMLButtonElement;
+  private readonly lightsBtn: HTMLButtonElement;
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
     this.root = document.createElement('div');
@@ -256,6 +271,18 @@ export class TramHud {
         <button type="button" data-role="cam-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(0,153,184,0.25);color:#e0f2fe;font-size:0.74rem;font-weight:600;">
           Kamera (C)
         </button>
+        <button type="button" data-role="map-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(30,41,59,0.75);color:#bae6fd;font-size:0.74rem;font-weight:600;">
+          Mapa (M)
+        </button>
+        <button type="button" data-role="time-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(250,204,21,0.45);background:rgba(202,138,4,0.22);color:#fef08a;font-size:0.74rem;font-weight:600;">
+          Den (N)
+        </button>
+        <button type="button" data-role="lights-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(253,224,71,0.45);background:rgba(234,179,8,0.18);color:#fef9c3;font-size:0.74rem;font-weight:600;">
+          Světla (L)
+        </button>
+        <button type="button" data-role="menu-btn" style="pointer-events:auto;cursor:pointer;padding:4px 9px;border-radius:6px;border:1px solid rgba(167,139,250,0.55);background:rgba(109,40,217,0.25);color:#ede9fe;font-size:0.74rem;font-weight:600;">
+          Linky (Esc)
+        </button>
       </div>
     `;
 
@@ -301,11 +328,19 @@ export class TramHud {
     this.doorsBtn = this.root.querySelector('[data-role="doors-btn"]')!;
     this.switchBtn = this.root.querySelector('[data-role="switch-btn"]')!;
     this.bellBtn = this.root.querySelector('[data-role="bell-btn"]')!;
+    this.menuBtn = this.root.querySelector('[data-role="menu-btn"]')!;
+    this.mapBtn = this.root.querySelector('[data-role="map-btn"]')!;
+    this.timeBtn = this.root.querySelector('[data-role="time-btn"]')!;
+    this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
 
     this.camBtn.addEventListener('click', callbacks.onToggleCamera);
     this.doorsBtn.addEventListener('click', callbacks.onToggleDoors);
     this.switchBtn.addEventListener('click', callbacks.onToggleSwitch);
     this.bellBtn.addEventListener('click', callbacks.onRingBell);
+    this.menuBtn.addEventListener('click', callbacks.onOpenMenu);
+    this.mapBtn.addEventListener('click', callbacks.onToggleMinimap);
+    this.timeBtn.addEventListener('click', callbacks.onCycleTimeOfDay);
+    this.lightsBtn.addEventListener('click', callbacks.onCycleHeadlights);
     this.modeFreeBtn.addEventListener('click', () => callbacks.onDriveModeChange('free'));
     this.modeNavBtn.addEventListener('click', () => callbacks.onDriveModeChange('navigation'));
     this.destSelectEl.addEventListener('change', () => {
@@ -548,6 +583,10 @@ export class TramHud {
     } else {
       this.stopEl.textContent = `Nejbližší zastávka: ${snapshot.stopName}`;
     }
+
+    this.mapBtn.textContent = snapshot.minimapVisible ? 'Mapa ON (M)' : 'Mapa OFF (M)';
+    this.timeBtn.textContent = `${LIGHTING_PRESETS[snapshot.timeOfDay].label} (N)`;
+    this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (L)`;
 
     if (snapshot.hintText) {
       this.hintEl.style.display = 'block';

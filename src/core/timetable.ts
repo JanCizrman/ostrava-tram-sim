@@ -71,7 +71,7 @@ export function formatScheduleDeviation(deviationSec: number): string {
 }
 
 export class ShiftTimetable {
-  readonly lineLabel: string;
+  lineLabel: string;
   private readonly boardingDurationSec: number;
 
   private elapsedShiftSec = 0;
@@ -103,6 +103,23 @@ export class ShiftTimetable {
     this.boardingDurationSec = options.boardingDurationSec ?? DEFAULT_BOARDING_DURATION_SEC;
     this.boardingTotalSec = this.boardingDurationSec;
     this.passengerCount = options.initialPassengers ?? 28;
+  }
+
+  resetShift(lineLabel: string, orderedStops: readonly RouteStopDistance[]): void {
+    this.lineLabel = lineLabel;
+    this.elapsedShiftSec = 0;
+    this.doorPhase = 'closed';
+    this.boardingRemainingSec = 0;
+    this.doorClosingRemainingSec = 0;
+    this.driverScore = 100;
+    this.stopsServiced = 0;
+    this.violationsCount = 0;
+    this.lastViolationText = null;
+    this.lastViolationTimeSec = -Infinity;
+    this.servicedStopNames.clear();
+    this.activeStop = null;
+    this.pendingBoardingStop = null;
+    this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
   }
 
   initializeSchedule(orderedStops: readonly RouteStopDistance[]): void {

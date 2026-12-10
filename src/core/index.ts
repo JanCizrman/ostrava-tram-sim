@@ -18,3 +18,6 @@ export * from './trackNetwork.ts';
 export * from './timetable.ts';
 export * from './trafficSignals.ts';
 export * from './aiTraffic.ts';
+export * from './dpoLines.ts';
+export * from './minimapMath.ts';
+export * from './lightingPresets.ts';
