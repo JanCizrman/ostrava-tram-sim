@@ -1,0 +1,13 @@
+export interface GeoOrigin {
+  readonly name: string;
+  readonly lat: number;
+  readonly lon: number;
+}
+
+export const OSTRAVA_ORIGIN: GeoOrigin = {
+  name: 'Náměstí Republiky',
+  lat: 49.8308,
+  lon: 18.2848,
+};
+
+export const CHUNK_SIZE_METERS = 512;

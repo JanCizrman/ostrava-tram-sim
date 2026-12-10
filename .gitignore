@@ -1,0 +1,29 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+.cache/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & temp files
+*.log
+npm-debug.log*
+tmp/
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Python caches
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# POZOR: Složky .agents/ a .agent/ jsou záměrně sledovány v Gitu (NIKDY je nepřidávej do .gitignore).
