@@ -9,9 +9,7 @@ import {
   type TramModelId,
 } from '../../core/index.ts';
 import {
-  getDepotUpgradeSvg,
-  getModernStopSvg,
-  getTramModelSvg,
+  getShopCardImageHtml,
 } from './tramIllustrations.ts';
 
 export type ShopModalTab = 'trams' | 'depot' | 'stops' | 'lines';
@@ -34,6 +32,141 @@ export function formatCzk(value: number): string {
   return `${Math.round(value).toLocaleString('cs-CZ').replace(/\u00a0/g, ' ')} Kč`;
 }
 
+function ensureShopStylesInjected(): void {
+  if (typeof document === 'undefined') return;
+  if (document.getElementById('dpo-shop-aaa-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'dpo-shop-aaa-styles';
+  style.textContent = `
+    .dpo-shop-panel * { box-sizing: border-box; }
+    .dpo-shop-nav {
+      display: flex;
+      gap: 6px;
+      padding: 0 22px;
+      background: rgba(16, 28, 40, 0.88);
+      border-bottom: 1px solid rgba(140, 175, 205, 0.2);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .dpo-shop-tab {
+      position: relative;
+      padding: 11px 16px;
+      background: transparent;
+      border: none;
+      border-bottom: 3px solid transparent;
+      color: #94a3b8;
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+    }
+    .dpo-shop-tab:hover {
+      color: #e2e8f0;
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .dpo-shop-tab.is-active {
+      color: #ffffff;
+      border-bottom-color: #22d3ee;
+      background: linear-gradient(180deg, rgba(14, 165, 233, 0.16), rgba(34, 211, 238, 0.06));
+    }
+    .dpo-shop-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    @media (max-width: 980px) {
+      .dpo-shop-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .dpo-shop-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .dpo-shop-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 13px 15px 12px;
+      border-radius: 12px;
+      background: linear-gradient(175deg, rgba(34, 51, 66, 0.94) 0%, rgba(25, 38, 50, 0.96) 100%);
+      border: 1px solid rgba(140, 175, 205, 0.25);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 24px rgba(2, 6, 23, 0.35);
+      gap: 8px;
+      min-width: 0;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .dpo-shop-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(56, 189, 248, 0.5);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 14px 30px rgba(2, 6, 23, 0.5);
+    }
+    .dpo-shop-card.is-locked {
+      border-color: rgba(245, 158, 11, 0.34);
+    }
+    .dpo-shop-visual {
+      width: 100%;
+      height: 118px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #1f2c38;
+      border-radius: 9px;
+      overflow: hidden;
+      padding: 4px;
+    }
+    .dpo-shop-visual img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 72%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 92% 88% at 50% 50%, #000 72%, transparent 100%);
+    }
+    .dpo-btn-buy {
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      border: 1px solid rgba(134, 239, 172, 0.45);
+      background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+      color: #ffffff;
+      text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 3px 10px rgba(21, 128, 61, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: filter 0.14s ease, transform 0.1s ease;
+    }
+    .dpo-btn-buy:hover:not(:disabled) { filter: brightness(1.1); }
+    .dpo-btn-buy:active:not(:disabled) { transform: translateY(1px); }
+    .dpo-btn-upgrade {
+      padding: 7px 14px;
+      border-radius: 7px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      border: 1px solid rgba(253, 186, 116, 0.45);
+      background: linear-gradient(180deg, #f59e0b 0%, #c2410c 100%);
+      color: #ffffff;
+      text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 3px 10px rgba(194, 65, 12, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: filter 0.14s ease, transform 0.1s ease;
+    }
+    .dpo-btn-upgrade:hover:not(:disabled) { filter: brightness(1.1); }
+    .dpo-btn-buy:disabled, .dpo-btn-upgrade:disabled {
+      cursor: not-allowed;
+      background: linear-gradient(180deg, rgba(51, 65, 85, 0.85), rgba(30, 41, 59, 0.9));
+      border-color: rgba(148, 163, 184, 0.25);
+      color: #94a3b8;
+      box-shadow: none;
+      text-shadow: none;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 export class DispecerShopModal {
   private readonly backdrop: HTMLDivElement;
   private readonly budgetEl: HTMLElement;
@@ -52,6 +185,7 @@ export class DispecerShopModal {
 
   constructor(container: HTMLElement, callbacks: DispecerShopCallbacks) {
     this.callbacks = callbacks;
+    ensureShopStylesInjected();
 
     this.backdrop = document.createElement('div');
     this.backdrop.dataset.role = 'dispecer-shop-modal';
@@ -62,41 +196,42 @@ export class DispecerShopModal {
       'display:none',
       'align-items:center',
       'justify-content:center',
-      'padding:18px',
-      'background:rgba(2,6,23,0.78)',
-      'backdrop-filter:blur(10px)',
+      'padding:16px',
+      'box-sizing:border-box',
+      'background:rgba(4,10,18,0.72)',
+      'backdrop-filter:blur(12px)',
       'font-family:"Inter","Segoe UI",system-ui,sans-serif',
       'color:#f8fafc',
     ].join(';');
 
     this.backdrop.innerHTML = `
-      <div style="width:min(1060px,96vw);max-height:min(760px,92vh);display:flex;flex-direction:column;border-radius:14px;background:linear-gradient(160deg,#0f172a,#0b1322);border:1px solid rgba(56,189,248,0.38);box-shadow:0 24px 64px rgba(0,0,0,0.7);overflow:hidden;">
-        <header style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 20px;background:rgba(15,23,42,0.92);border-bottom:1px solid rgba(148,163,184,0.2);">
-          <div>
-            <div style="font-size:1.15rem;font-weight:800;letter-spacing:0.04em;color:#f8fafc;">DPO OSTRAVA • OBCHOD &amp; VOZOVNA</div>
-            <div style="font-size:0.74rem;color:#94a3b8;letter-spacing:0.05em;">VOZOVÝ PARK, INFRASTRUKTURA &amp; SPRÁVA LINEK</div>
+      <div class="dpo-shop-panel" style="width:min(94vw,1220px);max-width:1220px;max-height:90vh;box-sizing:border-box;display:flex;flex-direction:column;border-radius:16px;background:linear-gradient(175deg,rgba(24,38,52,0.97),rgba(15,24,35,0.98));border:1px solid rgba(140,175,205,0.34);box-shadow:0 28px 72px rgba(0,0,0,0.75);overflow:hidden;">
+        <header style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 22px;background:linear-gradient(180deg,rgba(32,50,68,0.95),rgba(20,34,48,0.92));border-bottom:1px solid rgba(140,175,205,0.22);flex-wrap:wrap;">
+          <div style="min-width:0;">
+            <div style="font-size:1.22rem;font-weight:800;letter-spacing:0.03em;color:#f8fafc;">DPO OSTRAVA • OBCHOD &amp; VOZOVNA</div>
+            <div style="font-size:0.72rem;color:#94a3b8;letter-spacing:0.06em;font-weight:700;">VOZOVÝ PARK &amp; UPGRADY</div>
           </div>
-          <div style="text-align:right;">
-            <div style="font-size:1.05rem;font-weight:800;color:#4ade80;font-variant-numeric:tabular-nums;" data-role="shop-budget">ROZPOČET: 10 000 000 Kč</div>
+          <div style="text-align:right;min-width:0;">
+            <div style="font-size:1.1rem;font-weight:800;color:#4ade80;font-variant-numeric:tabular-nums;" data-role="shop-budget">ROZPOČET: 10 000 000 Kč</div>
             <div style="font-size:0.74rem;color:#cbd5e1;" data-role="shop-depot-meta">VOZOVNA KŘIVÁ (Úroveň 1 • Kapacita: 2/5 vozů)</div>
           </div>
         </header>
 
-        <nav style="display:flex;gap:8px;padding:10px 20px;background:rgba(15,23,42,0.75);border-bottom:1px solid rgba(148,163,184,0.16);flex-wrap:wrap;">
-          <button type="button" data-shop-tab="trams">Tramvaje</button>
-          <button type="button" data-shop-tab="depot">Vozovny &amp; Upgrady</button>
-          <button type="button" data-shop-tab="stops">Zastávky</button>
-          <button type="button" data-shop-tab="lines">Správa linek</button>
+        <nav class="dpo-shop-nav">
+          <button type="button" class="dpo-shop-tab" data-shop-tab="trams">TRAMVAJE</button>
+          <button type="button" class="dpo-shop-tab" data-shop-tab="depot">VOZOVNY &amp; BUDOVY</button>
+          <button type="button" class="dpo-shop-tab" data-shop-tab="stops">ZASTÁVKY</button>
+          <button type="button" class="dpo-shop-tab" data-shop-tab="lines">SPRÁVA LINEK</button>
         </nav>
 
-        <div data-role="shop-body" style="flex:1;overflow-y:auto;padding:16px 20px;"></div>
+        <div data-role="shop-body" style="flex:1;min-height:0;overflow-y:auto;padding:16px 22px;"></div>
 
-        <footer style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 20px;background:rgba(2,6,23,0.85);border-top:1px solid rgba(148,163,184,0.18);">
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            <button type="button" data-role="shop-close" style="padding:7px 14px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(30,41,59,0.9);color:#f8fafc;font-size:0.8rem;font-weight:700;cursor:pointer;">Zpět na mapu [Esc]</button>
-            <span data-role="shop-fleet-footer" style="font-size:0.8rem;color:#cbd5e1;"></span>
+        <footer style="flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 22px;background:rgba(12,20,30,0.94);border-top:1px solid rgba(140,175,205,0.2);flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;min-width:0;">
+            <button type="button" data-role="shop-close" style="padding:7px 14px;border-radius:8px;border:1px solid rgba(140,175,205,0.35);background:rgba(36,52,69,0.92);color:#f8fafc;font-size:0.8rem;font-weight:700;cursor:pointer;">Zpět na mapu [Esc]</button>
+            <span data-role="shop-fleet-footer" style="font-size:0.8rem;color:#cbd5e1;font-weight:600;"></span>
           </div>
-          <span style="font-size:0.74rem;color:#64748b;">Kliknutím na zastávku/kolej na mapě lze také stavět přímo.</span>
+          <span style="font-size:0.73rem;color:#94a3b8;">Kliknutím na zastávku/kolej na mapě lze také stavět přímo.</span>
         </footer>
       </div>
     `;
@@ -175,16 +310,7 @@ export class DispecerShopModal {
     if (!this.latestSnapshot) return;
     for (const [tab, btn] of this.tabButtons.entries()) {
       const active = tab === this.activeTab;
-      btn.style.cssText = [
-        'padding:7px 14px',
-        'border-radius:8px',
-        'font-size:0.8rem',
-        'font-weight:700',
-        'cursor:pointer',
-        active
-          ? 'border:1px solid rgba(45,212,191,0.85);background:rgba(14,116,144,0.55);color:#ffffff'
-          : 'border:1px solid rgba(148,163,184,0.25);background:rgba(30,41,59,0.6);color:#cbd5e1',
-      ].join(';');
+      btn.classList.toggle('is-active', active);
     }
     this.renderHeaderAndFooter(this.latestSnapshot);
     this.lastBodySignature = this.computeBodySignature(this.latestSnapshot);
@@ -236,29 +362,24 @@ export class DispecerShopModal {
       const disabled = locked || depotFull || !canAfford;
 
       const btnLabel = locked
-        ? `Vyžaduje Vozovnu úr. ${spec.requiredDepotLevel}`
+        ? `KOUPIT (Vyžaduje Vozovnu úr. ${spec.requiredDepotLevel})`
         : depotFull
           ? 'Vozovna plná'
           : 'KOUPIT';
 
       return `
-        <div style="display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.86);border:1px solid ${locked ? 'rgba(245,158,11,0.35)' : 'rgba(148,163,184,0.22)'};gap:8px;">
-          <div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="font-size:0.95rem;font-weight:800;color:#f8fafc;">${spec.name}</div>
-              ${locked ? '<span style="font-size:0.68rem;padding:2px 7px;border-radius:999px;background:rgba(245,158,11,0.2);color:#fde68a;font-weight:700;">Zamčeno</span>' : ''}
-            </div>
-            <div style="font-size:0.7rem;color:#94a3b8;margin-top:2px;">${spec.liveryNote}</div>
+        <div class="dpo-shop-card ${locked ? 'is-locked' : ''}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:0.98rem;font-weight:800;color:#f8fafc;">${spec.name}</div>
+            ${locked ? '<span style="font-size:0.66rem;padding:2px 8px;border-radius:999px;background:rgba(245,158,11,0.2);border:1px solid rgba(245,158,11,0.45);color:#fde68a;font-weight:700;white-space:nowrap;">Zamčeno</span>' : ''}
           </div>
-          <div style="background:rgba(2,6,23,0.45);border-radius:8px;padding:4px 6px;">
-            ${getTramModelSvg(id)}
+          ${getShopCardImageHtml(id, spec.name)}
+          <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.35;">
+            Kapacita: <b>${spec.capacity}</b> cestujících • Spolehlivost: <b>${spec.reliabilityPct}%</b> • Provoz: <b>${formatCzk(spec.dailyCostCzk)}/den</b>
           </div>
-          <div style="font-size:0.75rem;color:#cbd5e1;">
-            Kapacita: <b>${spec.capacity}</b> cestujících • Spolehlivost: <b>${spec.reliabilityPct} %</b> • Provoz: <b>${formatCzk(spec.dailyCostCzk)}/den</b>
-          </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.14);">
-            <div style="font-size:0.95rem;font-weight:800;color:#facc15;">${formatCzk(spec.priceCzk)}</div>
-            <button type="button" data-buy-tram="${id}" ${disabled ? 'disabled' : ''} style="padding:7px 14px;border-radius:7px;font-size:0.76rem;font-weight:800;border:none;cursor:${disabled ? 'not-allowed' : 'pointer'};background:${disabled ? 'rgba(51,65,85,0.75)' : '#16a34a'};color:${disabled ? '#94a3b8' : '#ffffff'};">${btnLabel}</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid rgba(140,175,205,0.16);">
+            <div style="font-size:1rem;font-weight:800;color:#facc15;font-variant-numeric:tabular-nums;">${formatCzk(spec.priceCzk)}</div>
+            <button type="button" class="dpo-btn-buy" data-buy-tram="${id}" ${disabled ? 'disabled' : ''}>${btnLabel}</button>
           </div>
         </div>
       `;
@@ -270,29 +391,33 @@ export class DispecerShopModal {
 
     this.bodyEl.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
-        <div style="font-size:0.8rem;color:#cbd5e1;">Vypravit nově zakoupený vůz na linku:</div>
-        <select data-role="shop-target-line" style="padding:5px 10px;border-radius:7px;background:#0f172a;color:#f8fafc;border:1px solid rgba(56,189,248,0.45);font-size:0.8rem;">
+        <div style="font-size:0.78rem;color:#cbd5e1;">Vypravit nově zakoupený vůz na linku:</div>
+        <select data-role="shop-target-line" style="padding:5px 10px;border-radius:7px;background:#162433;color:#f8fafc;border:1px solid rgba(56,189,248,0.45);font-size:0.78rem;font-weight:600;">
           ${lineOptions}
         </select>
       </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;">
+      <div class="dpo-shop-grid">
         ${tramCards}
-        <div style="display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.86);border:1px solid rgba(245,158,11,0.3);gap:8px;">
-          <div style="font-size:0.95rem;font-weight:800;color:#f8fafc;">Vozovna Křivá • Úroveň 2</div>
-          <div style="background:rgba(2,6,23,0.45);border-radius:8px;padding:4px 6px;">${getDepotUpgradeSvg()}</div>
-          <div style="font-size:0.75rem;color:#cbd5e1;">+5 slotů pro vozy • Odemyká Stadler nOVA • Rychlejší údržba</div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.14);">
-            <div style="font-size:0.95rem;font-weight:800;color:#facc15;">${formatCzk(DEPOT_UPGRADE_COST_CZK)}</div>
-            <button type="button" data-role="shop-upgrade-depot" ${depotUpgraded || !canAffordDepot ? 'disabled' : ''} style="padding:7px 14px;border-radius:7px;font-size:0.76rem;font-weight:800;border:none;cursor:${depotUpgraded || !canAffordDepot ? 'not-allowed' : 'pointer'};background:${depotUpgraded ? 'rgba(51,65,85,0.75)' : canAffordDepot ? '#d97706' : 'rgba(51,65,85,0.75)'};color:${depotUpgraded || !canAffordDepot ? '#94a3b8' : '#ffffff'};">${depotUpgraded ? 'VYLEPŠENO (Úr. 2)' : 'VYLEPŠIT'}</button>
+        <div class="dpo-shop-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:0.98rem;font-weight:800;color:#f8fafc;">Vozovna Křivá • Úroveň 2</div>
+          </div>
+          ${getShopCardImageHtml('depot_lv2', 'Vozovna Křivá Úroveň 2')}
+          <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.35;">+5 slotů pro vozy • Odemyká Stadler • Rychlejší údržba</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid rgba(140,175,205,0.16);">
+            <div style="font-size:1rem;font-weight:800;color:#facc15;font-variant-numeric:tabular-nums;">${formatCzk(DEPOT_UPGRADE_COST_CZK)}</div>
+            <button type="button" class="dpo-btn-upgrade" data-role="shop-upgrade-depot" ${depotUpgraded || !canAffordDepot ? 'disabled' : ''}>${depotUpgraded ? 'VYLEPŠENO (Úr. 2)' : 'VYLEPŠIT'}</button>
           </div>
         </div>
-        <div style="display:flex;flex-direction:column;justify-content:space-between;padding:12px 14px;border-radius:10px;background:rgba(15,23,42,0.86);border:1px solid rgba(56,189,248,0.28);gap:8px;">
-          <div style="font-size:0.95rem;font-weight:800;color:#f8fafc;">Moderní zastávka s přístřeškem</div>
-          <div style="background:rgba(2,6,23,0.45);border-radius:8px;padding:4px 6px;">${getModernStopSvg()}</div>
-          <div style="font-size:0.75rem;color:#cbd5e1;">+35 cestujících kapacita • Nástup +20 % (${nextUpgradableStop ? `cíl: ${nextUpgradableStop.name}` : 'všechny modernizovány'})</div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.14);">
-            <div style="font-size:0.95rem;font-weight:800;color:#facc15;">${formatCzk(STOP_UPGRADE_COST_CZK)}</div>
-            <button type="button" data-role="shop-quick-stop-upgrade" ${!nextUpgradableStop || snap.budgetCzk < STOP_UPGRADE_COST_CZK ? 'disabled' : ''} style="padding:7px 14px;border-radius:7px;font-size:0.76rem;font-weight:800;border:none;cursor:${!nextUpgradableStop || snap.budgetCzk < STOP_UPGRADE_COST_CZK ? 'not-allowed' : 'pointer'};background:${nextUpgradableStop && snap.budgetCzk >= STOP_UPGRADE_COST_CZK ? '#16a34a' : 'rgba(51,65,85,0.75)'};color:${nextUpgradableStop && snap.budgetCzk >= STOP_UPGRADE_COST_CZK ? '#ffffff' : '#94a3b8'};">${nextUpgradableStop ? 'KOUPIT' : 'HOTOVO'}</button>
+        <div class="dpo-shop-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:0.98rem;font-weight:800;color:#f8fafc;">Moderní zastávka s přístřeškem</div>
+          </div>
+          ${getShopCardImageHtml('modern_stop', 'Moderní zastávka s přístřeškem')}
+          <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.35;">Kapacita: +35 cestujících • Nástup +20% (${nextUpgradableStop ? `cíl: ${nextUpgradableStop.name}` : 'všechny modernizovány'})</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid rgba(140,175,205,0.16);">
+            <div style="font-size:1rem;font-weight:800;color:#facc15;font-variant-numeric:tabular-nums;">${formatCzk(STOP_UPGRADE_COST_CZK)}</div>
+            <button type="button" class="dpo-btn-buy" data-role="shop-quick-stop-upgrade" ${!nextUpgradableStop || snap.budgetCzk < STOP_UPGRADE_COST_CZK ? 'disabled' : ''}>${nextUpgradableStop ? 'KOUPIT' : 'HOTOVO'}</button>
           </div>
         </div>
       </div>
@@ -360,7 +485,7 @@ export class DispecerShopModal {
         </button>
       </div>
       <div style="font-size:0.85rem;font-weight:800;color:#e2e8f0;margin-bottom:8px;">Stavitelné tramvajové koridory Ostrava</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:8px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:9px;">
         ${tracksRows}
       </div>
     `;
@@ -406,7 +531,7 @@ export class DispecerShopModal {
 
     this.bodyEl.innerHTML = `
       <div style="font-size:0.8rem;color:#cbd5e1;margin-bottom:10px;">Moderní zastávka s přístřeškem zvýší kapacitu nástupiště o <b>+35 cestujících</b> a zrychlí nástup o <b>+20 %</b>.</div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:9px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:9px;">
         ${cards}
       </div>
     `;

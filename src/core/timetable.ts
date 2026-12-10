@@ -42,6 +42,7 @@ export interface TimetableSnapshot {
   readonly stopCyclePhase: StopCyclePhase;
   readonly boardingRemainingSec: number;
   readonly boardingTotalSec: number;
+  readonly activeStopId: number | null;
   readonly activeStopName: string | null;
   readonly nextScheduledStopName: string | null;
   readonly nextScheduledStopDistanceMeters: number | null;
@@ -143,6 +144,7 @@ export class ShiftTimetable {
   private activeStop: { stopId: number; name: string; x: number; z: number } | null = null;
   private pendingBoardingStop: { stopId: number; name: string; arrivalDeviationSec: number } | null =
     null;
+  private livePassengerAppliedForStop = false;
 
   constructor(
     options: {
@@ -171,12 +173,22 @@ export class ShiftTimetable {
     this.servicedStopNames.clear();
     this.activeStop = null;
     this.pendingBoardingStop = null;
+    this.livePassengerAppliedForStop = false;
     this.lastScheduleDeviationSec = 0;
     this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
   }
 
   initializeSchedule(orderedStops: readonly RouteStopDistance[]): void {
     this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
+  }
+
+  applyLivePassengerDelta(delta: number): number {
+    if (delta === 0) return this.passengerCount;
+    this.passengerCount = Math.max(0, Math.min(180, this.passengerCount + delta));
+    if (this.pendingBoardingStop) {
+      this.livePassengerAppliedForStop = true;
+    }
+    return this.passengerCount;
   }
 
   recordViolation(pointsPenalty: number, reason: string): void {
@@ -315,6 +327,7 @@ export class ShiftTimetable {
           name: this.activeStop.name,
           arrivalDeviationSec: arrivalDev,
         };
+        this.livePassengerAppliedForStop = false;
         return {
           ok: true,
           event: 'opened',
@@ -382,9 +395,12 @@ export class ShiftTimetable {
         this.servicedStopNames.add(completed.name.toLowerCase());
         this.stopsServiced++;
 
-        // Deterministic boarding/alighting passenger count update
-        const netDelta = (Math.abs(completed.stopId) % 15) - 4;
-        this.passengerCount = Math.max(6, Math.min(145, this.passengerCount + netDelta));
+        // Deterministic boarding/alighting passenger count update (unless live pedestrians already applied deltas)
+        if (!this.livePassengerAppliedForStop) {
+          const netDelta = (Math.abs(completed.stopId) % 15) - 4;
+          this.passengerCount = Math.max(6, Math.min(145, this.passengerCount + netDelta));
+        }
+        this.livePassengerAppliedForStop = false;
 
         // Punctuality + comfort score update
         const absDev = Math.abs(completed.arrivalDeviationSec);
@@ -482,6 +498,7 @@ export class ShiftTimetable {
       stopCyclePhase,
       boardingRemainingSec: this.boardingRemainingSec,
       boardingTotalSec: this.boardingTotalSec,
+      activeStopId: this.activeStop ? this.activeStop.stopId : null,
       activeStopName: this.activeStop ? this.activeStop.name : null,
       nextScheduledStopName: nextUnserviced ? nextUnserviced.stop.name : null,
       nextScheduledStopDistanceMeters: nextUnserviced

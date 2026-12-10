@@ -789,6 +789,51 @@ export class IsometricOstravaMapRenderer {
       ctx.strokeRect(pos.x - 8 * z, pos.y - 13 * z, 16 * z, 4.5 * z);
     }
 
+    // Visual crowd of waiting pedestrians scaled dynamically to stop.waiting
+    if (stop.built && stop.waiting >= 0.5) {
+      const visibleCount = Math.min(28, Math.max(2, Math.round(stop.waiting * 0.45)));
+      const coatColors = ['#ef4444', '#2563eb', '#f59e0b', '#10b981', '#8b5cf6', '#ec4899', '#334155'];
+      const cols = Math.min(8, Math.max(3, Math.ceil(visibleCount / 3)));
+      for (let i = 0; i < visibleCount; i++) {
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        const px = pos.x + (-18 + col * 5.2 + (row % 2) * 2.2) * z;
+        const py = pos.y + (9 + row * 4.1) * z + Math.sin(nowMs * 0.004 + i * 1.3) * 0.6 * z;
+        const color = coatColors[(i + stop.id.length) % coatColors.length];
+        this.drawIsoMiniPedestrian(ctx, px, py, z, color, 0.96);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawIsoMiniPedestrian(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    z: number,
+    coatColor: string,
+    alpha: number
+  ): void {
+    const s = Math.max(0.75, z);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    // Shadow
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(x + 0.8 * s, y + 0.5 * s, 2.2 * s, 1.1 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Body / coat
+    ctx.fillStyle = coatColor;
+    ctx.fillRect(x - 1.3 * s, y - 4.2 * s, 2.6 * s, 3.8 * s);
+    // Head
+    ctx.fillStyle = '#fde68a';
+    ctx.beginPath();
+    ctx.arc(x, y - 5.3 * s, 1.35 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
+    ctx.lineWidth = 0.6;
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -805,7 +850,7 @@ export class IsometricOstravaMapRenderer {
 
     ctx.save();
 
-    // Subtle boarding ring when stopped at platform
+    // Subtle boarding ring + animated boarding/alighting pedestrians when stopped at platform
     if (veh.dwellRemainingMin > 0.01) {
       const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.01);
       ctx.strokeStyle = `rgba(34, 211, 238, ${(0.35 + pulse * 0.45).toFixed(2)})`;
@@ -813,6 +858,34 @@ export class IsometricOstravaMapRenderer {
       ctx.beginPath();
       ctx.ellipse(pos.x, pos.y, 16 * z, 9 * z, 0, 0, Math.PI * 2);
       ctx.stroke();
+
+      const pedColors = ['#f59e0b', '#ef4444', '#10b981', '#3b82f6'];
+      const nx = -Math.sin(angle);
+      const ny = Math.cos(angle);
+      const tx = Math.cos(angle);
+      const ty = Math.sin(angle);
+
+      // 4 boarding pedestrians walking from sidewalk toward tram side
+      for (let i = 0; i < 4; i++) {
+        const t = ((nowMs * 0.00085 + i * 0.25) % 1);
+        const distOut = (1 - t) * 18 * z + 5 * z;
+        const along = (i - 1.5) * 6 * z;
+        const bx = pos.x + nx * distOut + tx * along;
+        const by = pos.y + ny * distOut + ty * along;
+        const alpha = t < 0.15 ? t / 0.15 : t > 0.82 ? (1 - t) / 0.18 : 1;
+        this.drawIsoMiniPedestrian(ctx, bx, by, z * 1.05, pedColors[i], alpha);
+      }
+
+      // 3 alighting pedestrians stepping away from tram side to sidewalk
+      for (let i = 0; i < 3; i++) {
+        const t = ((nowMs * 0.00075 + i * 0.33 + 0.12) % 1);
+        const distOut = t * 20 * z + 5 * z;
+        const along = (i - 1) * 7.5 * z;
+        const ax = pos.x - nx * distOut + tx * along;
+        const ay = pos.y - ny * distOut + ty * along;
+        const alpha = t < 0.12 ? t / 0.12 : t > 0.72 ? (1 - t) / 0.28 : 1;
+        this.drawIsoMiniPedestrian(ctx, ax, ay, z * 1.05, pedColors[(i + 2) % 4], alpha);
+      }
     }
 
     ctx.translate(pos.x, pos.y - 2 * z);

@@ -12,10 +12,15 @@ import {
   STOP_UPGRADE_COST_CZK,
   TRACK_BUILD_COST_CZK,
   TRAM_CATALOG,
+  TRAM_MODEL_ORDER,
   computeLegSpeedFactor,
   computeZoneDemandRatePerMin,
   getRushHourKind,
 } from '../src/core/index.ts';
+import {
+  SHOP_CARD_ASSETS,
+  getShopCardImageHtml,
+} from '../src/ui/dispecer/tramIllustrations.ts';
 
 describe('Dispecer DPO (Ostrava Tycoon) simulation engine', () => {
   it('initializes with 10M CZK, reputation 4.5, 05:00 time, depot level 1, and 2x T3 Solo', () => {
@@ -250,5 +255,35 @@ describe('Dispecer DPO (Ostrava Tycoon) simulation engine', () => {
     const snap = engine.getSnapshot();
     expect(snap.stops.every((s) => s.waiting <= s.capacity)).toBe(true);
     expect(snap.gameOver).toBe(false);
+  });
+
+  it('defines all 6 3D shop card render assets and purchases every tram model cleanly', () => {
+    const expectedKeys = [
+      ...TRAM_MODEL_ORDER,
+      'depot_lv2',
+      'modern_stop',
+    ] as const;
+    for (const key of expectedKeys) {
+      const url = SHOP_CARD_ASSETS[key];
+      expect(url).toMatch(/^\/assets\/shop\/.+\.png$/);
+      const html = getShopCardImageHtml(key, key);
+      expect(html).toContain(`<img src="${url}"`);
+    }
+
+    const engine = new DispecerEngine();
+    // Buy T3 Solo and VarioLF on level 1 depot
+    expect(engine.buyTram('t3_solo', 'line_1').ok).toBe(true);
+    expect(engine.buyTram('vario_lf', 'line_1').ok).toBe(true);
+    // Stadler locked until depot lv 2
+    expect(engine.buyTram('stadler_nova', 'line_1').ok).toBe(false);
+    expect(engine.upgradeDepot().ok).toBe(true);
+    // Need enough budget for Stadler (10M - 1.5M - 3.2M - 4M = 1.3M < 5M)
+    expect(engine.buyTram('stadler_nova', 'line_1').ok).toBe(false);
+
+    // Fresh engine: upgrade depot directly (10M - 4M = 6M) then buy Stadler (5M)
+    const fresh = new DispecerEngine();
+    expect(fresh.upgradeDepot().ok).toBe(true);
+    expect(fresh.buyTram('stadler_nova', 'line_1').ok).toBe(true);
+    expect(fresh.getSnapshot().vehicles.some((v) => v.modelId === 'stadler_nova')).toBe(true);
   });
 });

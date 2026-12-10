@@ -23,4 +23,5 @@ export * from './minimapMath.ts';
 export * from './lightingPresets.ts';
 export * from './keybindings.ts';
 export * from './articulatedKinematics.ts';
+export * from './pedestrians.ts';
 export * from './dispecer/index.ts';

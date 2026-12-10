@@ -1,5 +1,25 @@
 import type { TramModelId } from '../../core/index.ts';
 
+export type ShopCardAssetKey = TramModelId | 'depot_lv2' | 'modern_stop';
+
+export const SHOP_CARD_ASSETS: Record<ShopCardAssetKey, string> = {
+  t3_solo: '/assets/shop/t3-solo.png',
+  t3_pair: '/assets/shop/t3-souprava.png',
+  vario_lf: '/assets/shop/variolf.png',
+  stadler_nova: '/assets/shop/stadler-nova.png',
+  depot_lv2: '/assets/shop/vozovna-lv2.png',
+  modern_stop: '/assets/shop/zastavka-modern.png',
+};
+
+export function getShopCardImageHtml(assetKey: ShopCardAssetKey, alt: string): string {
+  const src = SHOP_CARD_ASSETS[assetKey];
+  return `
+    <div class="dpo-shop-visual">
+      <img src="${src}" alt="${alt}" loading="eager" decoding="async" />
+    </div>
+  `;
+}
+
 function renderSingleOstravaT3Svg(xOffset = 0, yOffset = 0, scale = 1): string {
   return `
     <g transform="translate(${xOffset}, ${yOffset}) scale(${scale})">

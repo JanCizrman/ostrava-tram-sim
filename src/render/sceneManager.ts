@@ -3,6 +3,7 @@ import { TramAudioEngine } from '../audio/tramAudio.ts';
 import {
   AiTrafficManager,
   LIGHTING_PRESETS,
+  PedestrianSimulation,
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
@@ -30,9 +31,11 @@ import {
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
+import { computeStopPlatforms } from '../world/stopPlacement.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
+import { PedestrianVisualManager } from './pedestrians.ts';
 import { TramHud, type DriveMode } from '../ui/hud.ts';
 import { DispecerScreen } from '../ui/dispecer/dispecerScreen.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
@@ -76,6 +79,7 @@ declare global {
       intersectionCount: number;
       aiCarCount: number;
       aiTramCount: number;
+      pedestriansCount: number;
       driveMode: DriveMode;
       navigationTarget: string | null;
       navigationInstruction: string;
@@ -114,6 +118,8 @@ export class OstravaSceneManager {
   private signalVisuals: TrafficSignalVisualManager | null = null;
   private aiTraffic: AiTrafficManager | null = null;
   private aiTrafficVisuals: AiTrafficVisualManager | null = null;
+  private readonly pedestrianSim = new PedestrianSimulation();
+  private pedestrianVisuals: PedestrianVisualManager | null = null;
   private prevNosePos: Vec2 | null = null;
   private allTracks: OsmTrack[] = [];
   private allRoads: OsmRoad[] = [];
@@ -329,6 +335,22 @@ export class OstravaSceneManager {
     this.aiTrafficVisuals = new AiTrafficVisualManager();
     this.scene.add(this.aiTrafficVisuals.group);
     this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams());
+
+    const platforms = computeStopPlatforms(this.stops, this.allTracks);
+    this.pedestrianSim.registerPlatforms(platforms);
+    this.pedestrianVisuals = new PedestrianVisualManager();
+    this.scene.add(this.pedestrianVisuals.group);
+    const initPedRes = this.pedestrianSim.step(0.016, {
+      tramPos: initialPose.joint,
+      tramNosePos: initialPose.cabEye,
+      tramSpeedMs: 0,
+      doorsOpen: false,
+      activeStopId: null,
+      pose: initialPose,
+    });
+    if (initPedRes.activeCount >= 0) {
+      this.pedestrianVisuals.sync(this.pedestrianSim.getActiveAgents(), 0);
+    }
 
     this.reachableStops = this.trackNetwork.getReachableStops(startPos, this.stops);
     const defaultStop =
@@ -905,9 +927,25 @@ export class OstravaSceneManager {
       this.lastDoorPhase = tt.doorPhase;
     }
     this.tram.updateDoors(dt, tt.doorPhase);
+
+    const pedRes = this.pedestrianSim.step(dt, {
+      tramPos: pose.joint,
+      tramNosePos: pose.cabEye,
+      tramSpeedMs: this.tramState.speed,
+      doorsOpen: tt.doorPhase === 'open',
+      activeStopId: tt.activeStopId,
+      pose,
+    });
+    const pedNetDelta = pedRes.boardedDelta - pedRes.alightedDelta;
+    const livePassengerCount =
+      pedNetDelta !== 0
+        ? this.timetable.applyLivePassengerDelta(pedNetDelta)
+        : tt.passengerCount;
+    this.pedestrianVisuals?.sync(this.pedestrianSim.getActiveAgents(), nowMs * 0.001);
+
     this.tramState = {
       ...this.tramState,
-      passengerCount: tt.passengerCount,
+      passengerCount: livePassengerCount,
     };
 
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
@@ -1011,7 +1049,7 @@ export class OstravaSceneManager {
       reversing: this.tramState.speed < -0.05 || this.reverseArmed,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
       comfort: this.tramState.comfort,
-      passengerCount: tt.passengerCount,
+      passengerCount: livePassengerCount,
       driverScore: tt.driverScore,
       lineLabel: tt.lineLabel,
       doorPhase: tt.doorPhase,
@@ -1058,7 +1096,7 @@ export class OstravaSceneManager {
       controllerNotchIndex: this.controllerNotchIndex,
       controllerNotchCode: notchSpec.code,
       comfort: Math.round(this.tramState.comfort),
-      passengerCount: tt.passengerCount,
+      passengerCount: livePassengerCount,
       driverScore: tt.driverScore,
       stopCyclePhase: tt.stopCyclePhase,
       formattedDeviation: tt.formattedDeviation,
@@ -1085,6 +1123,7 @@ export class OstravaSceneManager {
       intersectionCount: this.signalManager?.getIntersections().length ?? 0,
       aiCarCount: this.aiTraffic?.getCars().length ?? 0,
       aiTramCount: this.aiTraffic?.getTrams().length ?? 0,
+      pedestriansCount: this.pedestrianSim.getActiveAgents().length,
       driveMode: this.driveMode,
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
@@ -1116,6 +1155,7 @@ export class OstravaSceneManager {
     this.switchVisuals?.dispose();
     this.signalVisuals?.dispose();
     this.aiTrafficVisuals?.dispose();
+    this.pedestrianVisuals?.dispose();
     for (const group of this.chunkGroups.values()) {
       disposeChunkGroup(group);
     }
