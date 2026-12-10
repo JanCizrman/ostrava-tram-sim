@@ -16,3 +16,5 @@ export * from './trackGraph.ts';
 export * from './tramPhysics.ts';
 export * from './trackNetwork.ts';
 export * from './timetable.ts';
+export * from './trafficSignals.ts';
+export * from './aiTraffic.ts';

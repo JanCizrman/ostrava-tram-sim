@@ -50,6 +50,8 @@ export interface TimetableSnapshot {
   readonly passengerCount: number;
   readonly driverScore: number;
   readonly stopsServiced: number;
+  readonly violationsCount: number;
+  readonly lastViolationText: string | null;
   readonly stopCycleMessage: string;
 }
 
@@ -80,6 +82,9 @@ export class ShiftTimetable {
   private passengerCount: number;
   private driverScore = 100;
   private stopsServiced = 0;
+  private violationsCount = 0;
+  private lastViolationText: string | null = null;
+  private lastViolationTimeSec = -Infinity;
 
   private scheduledStops: ScheduledStop[] = [];
   private readonly servicedStopNames = new Set<string>();
@@ -102,6 +107,13 @@ export class ShiftTimetable {
 
   initializeSchedule(orderedStops: readonly RouteStopDistance[]): void {
     this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
+  }
+
+  recordViolation(pointsPenalty: number, reason: string): void {
+    this.driverScore = Math.max(0, this.driverScore - Math.max(0, pointsPenalty));
+    this.violationsCount++;
+    this.lastViolationText = reason;
+    this.lastViolationTimeSec = this.elapsedShiftSec;
   }
 
   syncRouteStops(orderedStops: readonly RouteStopDistance[]): void {
@@ -333,6 +345,11 @@ export class ShiftTimetable {
       stopCycleMessage = `Ve stanici ${this.activeStop.name} — otevřete dveře (E)`;
     }
 
+    const activeViolationText =
+      this.lastViolationText && this.elapsedShiftSec - this.lastViolationTimeSec <= 8.0
+        ? this.lastViolationText
+        : null;
+
     return {
       lineLabel: this.lineLabel,
       elapsedShiftSec: this.elapsedShiftSec,
@@ -351,6 +368,8 @@ export class ShiftTimetable {
       passengerCount: this.passengerCount,
       driverScore: Math.round(this.driverScore),
       stopsServiced: this.stopsServiced,
+      violationsCount: this.violationsCount,
+      lastViolationText: activeViolationText,
       stopCycleMessage,
     };
   }

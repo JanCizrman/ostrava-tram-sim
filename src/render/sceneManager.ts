@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { TramAudioEngine } from '../audio/tramAudio.ts';
 import {
+  AiTrafficManager,
   ShiftTimetable,
   TrackNetwork,
+  TrafficSignalManager,
   createInitialNetworkTramState,
   findNearestStop,
   formatSwitchDirectionArrow,
@@ -10,13 +12,17 @@ import {
   type NetworkTramState,
   type StopPoint,
   type TramControls,
+  type UpcomingTramSignal,
+  type Vec2,
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
+import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup } from './chunkMeshBuilder.ts';
 import { TramHud, type DriveMode } from './hud.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
+import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
 import { StadlerTangoNF2 } from './tramModel.ts';
 
 declare global {
@@ -45,6 +51,11 @@ declare global {
         branchIndex: number;
         locked: boolean;
       } | null;
+      upcomingSignal: UpcomingTramSignal | null;
+      violationsCount: number;
+      intersectionCount: number;
+      aiCarCount: number;
+      aiTramCount: number;
       driveMode: DriveMode;
       navigationTarget: string | null;
       navigationInstruction: string;
@@ -68,6 +79,11 @@ export class OstravaSceneManager {
 
   private trackNetwork!: TrackNetwork;
   private switchVisuals: SwitchVisualManager | null = null;
+  private signalManager: TrafficSignalManager | null = null;
+  private signalVisuals: TrafficSignalVisualManager | null = null;
+  private aiTraffic: AiTrafficManager | null = null;
+  private aiTrafficVisuals: AiTrafficVisualManager | null = null;
+  private prevNosePos: Vec2 | null = null;
   private allTracks: OsmTrack[] = [];
   private allRoads: OsmRoad[] = [];
   private stops: readonly StopPoint[] = [];
@@ -202,6 +218,25 @@ export class OstravaSceneManager {
     this.switchVisuals = new SwitchVisualManager(this.trackNetwork, this.allTracks);
     this.scene.add(this.switchVisuals.group);
 
+    this.signalManager = TrafficSignalManager.fromNetworkAndRoads(
+      this.trackNetwork,
+      this.allRoads,
+      this.stops
+    );
+    this.signalVisuals = new TrafficSignalVisualManager(this.signalManager);
+    this.scene.add(this.signalVisuals.group);
+
+    const initialPose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    this.prevNosePos = { x: initialPose.cabEye.x, z: initialPose.cabEye.z };
+
+    this.aiTraffic = new AiTrafficManager(this.trackNetwork, this.allRoads, initialPose.joint, {
+      targetCarCount: 28,
+      targetTramCount: 4,
+    });
+    this.aiTrafficVisuals = new AiTrafficVisualManager();
+    this.scene.add(this.aiTrafficVisuals.group);
+    this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams());
+
     this.reachableStops = this.trackNetwork.getReachableStops(startPos, this.stops);
     const defaultStop =
       this.reachableStops.find((s) => s.name === 'Hlavní nádraží') ??
@@ -213,7 +248,6 @@ export class OstravaSceneManager {
       this.selectedDestinationName
     );
 
-    const initialPose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
     this.tram.updateFromPose(initialPose);
     this.cameraController.update(initialPose);
 
@@ -429,6 +463,33 @@ export class OstravaSceneManager {
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
 
+    if (this.signalManager) {
+      this.signalManager.step(dt, this.trackNetwork.getSwitches());
+      const currNose: Vec2 = { x: pose.cabEye.x, z: pose.cabEye.z };
+      if (this.prevNosePos) {
+        const violation = this.signalManager.checkRedLightViolation(
+          this.prevNosePos,
+          currNose,
+          this.tramState.speed
+        );
+        if (violation) {
+          this.timetable.recordViolation(violation.pointsPenalty, violation.reason);
+          this.audio.playDoorWarning();
+          this.setTemporaryHint(
+            `Přestupek: ${violation.reason} (-${violation.pointsPenalty} b.)`,
+            3800
+          );
+        }
+      }
+      this.prevNosePos = currNose;
+      this.signalVisuals?.sync(this.signalManager, pose.joint);
+    }
+
+    if (this.aiTraffic && this.signalManager) {
+      this.aiTraffic.step(dt, pose, this.signalManager);
+      this.aiTrafficVisuals?.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams());
+    }
+
     const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
       this.tramState.position,
       this.stops
@@ -496,6 +557,9 @@ export class OstravaSceneManager {
 
     const cameraMode = this.cameraController.getMode();
     const loadedChunks = this.chunkManager.getLoadedCount();
+    const upcomingSignal = this.signalManager
+      ? this.signalManager.findUpcomingTramSignal(this.tramState.position, this.trackNetwork)
+      : null;
 
     this.hud.update({
       speedKmh,
@@ -527,6 +591,9 @@ export class OstravaSceneManager {
       atStop: announcement.atStop,
       hintText: this.statusHint,
       upcomingSwitch,
+      upcomingSignal,
+      violationsCount: tt.violationsCount,
+      lastViolationText: tt.lastViolationText,
       driveMode: this.driveMode,
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
@@ -563,6 +630,11 @@ export class OstravaSceneManager {
             locked: upcomingSwitch.locked,
           }
         : null,
+      upcomingSignal,
+      violationsCount: tt.violationsCount,
+      intersectionCount: this.signalManager?.getIntersections().length ?? 0,
+      aiCarCount: this.aiTraffic?.getCars().length ?? 0,
+      aiTramCount: this.aiTraffic?.getTrams().length ?? 0,
       driveMode: this.driveMode,
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
@@ -582,6 +654,8 @@ export class OstravaSceneManager {
     this.cameraController.dispose();
     this.hud.dispose();
     this.switchVisuals?.dispose();
+    this.signalVisuals?.dispose();
+    this.aiTrafficVisuals?.dispose();
     for (const group of this.chunkGroups.values()) {
       disposeChunkGroup(group);
     }

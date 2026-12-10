@@ -1,9 +1,11 @@
 import {
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  formatTramSignalLabel,
   type DoorPhase,
   type StopCyclePhase,
   type UpcomingSwitchInfo,
+  type UpcomingTramSignal,
 } from '../core/index.ts';
 import type { CameraMode } from './cameraController.ts';
 
@@ -39,6 +41,9 @@ export interface HudSnapshot {
   readonly atStop: boolean;
   readonly hintText: string;
   readonly upcomingSwitch: UpcomingSwitchInfo | null;
+  readonly upcomingSignal: UpcomingTramSignal | null;
+  readonly violationsCount: number;
+  readonly lastViolationText: string | null;
   readonly driveMode: DriveMode;
   readonly navigationTarget: string | null;
   readonly navigationInstruction: string;
@@ -77,6 +82,14 @@ export class TramHud {
   private readonly switchBoxEl: HTMLElement;
   private readonly switchTextEl: HTMLElement;
   private readonly switchDirBadgeEl: HTMLElement;
+  private readonly signalBoxEl: HTMLElement;
+  private readonly signalTextEl: HTMLElement;
+  private readonly signalSubEl: HTMLElement;
+  private readonly cockyTlEl: HTMLElement;
+  private readonly cockyTcEl: HTMLElement;
+  private readonly cockyTrEl: HTMLElement;
+  private readonly cockyBcEl: HTMLElement;
+  private readonly violationEl: HTMLElement;
   private readonly modeFreeBtn: HTMLButtonElement;
   private readonly modeNavBtn: HTMLButtonElement;
   private readonly navPanelEl: HTMLElement;
@@ -179,6 +192,23 @@ export class TramHud {
           <span data-role="switch-dir" style="padding:2px 8px;border-radius:6px;font-size:0.74rem;font-weight:700;background:rgba(56,189,248,0.18);color:#e0f2fe;white-space:nowrap;">—</span>
         </div>
 
+        <div data-role="signal-box" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:8px;background:rgba(2,6,23,0.68);border:1px solid rgba(148,163,184,0.25);margin-bottom:7px;">
+          <div style="min-width:0;">
+            <div data-role="signal-text" style="font-size:0.77rem;font-weight:600;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Čočky: volná trať</div>
+            <div data-role="signal-sub" style="font-size:0.68rem;color:#94a3b8;">Návěstidlo (>180 m)</div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,8px);grid-template-rows:repeat(2,8px);gap:3px 4px;padding:4px 6px;border-radius:6px;background:#090d16;border:1px solid rgba(148,163,184,0.35);flex-shrink:0;">
+            <span data-role="cocky-tl" style="width:8px;height:8px;border-radius:50%;background:#1e293b;"></span>
+            <span data-role="cocky-tc" style="width:8px;height:8px;border-radius:50%;background:#1e293b;"></span>
+            <span data-role="cocky-tr" style="width:8px;height:8px;border-radius:50%;background:#1e293b;"></span>
+            <span></span>
+            <span data-role="cocky-bc" style="width:8px;height:8px;border-radius:50%;background:#1e293b;"></span>
+            <span></span>
+          </div>
+        </div>
+
+        <div data-role="violation-box" style="display:none;padding:5px 10px;border-radius:8px;background:rgba(127,29,29,0.55);border:1px solid rgba(248,113,113,0.7);font-size:0.74rem;font-weight:700;color:#fecaca;margin-bottom:7px;"></div>
+
         <div style="display:flex;gap:6px;margin-bottom:7px;">
           <button type="button" data-role="mode-free" style="flex:1;pointer-events:auto;cursor:pointer;padding:4px 8px;border-radius:7px;font-size:0.73rem;font-weight:600;border:1px solid rgba(56,189,248,0.55);background:rgba(14,116,144,0.35);color:#f8fafc;">
             Volná jízda
@@ -247,6 +277,14 @@ export class TramHud {
     this.switchBoxEl = this.root.querySelector('[data-role="switch-box"]')!;
     this.switchTextEl = this.root.querySelector('[data-role="switch-text"]')!;
     this.switchDirBadgeEl = this.root.querySelector('[data-role="switch-dir"]')!;
+    this.signalBoxEl = this.root.querySelector('[data-role="signal-box"]')!;
+    this.signalTextEl = this.root.querySelector('[data-role="signal-text"]')!;
+    this.signalSubEl = this.root.querySelector('[data-role="signal-sub"]')!;
+    this.cockyTlEl = this.root.querySelector('[data-role="cocky-tl"]')!;
+    this.cockyTcEl = this.root.querySelector('[data-role="cocky-tc"]')!;
+    this.cockyTrEl = this.root.querySelector('[data-role="cocky-tr"]')!;
+    this.cockyBcEl = this.root.querySelector('[data-role="cocky-bc"]')!;
+    this.violationEl = this.root.querySelector('[data-role="violation-box"]')!;
     this.modeFreeBtn = this.root.querySelector('[data-role="mode-free"]')!;
     this.modeNavBtn = this.root.querySelector('[data-role="mode-nav"]')!;
     this.navPanelEl = this.root.querySelector('[data-role="nav-panel"]')!;
@@ -359,7 +397,51 @@ export class TramHud {
     this.comfortEl.style.color =
       comfortInt >= 80 ? '#86efac' : comfortInt >= 50 ? '#fcd34d' : '#fca5a5';
     this.passengersEl.textContent = String(snapshot.passengerCount);
-    this.scoreEl.textContent = `${snapshot.driverScore} b.`;
+    this.scoreEl.textContent =
+      snapshot.violationsCount > 0
+        ? `${snapshot.driverScore} b. (${snapshot.violationsCount}× !)`
+        : `${snapshot.driverScore} b.`;
+    this.scoreEl.style.color = snapshot.violationsCount > 0 ? '#fca5a5' : '#38bdf8';
+
+    // Upcoming Czech tram signal ("čočky")
+    const setDot = (el: HTMLElement, on: boolean): void => {
+      el.style.background = on ? '#fef9c3' : '#1e293b';
+      el.style.boxShadow = on ? '0 0 6px #fde047' : 'none';
+    };
+    if (snapshot.upcomingSignal) {
+      const sig = snapshot.upcomingSignal;
+      const isStop = sig.aspect === 'stop';
+      this.signalTextEl.textContent = `Čočky: ${formatTramSignalLabel(sig.aspect)} (${sig.distanceMeters} m)`;
+      this.signalTextEl.style.color = isStop ? '#fecaca' : '#bbf7d0';
+      this.signalSubEl.textContent = sig.intersectionName;
+      this.signalBoxEl.style.borderColor = isStop
+        ? 'rgba(239,68,68,0.7)'
+        : 'rgba(74,222,128,0.5)';
+      setDot(this.cockyTlEl, sig.dots.topLeft);
+      setDot(this.cockyTcEl, sig.dots.topCenter);
+      setDot(this.cockyTrEl, sig.dots.topRight);
+      setDot(this.cockyBcEl, sig.dots.bottomCenter);
+    } else {
+      this.signalTextEl.textContent = 'Čočky: volná trať';
+      this.signalTextEl.style.color = '#cbd5e1';
+      this.signalSubEl.textContent = 'Žádné návěstidlo do 180 m';
+      this.signalBoxEl.style.borderColor = 'rgba(148,163,184,0.24)';
+      setDot(this.cockyTlEl, false);
+      setDot(this.cockyTcEl, false);
+      setDot(this.cockyTrEl, false);
+      setDot(this.cockyBcEl, false);
+    }
+
+    if (snapshot.lastViolationText) {
+      this.violationEl.style.display = 'block';
+      this.violationEl.textContent = `⚠ Přestupek (-25 b.): ${snapshot.lastViolationText}`;
+    } else if (snapshot.violationsCount > 0) {
+      this.violationEl.style.display = 'block';
+      this.violationEl.textContent = `Dopravní přestupky: ${snapshot.violationsCount}`;
+    } else {
+      this.violationEl.style.display = 'none';
+      this.violationEl.textContent = '';
+    }
 
     // Timetable & stop cycle strip
     this.lineLabelEl.textContent = snapshot.lineLabel;
