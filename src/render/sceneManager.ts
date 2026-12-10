@@ -124,6 +124,7 @@ export class OstravaSceneManager {
   private tramState!: NetworkTramState;
   private lastDoorPhase: 'closed' | 'open' | 'closing' = 'closed';
   private controllerNotchIndex = 0;
+  private reverseArmed = false;
   private keyBindings: KeyBindingMap;
   private hasStartedShift = false;
   private statusHint = '';
@@ -354,6 +355,7 @@ export class OstravaSceneManager {
 
     this.tramState = createInitialNetworkTramState(shift.spawnPosition, 24);
     this.controllerNotchIndex = 0;
+    this.reverseArmed = false;
     this.controls.emergencyBrake = false;
     this.lastDoorPhase = 'closed';
     this.tram.setDoorsOpen(false);
@@ -665,6 +667,9 @@ export class OstravaSceneManager {
           return;
         }
         this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_up');
+        if (this.controllerNotchIndex >= 0) {
+          this.reverseArmed = false;
+        }
       }
       return;
     }
@@ -672,7 +677,17 @@ export class OstravaSceneManager {
     if (isDown) {
       ev.preventDefault();
       if (!ev.repeat) {
+        if (this.lastDoorPhase !== 'closed') {
+          this.setTemporaryHint(
+            `Zavřete dveře (${formatKeyCodeLabel(kb.toggleDoors)}) před odjezdem`,
+            1800
+          );
+          return;
+        }
         this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_down');
+        if (this.controllerNotchIndex < 0 && Math.abs(this.tramState.speed) <= 0.15) {
+          this.reverseArmed = true;
+        }
       }
       return;
     }
@@ -680,6 +695,7 @@ export class OstravaSceneManager {
     if (isNeutral) {
       if (!ev.repeat) {
         this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'coast_neutral');
+        this.reverseArmed = false;
       }
       return;
     }
@@ -688,6 +704,7 @@ export class OstravaSceneManager {
       ev.preventDefault();
       this.controls.emergencyBrake = true;
       this.controllerNotchIndex = 0;
+      this.reverseArmed = false;
       return;
     }
 
@@ -730,8 +747,14 @@ export class OstravaSceneManager {
     const dt = menuOpen ? 0 : rawDt;
 
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
-    if (doorsOpenNow && this.controllerNotchIndex > 0) {
-      this.controllerNotchIndex = 0;
+    if (doorsOpenNow) {
+      if (this.controllerNotchIndex > 0) {
+        this.controllerNotchIndex = 0;
+      }
+      this.reverseArmed = false;
+    }
+    if (this.tramState.speed > 0.15 && this.controllerNotchIndex < 0) {
+      this.reverseArmed = false;
     }
 
     const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
@@ -740,6 +763,7 @@ export class OstravaSceneManager {
       brakeOrReverse: false,
       emergencyBrake: this.controls.emergencyBrake,
       targetController: notchSpec.value,
+      allowReverse: this.reverseArmed,
       doorsOpen: doorsOpenNow,
       passengerCount: this.tramState.passengerCount,
     };
@@ -887,6 +911,7 @@ export class OstravaSceneManager {
       speedLimitGraceActive: this.tramState.speedLimitGraceRemainingSec > 0,
       controller: this.tramState.controller,
       controllerNotchIndex: this.controllerNotchIndex,
+      reversing: this.tramState.speed < -0.05 || this.reverseArmed,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
       comfort: this.tramState.comfort,
       passengerCount: tt.passengerCount,

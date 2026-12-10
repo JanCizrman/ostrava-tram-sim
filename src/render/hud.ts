@@ -30,6 +30,7 @@ export interface HudSnapshot {
   readonly speedLimitGraceActive: boolean;
   readonly controller: number;
   readonly controllerNotchIndex: number;
+  readonly reversing: boolean;
   readonly magneticBrakeActive: boolean;
   readonly comfort: number;
   readonly passengerCount: number;
@@ -479,7 +480,9 @@ export class TramHud {
       this.controllerPosEl.style.width = `${activeWidth}%`;
       this.controllerNegEl.style.width = '0%';
     } else if (notch.index < 0 || barPct < 0) {
-      this.controllerLabelEl.textContent = 'Řadič — EDB brzda';
+      this.controllerLabelEl.textContent = snapshot.reversing
+        ? 'Řadič — zpátečka'
+        : 'Řadič — EDB brzda';
       this.controllerPctEl.textContent = notch.index < 0 ? notch.displayLabel : `${barPct} %`;
       this.controllerPctEl.style.color = '#fcd34d';
       const activeWidth = notch.index < 0 ? Math.abs(notch.value) * 50 : Math.min(50, (Math.abs(barPct) / 100) * 50);

@@ -82,6 +82,7 @@ export interface TramControls {
   readonly brakeOrReverse: boolean;
   readonly emergencyBrake: boolean;
   readonly targetController?: number;
+  readonly allowReverse?: boolean;
   readonly doorsOpen?: boolean;
   readonly passengerCount?: number;
   readonly speedLimitKmh?: number;
@@ -240,7 +241,7 @@ export function stepTramSpeed(
       controller += Math.sign(diff) * stepRate;
     }
     if (controller < -0.001) {
-      braking = Math.abs(speed) > 0.005 || clampedTarget < -0.001;
+      braking = speed > 0.005 || (!controls.allowReverse && clampedTarget < -0.001);
     }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {
@@ -311,14 +312,20 @@ export function stepTramSpeed(
         speed = Math.max(0, Math.min(cfg.maxForwardSpeed, speed + accel * clampedDt));
       }
     } else if (controller < -0.001) {
-      if (Math.abs(speed) > 0.005) {
+      if (speed > 0.005) {
         const brakeLevel = Math.abs(controller);
         const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
         const step = decel * clampedDt;
-        if (Math.abs(speed) <= step) {
-          speed = 0;
+        speed = speed <= step ? 0 : speed - step;
+      } else if (controls.allowReverse) {
+        const revEffort = Math.max(0.2, Math.abs(controller));
+        const targetRevSpeed = -cfg.maxReverseSpeed * revEffort;
+        if (speed > targetRevSpeed) {
+          const revForce = revEffort * cfg.maxTractionForceN * 0.55 - resistanceForce;
+          const revAccel = Math.max(0.1, revForce / totalMassKg);
+          speed = Math.max(targetRevSpeed, speed - revAccel * clampedDt);
         } else {
-          speed -= Math.sign(speed) * step;
+          speed = targetRevSpeed;
         }
       } else {
         speed = 0;

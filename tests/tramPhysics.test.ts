@@ -237,5 +237,23 @@ describe('tramPhysics', () => {
     }
     expect(state.speed).toBe(0);
     expect(state.controller).toBeCloseTo(-0.5, 3);
+
+    // With allowReverse: true from standstill, B2 (-50%) reverses smoothly without exceeding maxReverseSpeed
+    for (let i = 0; i < 40; i++) {
+      state = stepTramPhysics(
+        state,
+        {
+          accelerate: false,
+          brakeOrReverse: false,
+          emergencyBrake: false,
+          targetController: getControllerNotchSpec(-2).value,
+          allowReverse: true,
+        },
+        0.05,
+        1000
+      );
+    }
+    expect(state.speed).toBeLessThan(-0.5);
+    expect(state.speed).toBeGreaterThanOrEqual(-DEFAULT_TRAM_CONFIG.maxReverseSpeed);
   });
 });
