@@ -34,6 +34,7 @@ import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
 import { TramHud, type DriveMode } from '../ui/hud.ts';
+import { DispecerScreen } from '../ui/dispecer/dispecerScreen.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
@@ -101,6 +102,7 @@ export class OstravaSceneManager {
   private readonly cameraController: TramCameraController;
   private readonly hud: TramHud;
   private readonly mainMenu: MainMenu;
+  private readonly dispecerScreen: DispecerScreen;
   private readonly minimap: TramMinimap;
   private readonly chunkManager: WorldChunkManager;
   private readonly audio = new TramAudioEngine();
@@ -131,6 +133,8 @@ export class OstravaSceneManager {
   private reverseArmed = false;
   private keyBindings: KeyBindingMap;
   private hasStartedShift = false;
+  private activeGameMode: '3d' | 'dispecer' = '3d';
+  private minimapBeforeDispecer = true;
   private statusHint = '';
   private statusHintUntilMs = 0;
   private readonly controls: {
@@ -219,6 +223,10 @@ export class OstravaSceneManager {
     this.hud.setKeyBindings(this.keyBindings);
 
     this.minimap = new TramMinimap(container);
+    this.dispecerScreen = new DispecerScreen(container, {
+      onOpenMenu: () => this.toggleMenu(),
+      onSwitchTo3D: () => this.exitDispecerMode(),
+    });
     this.mainMenu = new MainMenu(
       container,
       {
@@ -227,7 +235,11 @@ export class OstravaSceneManager {
         timeOfDay: this.timeOfDay,
       },
       {
-        onStartShift: (sel) => void this.startLineShift(sel),
+        onStartShift: (sel) => {
+          this.exitDispecerMode();
+          void this.startLineShift(sel);
+        },
+        onStartDispecer: () => this.enterDispecerMode(),
         onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
         onSelectTimeOfDay: (time) => this.applyTimeOfDay(time),
         onKeyBindingsChange: (bindings) => {
@@ -408,6 +420,28 @@ export class OstravaSceneManager {
       `Zahájena směna: Linka ${shift.lineNumber} → ${shift.destinationName}`,
       3000
     );
+  }
+
+  private enterDispecerMode(): void {
+    this.audio.unlock();
+    if (this.activeGameMode !== 'dispecer') {
+      this.minimapBeforeDispecer = this.minimap.isVisible();
+    }
+    this.activeGameMode = 'dispecer';
+    this.hasStartedShift = true;
+    this.mainMenu.markStarted();
+    this.controls.emergencyBrake = false;
+    this.hud.setVisible(false);
+    this.minimap.setVisible(false);
+    this.dispecerScreen.setVisible(true);
+  }
+
+  private exitDispecerMode(): void {
+    if (this.activeGameMode === '3d') return;
+    this.activeGameMode = '3d';
+    this.dispecerScreen.setVisible(false);
+    this.hud.setVisible(true);
+    this.minimap.setVisible(this.minimapBeforeDispecer);
   }
 
   private toggleMenu(): void {
@@ -640,6 +674,7 @@ export class OstravaSceneManager {
     const height = Math.max(1, window.innerHeight);
     this.renderer.setSize(width, height);
     this.cameraController.setAspect(width / height);
+    this.dispecerScreen.resize();
   };
 
   private isFallbackCodeUnbound(code: string): boolean {
@@ -655,12 +690,15 @@ export class OstravaSceneManager {
 
     if (ev.code === 'Escape') {
       if (!ev.repeat) {
+        if (this.activeGameMode === 'dispecer' && this.dispecerScreen.closeModalsOnEscape()) {
+          return;
+        }
         this.toggleMenu();
       }
       return;
     }
 
-    if (this.mainMenu.isVisible()) {
+    if (this.mainMenu.isVisible() || this.activeGameMode === 'dispecer') {
       return;
     }
 
@@ -776,6 +814,19 @@ export class OstravaSceneManager {
     const rawDt = (nowMs - this.lastTimeMs) / 1000;
     this.lastTimeMs = nowMs;
     const menuOpen = this.mainMenu.isVisible();
+    if (this.activeGameMode === 'dispecer') {
+      this.audio.update({
+        dt: 0.016,
+        speedMs: 0,
+        controller: 0,
+        braking: false,
+        magneticBrake: false,
+        inSwitchZone: false,
+      });
+      this.dispecerScreen.stepAndRender(rawDt, nowMs, menuOpen);
+      return;
+    }
+
     const dt = menuOpen ? 0 : rawDt;
 
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
@@ -1059,6 +1110,7 @@ export class OstravaSceneManager {
     this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
+    this.dispecerScreen.dispose();
     this.minimap.dispose();
     this.mainMenu.dispose();
     this.switchVisuals?.dispose();

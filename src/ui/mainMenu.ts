@@ -24,6 +24,7 @@ export interface MainMenuStartSelection {
 
 export interface MainMenuCallbacks {
   readonly onStartShift: (selection: MainMenuStartSelection) => void;
+  readonly onStartDispecer: () => void;
   readonly onResume: () => void;
   readonly onSelectTimeOfDay: (time: TimeOfDay) => void;
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
@@ -84,6 +85,7 @@ export class MainMenu {
   private readonly modeFreeBtn: HTMLButtonElement;
   private readonly timeButtons = new Map<TimeOfDay, HTMLButtonElement>();
   private readonly startBtn: HTMLButtonElement;
+  private readonly startDispecerBtn: HTMLButtonElement;
   private readonly resumeBtn: HTMLButtonElement;
   private readonly keybindRowsEl: HTMLElement;
   private readonly keybindNoticeEl: HTMLElement;
@@ -194,31 +196,31 @@ export class MainMenu {
                 </div>
               </div>
 
-              <!-- MODE 2: CAREER (IN DEVELOPMENT) -->
-              <div data-role="mode-career" style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.48);border:1px dashed rgba(148,163,184,0.35);display:flex;flex-direction:column;gap:10px;">
+              <!-- MODE 2: DISPECER DPO (OSTRAVA TYCOON) -->
+              <div data-role="mode-dispecer" style="padding:14px 16px;border-radius:12px;background:linear-gradient(155deg,rgba(14,116,144,0.22),rgba(2,6,23,0.65));border:1px solid rgba(56,189,248,0.5);display:flex;flex-direction:column;gap:10px;">
                 <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
                   <div>
-                    <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#f59e0b;font-weight:700;">Režim 2 • Náhled</div>
-                    <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#e2e8f0;">Kariéra &amp; Výzvy</h2>
+                    <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;">Režim 2 • Tycoon</div>
+                    <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#f8fafc;">Dispečer DPO (Ostrava Tycoon)</h2>
                   </div>
-                  <span style="padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.45);color:#fde68a;white-space:nowrap;">Ve vývoji</span>
+                  <span style="padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;white-space:nowrap;">Nový režim</span>
                 </div>
                 <p style="margin:0;font-size:0.78rem;line-height:1.45;color:#cbd5e1;">
-                  <b>Připravujeme v dalším milníku.</b> Strukturovaný kariérní postup řidiče DPO Ostrava s postupným odemykáním vozů (Stadler Tango NF2, T3R.P) a scénářů podle reálného provozu.
+                  Řiďte celý tramvajový provoz Ostravy z dispečinku na 2.5D izometrické mapě. Stavějte nové tratě a zastávky, nakupujte tramvaje T3, VarioLF a Stadler nOVA a zvládejte špičky i velké ostravské akce.
                 </p>
-                <div style="display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:#94a3b8;">
-                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
-                    <b style="color:#e2e8f0;">Ranní špička • Hlavní nádraží</b><br/>Přísný jízdní řád a hustý silniční provoz
+                <div style="display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:#cbd5e1;">
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.22);">
+                    <b style="color:#f8fafc;">Rozpočet 10 000 000 Kč • Vozovna Křivá</b><br/>2× Tatra T3 v DPO nátěru + základní koridor v provozu
                   </div>
-                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
-                    <b style="color:#e2e8f0;">Výluka na Náměstí Republiky</b><br/>Odklon přes výhybky s manuálním stavěním
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.22);">
+                    <b style="color:#f8fafc;">Špičky &amp; Ostravské eventy</b><br/>Hokej v Ostravar Aréně, koncerty v DOV a ranní nápor
                   </div>
-                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.7);border:1px solid rgba(148,163,184,0.16);">
-                    <b style="color:#e2e8f0;">Noční rozjezd • Komfort 95 %+</b><br/>Plynulá jízda bez prudkého brzdění
+                  <div style="padding:7px 9px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(56,189,248,0.22);">
+                    <b style="color:#f8fafc;">Obchod, vozovna a správa linek</b><br/>Rozšiřování vozového parku a vypravování posil
                   </div>
                 </div>
-                <button type="button" disabled style="margin-top:auto;padding:8px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(148,163,184,0.25);background:rgba(30,41,59,0.55);color:#94a3b8;cursor:not-allowed;">
-                  Připravujeme v dalším milníku
+                <button type="button" data-role="menu-start-dispecer" style="margin-top:auto;padding:10px 14px;border-radius:9px;border:none;font-size:0.84rem;font-weight:800;background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;cursor:pointer;box-shadow:0 6px 18px rgba(2,132,199,0.35);">
+                  Spustit Dispečer DPO
                 </button>
               </div>
             </div>
@@ -353,6 +355,7 @@ export class MainMenu {
     this.modeNavBtn = this.backdrop.querySelector('[data-role="mode-nav"]')!;
     this.modeFreeBtn = this.backdrop.querySelector('[data-role="mode-free"]')!;
     this.startBtn = this.backdrop.querySelector('[data-role="menu-start"]')!;
+    this.startDispecerBtn = this.backdrop.querySelector('[data-role="menu-start-dispecer"]')!;
     this.resumeBtn = this.backdrop.querySelector('[data-role="menu-resume"]')!;
     this.keybindRowsEl = this.backdrop.querySelector('[data-role="keybind-rows"]')!;
     this.keybindNoticeEl = this.backdrop.querySelector('[data-role="keybind-notice"]')!;
@@ -397,6 +400,12 @@ export class MainMenu {
         timeOfDay: this.selectedTime,
         driveMode: this.selectedDriveMode,
       });
+    });
+
+    this.startDispecerBtn.addEventListener('click', () => {
+      this.hasStartedOnce = true;
+      this.setVisible(false);
+      this.callbacks.onStartDispecer();
     });
 
     this.resumeBtn.addEventListener('click', () => {

@@ -1229,6 +1229,10 @@ export class TramHud {
     this.metaStatusEl.textContent = `${camLabel} • Chunky: ${snapshot.loadedChunks}`;
   }
 
+  setVisible(show: boolean): void {
+    this.root.style.display = show ? 'block' : 'none';
+  }
+
   dispose(): void {
     this.root.remove();
   }
