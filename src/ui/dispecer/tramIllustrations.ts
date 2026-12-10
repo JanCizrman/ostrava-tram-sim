@@ -3,12 +3,12 @@ import type { TramModelId } from '../../core/index.ts';
 export type ShopCardAssetKey = TramModelId | 'depot_lv2' | 'modern_stop';
 
 export const SHOP_CARD_ASSETS: Record<ShopCardAssetKey, string> = {
-  t3_solo: '/assets/shop/t3-solo.png',
-  t3_pair: '/assets/shop/t3-souprava.png',
-  vario_lf: '/assets/shop/variolf.png',
-  stadler_nova: '/assets/shop/stadler-nova.png',
-  depot_lv2: '/assets/shop/vozovna-lv2.png',
-  modern_stop: '/assets/shop/zastavka-modern.png',
+  t3_solo: './assets/shop/t3-solo.png',
+  t3_pair: './assets/shop/t3-souprava.png',
+  vario_lf: './assets/shop/variolf.png',
+  stadler_nova: './assets/shop/stadler-nova.png',
+  depot_lv2: './assets/shop/vozovna-lv2.png',
+  modern_stop: './assets/shop/zastavka-modern.png',
 };
 
 export function getShopCardImageHtml(assetKey: ShopCardAssetKey, alt: string): string {

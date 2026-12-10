@@ -225,6 +225,22 @@ export class OstravaSceneManager {
       onToggleMinimap: () => this.toggleMinimap(),
       onCycleTimeOfDay: () => this.cycleTimeOfDay(),
       onCycleHeadlights: () => this.cycleHeadlights(),
+      onControllerStepUp: () => {
+        this.audio.unlock();
+        this.stepControllerUp();
+      },
+      onControllerStepDown: () => {
+        this.audio.unlock();
+        this.stepControllerDown();
+      },
+      onControllerNeutral: () => {
+        this.audio.unlock();
+        this.setControllerNeutral();
+      },
+      onEmergencyBrakeChange: (active) => {
+        this.audio.unlock();
+        this.setEmergencyBrake(active);
+      },
     });
     this.hud.setKeyBindings(this.keyBindings);
 
@@ -261,7 +277,7 @@ export class OstravaSceneManager {
     );
 
     this.chunkManager = new WorldChunkManager(
-      '/data/osm',
+      './data/osm',
       {
         onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
         onChunkUnloaded: (key) => this.handleChunkUnloaded(key),
@@ -691,6 +707,47 @@ export class OstravaSceneManager {
     this.statusHintUntilMs = performance.now() + durationMs;
   }
 
+  private stepControllerUp(): void {
+    if (this.lastDoorPhase !== 'closed') {
+      this.setTemporaryHint(
+        `Zavřete dveře (${formatKeyCodeLabel(this.keyBindings.toggleDoors)}) před odjezdem`,
+        1800
+      );
+      return;
+    }
+    this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_up');
+    if (this.controllerNotchIndex >= 0) {
+      this.reverseArmed = false;
+    }
+  }
+
+  private stepControllerDown(): void {
+    if (this.lastDoorPhase !== 'closed') {
+      this.setTemporaryHint(
+        `Zavřete dveře (${formatKeyCodeLabel(this.keyBindings.toggleDoors)}) před odjezdem`,
+        1800
+      );
+      return;
+    }
+    this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_down');
+    if (this.controllerNotchIndex < 0 && Math.abs(this.tramState.speed) <= 0.15) {
+      this.reverseArmed = true;
+    }
+  }
+
+  private setControllerNeutral(): void {
+    this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'coast_neutral');
+    this.reverseArmed = false;
+  }
+
+  private setEmergencyBrake(active: boolean): void {
+    this.controls.emergencyBrake = active;
+    if (active) {
+      this.controllerNotchIndex = 0;
+      this.reverseArmed = false;
+    }
+  }
+
   private readonly onResize = (): void => {
     const width = window.innerWidth;
     const height = Math.max(1, window.innerHeight);
@@ -744,17 +801,7 @@ export class OstravaSceneManager {
     if (isUp) {
       ev.preventDefault();
       if (!ev.repeat) {
-        if (this.lastDoorPhase !== 'closed') {
-          this.setTemporaryHint(
-            `Zavřete dveře (${formatKeyCodeLabel(kb.toggleDoors)}) před odjezdem`,
-            1800
-          );
-          return;
-        }
-        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_up');
-        if (this.controllerNotchIndex >= 0) {
-          this.reverseArmed = false;
-        }
+        this.stepControllerUp();
       }
       return;
     }
@@ -762,34 +809,21 @@ export class OstravaSceneManager {
     if (isDown) {
       ev.preventDefault();
       if (!ev.repeat) {
-        if (this.lastDoorPhase !== 'closed') {
-          this.setTemporaryHint(
-            `Zavřete dveře (${formatKeyCodeLabel(kb.toggleDoors)}) před odjezdem`,
-            1800
-          );
-          return;
-        }
-        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'step_down');
-        if (this.controllerNotchIndex < 0 && Math.abs(this.tramState.speed) <= 0.15) {
-          this.reverseArmed = true;
-        }
+        this.stepControllerDown();
       }
       return;
     }
 
     if (isNeutral) {
       if (!ev.repeat) {
-        this.controllerNotchIndex = stepControllerNotch(this.controllerNotchIndex, 'coast_neutral');
-        this.reverseArmed = false;
+        this.setControllerNeutral();
       }
       return;
     }
 
     if (ev.code === kb.emergencyBrake) {
       ev.preventDefault();
-      this.controls.emergencyBrake = true;
-      this.controllerNotchIndex = 0;
-      this.reverseArmed = false;
+      this.setEmergencyBrake(true);
       return;
     }
 

@@ -60,6 +60,7 @@ function osmDataPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [osmDataPlugin()],
   test: {
     environment: 'node',

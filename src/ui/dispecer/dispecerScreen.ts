@@ -60,7 +60,7 @@ export class DispecerScreen {
     ].join(';');
 
     this.root.innerHTML = `
-      <canvas data-role="dispecer-canvas" style="width:100%;height:100%;display:block;"></canvas>
+      <canvas data-role="dispecer-canvas" style="width:100%;height:100%;display:block;touch-action:none;"></canvas>
 
       <!-- Top-left status card (Style 1B dark navy translucent panel) -->
       <div style="position:fixed;top:14px;left:16px;display:flex;flex-direction:column;gap:0;pointer-events:none;z-index:220;min-width:255px;">
@@ -138,16 +138,19 @@ export class DispecerScreen {
         </button>
       </div>
 
-      <!-- Bottom-right speed controls + compact radar minimap -->
-      <div style="position:fixed;bottom:14px;right:16px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:220;">
+      <!-- Bottom-right zoom + speed controls + compact radar minimap -->
+      <div style="position:fixed;bottom:14px;right:16px;display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:220;touch-action:manipulation;">
         <div style="display:flex;align-items:center;gap:4px;padding:5px 7px;border-radius:10px;background:rgba(17,33,54,0.9);border:1px solid rgba(125,211,252,0.3);backdrop-filter:blur(10px);box-shadow:0 8px 22px rgba(15,23,42,0.35);">
+          <button type="button" data-zoom-btn="out" title="Oddálit mapu" style="padding:5px 9px;border-radius:7px;font-size:0.78rem;font-weight:900;cursor:pointer;border:1px solid rgba(148,163,184,0.28);background:rgba(30,48,74,0.85);color:#e2e8f0;touch-action:manipulation;">−</button>
+          <button type="button" data-zoom-btn="in" title="Přiblížit mapu" style="padding:5px 9px;border-radius:7px;font-size:0.78rem;font-weight:900;cursor:pointer;border:1px solid rgba(148,163,184,0.28);background:rgba(30,48,74,0.85);color:#e2e8f0;touch-action:manipulation;">+</button>
+          <div style="width:1px;height:18px;background:rgba(148,163,184,0.22);margin:0 2px;"></div>
           <button type="button" data-speed-btn="1">1x</button>
           <button type="button" data-speed-btn="2">2x</button>
           <button type="button" data-speed-btn="5">5x</button>
           <button type="button" data-speed-btn="0">||</button>
         </div>
         <div style="padding:5px;border-radius:12px;background:rgba(12,28,43,0.92);border:1px solid rgba(56,189,248,0.42);backdrop-filter:blur(10px);box-shadow:0 12px 30px rgba(15,23,42,0.45);">
-          <canvas data-role="disp-minimap" width="176" height="126" style="width:176px;height:126px;display:block;border-radius:8px;cursor:crosshair;"></canvas>
+          <canvas data-role="disp-minimap" width="176" height="126" style="width:176px;height:126px;display:block;border-radius:8px;cursor:crosshair;touch-action:none;"></canvas>
         </div>
       </div>
 
@@ -243,6 +246,13 @@ export class DispecerScreen {
     this.root
       .querySelector<HTMLButtonElement>('[data-role="disp-to-3d"]')!
       .addEventListener('click', () => this.callbacks.onSwitchTo3D());
+
+    this.root
+      .querySelector<HTMLButtonElement>('[data-zoom-btn="in"]')!
+      .addEventListener('click', () => this.renderer.zoomBy(1.2));
+    this.root
+      .querySelector<HTMLButtonElement>('[data-zoom-btn="out"]')!
+      .addEventListener('click', () => this.renderer.zoomBy(0.84));
 
     const speeds: GameSpeed[] = [0, 1, 2, 5];
     for (const s of speeds) {

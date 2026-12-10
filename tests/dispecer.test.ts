@@ -265,7 +265,7 @@ describe('Dispecer DPO (Ostrava Tycoon) simulation engine', () => {
     ] as const;
     for (const key of expectedKeys) {
       const url = SHOP_CARD_ASSETS[key];
-      expect(url).toMatch(/^\/assets\/shop\/.+\.png$/);
+      expect(url).toMatch(/^\.\/assets\/shop\/.+\.png$/);
       const html = getShopCardImageHtml(key, key);
       expect(html).toContain(`<img src="${url}"`);
     }

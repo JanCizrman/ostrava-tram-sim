@@ -80,6 +80,10 @@ export interface TramHudCallbacks {
   readonly onToggleMinimap: () => void;
   readonly onCycleTimeOfDay: () => void;
   readonly onCycleHeadlights: () => void;
+  readonly onControllerStepUp: () => void;
+  readonly onControllerStepDown: () => void;
+  readonly onControllerNeutral: () => void;
+  readonly onEmergencyBrakeChange: (active: boolean) => void;
 }
 
 const HUD_STYLE_ID = 'tsw-hud-styles';
@@ -556,6 +560,95 @@ function ensureHudStyles(): void {
       text-align: center;
     }
 
+    .tsw-touch-toggle.is-active {
+      background: rgba(13, 148, 136, 0.42);
+      border-color: rgba(45, 212, 191, 0.85);
+      color: #ffffff;
+    }
+    .tsw-touch-pad {
+      position: fixed;
+      z-index: 108;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px;
+      pointer-events: auto;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .tsw-touch-drive-pad {
+      left: 16px;
+      bottom: 242px;
+      min-width: 158px;
+    }
+    .tsw-touch-action-pad {
+      right: 16px;
+      bottom: 242px;
+    }
+    .tsw-touch-drive-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(44px, 1fr));
+      gap: 6px;
+    }
+    .tsw-touch-action-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(84px, 1fr));
+      gap: 7px;
+    }
+    .tsw-touch-btn {
+      pointer-events: auto;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      min-height: 48px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(15, 28, 42, 0.82);
+      color: #f8fafc;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+      transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
+    }
+    .tsw-touch-btn:active {
+      transform: scale(0.96);
+    }
+    .tsw-touch-btn small {
+      font-size: 10px;
+      font-weight: 700;
+      color: #94a3b8;
+    }
+    .tsw-touch-stop {
+      grid-column: span 3;
+      min-height: 40px;
+      background: linear-gradient(180deg, rgba(220, 38, 38, 0.86), rgba(153, 27, 27, 0.92));
+      border-color: rgba(252, 165, 165, 0.65);
+      color: #ffffff;
+      letter-spacing: 0.04em;
+    }
+    .tsw-touch-stop.is-engaged {
+      background: linear-gradient(180deg, #ef4444, #b91c1c);
+      box-shadow: 0 0 16px rgba(239, 68, 68, 0.65);
+    }
+    .tsw-touch-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #94a3b8;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
     @media (max-width: 1400px) {
       .tsw-top-wrap {
         max-width: calc(100vw - 410px);
@@ -641,8 +734,23 @@ export class TramHud {
   private readonly metaStatusEl: HTMLElement;
   private readonly menuBtn: HTMLButtonElement;
 
+  // Tablet / touch controls
+  private readonly touchToggleBtn: HTMLButtonElement;
+  private readonly touchDrivePadEl: HTMLElement;
+  private readonly touchActionPadEl: HTMLElement;
+  private readonly touchNotchEl: HTMLElement;
+  private readonly touchStepUpBtn: HTMLButtonElement;
+  private readonly touchNeutralBtn: HTMLButtonElement;
+  private readonly touchStepDownBtn: HTMLButtonElement;
+  private readonly touchStopBtn: HTMLButtonElement;
+  private readonly touchDoorsBtn: HTMLButtonElement;
+  private readonly touchSwitchBtn: HTMLButtonElement;
+  private readonly touchBellBtn: HTMLButtonElement;
+  private readonly touchCamBtn: HTMLButtonElement;
+
   private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
   private helpOpen = false;
+  private touchMode = false;
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
     ensureHudStyles();
@@ -684,6 +792,10 @@ export class TramHud {
           <span class="tsw-buse-sep"></span>
           <button type="button" class="tsw-switch-pill" data-role="switch-top-btn" title="Přehodit výhybku">
             Výhybka —
+          </button>
+          <span class="tsw-buse-sep"></span>
+          <button type="button" class="tsw-switch-pill tsw-touch-toggle" data-role="touch-toggle-btn" title="Zapnout/vypnout dotykové ovládání">
+            Dotyk
           </button>
         </div>
 
@@ -834,6 +946,32 @@ export class TramHud {
           <button type="button" class="tsw-btn" data-role="menu-btn">Menu (Esc)</button>
         </div>
       </div>
+
+      <!-- 5. TABLET TOUCH CONTROLS (Bottom-left drive pad + Bottom-right thumb actions) -->
+      <div class="tsw-glass tsw-touch-pad tsw-touch-drive-pad" data-role="touch-drive-pad">
+        <div class="tsw-touch-head">
+          <span>Řadič</span>
+          <span data-role="touch-notch-badge" style="color:#2dd4bf;font-weight:800;">0 (Výběh)</span>
+        </div>
+        <div class="tsw-touch-drive-grid">
+          <button type="button" class="tsw-touch-btn" data-touch-btn="step-down" title="Brzda / ubírat stupeň">−<small>Brzda</small></button>
+          <button type="button" class="tsw-touch-btn" data-touch-btn="neutral" title="Výběh / nula">0<small>Výběh</small></button>
+          <button type="button" class="tsw-touch-btn" data-touch-btn="step-up" title="Přidat stupeň">+<small>Jízda</small></button>
+          <button type="button" class="tsw-touch-btn tsw-touch-stop" data-touch-btn="stop">STOP • NOUZOVÁ BRZDA</button>
+        </div>
+      </div>
+
+      <div class="tsw-glass tsw-touch-pad tsw-touch-action-pad" data-role="touch-action-pad">
+        <div class="tsw-touch-head">
+          <span>Ovládání vozu</span>
+        </div>
+        <div class="tsw-touch-action-grid">
+          <button type="button" class="tsw-touch-btn" data-touch-btn="doors">Dveře<small data-role="touch-doors-sub">Zavřeno</small></button>
+          <button type="button" class="tsw-touch-btn" data-touch-btn="switch">Výhybka<small data-role="touch-switch-sub">—</small></button>
+          <button type="button" class="tsw-touch-btn" data-touch-btn="bell">Zvonek<small>Cink</small></button>
+          <button type="button" class="tsw-touch-btn" data-touch-btn="camera">Kamera<small data-role="touch-cam-sub">Kabina</small></button>
+        </div>
+      </div>
     `;
 
     container.appendChild(this.root);
@@ -891,6 +1029,47 @@ export class TramHud {
     this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
     this.metaStatusEl = this.root.querySelector('[data-role="meta-status"]')!;
     this.menuBtn = this.root.querySelector('[data-role="menu-btn"]')!;
+
+    this.touchToggleBtn = this.root.querySelector('[data-role="touch-toggle-btn"]')!;
+    this.touchDrivePadEl = this.root.querySelector('[data-role="touch-drive-pad"]')!;
+    this.touchActionPadEl = this.root.querySelector('[data-role="touch-action-pad"]')!;
+    this.touchNotchEl = this.root.querySelector('[data-role="touch-notch-badge"]')!;
+    this.touchStepUpBtn = this.root.querySelector('[data-touch-btn="step-up"]')!;
+    this.touchNeutralBtn = this.root.querySelector('[data-touch-btn="neutral"]')!;
+    this.touchStepDownBtn = this.root.querySelector('[data-touch-btn="step-down"]')!;
+    this.touchStopBtn = this.root.querySelector('[data-touch-btn="stop"]')!;
+    this.touchDoorsBtn = this.root.querySelector('[data-touch-btn="doors"]')!;
+    this.touchSwitchBtn = this.root.querySelector('[data-touch-btn="switch"]')!;
+    this.touchBellBtn = this.root.querySelector('[data-touch-btn="bell"]')!;
+    this.touchCamBtn = this.root.querySelector('[data-touch-btn="camera"]')!;
+
+    const autoTouch =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+    this.setTouchMode(autoTouch);
+
+    this.touchToggleBtn.addEventListener('click', () => {
+      this.setTouchMode(!this.touchMode);
+    });
+    this.touchStepUpBtn.addEventListener('click', callbacks.onControllerStepUp);
+    this.touchNeutralBtn.addEventListener('click', callbacks.onControllerNeutral);
+    this.touchStepDownBtn.addEventListener('click', callbacks.onControllerStepDown);
+    this.touchDoorsBtn.addEventListener('click', callbacks.onToggleDoors);
+    this.touchSwitchBtn.addEventListener('click', callbacks.onToggleSwitch);
+    this.touchBellBtn.addEventListener('click', callbacks.onRingBell);
+    this.touchCamBtn.addEventListener('click', callbacks.onToggleCamera);
+
+    const engageStop = (ev: Event): void => {
+      ev.preventDefault();
+      callbacks.onEmergencyBrakeChange(true);
+    };
+    const releaseStop = (): void => {
+      callbacks.onEmergencyBrakeChange(false);
+    };
+    this.touchStopBtn.addEventListener('pointerdown', engageStop);
+    this.touchStopBtn.addEventListener('pointerup', releaseStop);
+    this.touchStopBtn.addEventListener('pointercancel', releaseStop);
+    this.touchStopBtn.addEventListener('pointerleave', releaseStop);
 
     this.setKeyBindings(this.keyBindings);
 
@@ -1227,6 +1406,66 @@ export class TramHud {
     this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (${formatKeyCodeLabel(keyMap.cycleHeadlights)})`;
     const camLabel = snapshot.cameraMode === 'cab' ? 'Kabina řidiče' : 'Volná kamera';
     this.metaStatusEl.textContent = `${camLabel} • Chunky: ${snapshot.loadedChunks}`;
+
+    // 5. Touch controls live state sync
+    if (this.touchMode) {
+      const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);
+      this.touchNotchEl.textContent =
+        notch.index === 0 ? '0 (Výběh)' : notch.code;
+      this.touchNotchEl.style.color =
+        notch.index > 0 ? '#4ade80' : notch.index < 0 ? '#fbbf24' : '#2dd4bf';
+
+      this.touchStopBtn.classList.toggle('is-engaged', snapshot.emergencyBrake);
+
+      const doorsSub = this.touchDoorsBtn.querySelector('[data-role="touch-doors-sub"]');
+      if (snapshot.doorPhase === 'closing') {
+        this.touchDoorsBtn.style.background = 'rgba(245, 158, 11, 0.34)';
+        this.touchDoorsBtn.style.borderColor = 'rgba(251, 191, 36, 0.8)';
+        if (doorsSub) doorsSub.textContent = 'Zavírání';
+      } else if (snapshot.doorsOpen) {
+        this.touchDoorsBtn.style.background = 'rgba(22, 163, 74, 0.38)';
+        this.touchDoorsBtn.style.borderColor = 'rgba(74, 222, 128, 0.85)';
+        if (doorsSub) doorsSub.textContent = 'Otevřeno';
+      } else if (snapshot.stopCyclePhase === 'in_zone_ready') {
+        this.touchDoorsBtn.style.background = 'rgba(14, 116, 144, 0.45)';
+        this.touchDoorsBtn.style.borderColor = 'rgba(34, 211, 238, 0.85)';
+        if (doorsSub) doorsSub.textContent = 'Otevřít!';
+      } else {
+        this.touchDoorsBtn.style.background = 'rgba(15, 28, 42, 0.82)';
+        this.touchDoorsBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
+        if (doorsSub) doorsSub.textContent = 'Zavřeno';
+      }
+
+      const switchSub = this.touchSwitchBtn.querySelector('[data-role="touch-switch-sub"]');
+      if (snapshot.upcomingSwitch) {
+        const arrow = formatSwitchDirectionArrow(snapshot.upcomingSwitch.direction);
+        if (switchSub) {
+          switchSub.textContent = `${arrow} ${Math.round(snapshot.upcomingSwitch.distanceMeters)}m`;
+        }
+        this.touchSwitchBtn.style.borderColor = snapshot.upcomingSwitch.locked
+          ? 'rgba(245, 158, 11, 0.7)'
+          : 'rgba(45, 212, 191, 0.7)';
+      } else {
+        if (switchSub) switchSub.textContent = 'Žádná';
+        this.touchSwitchBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
+      }
+
+      const camSub = this.touchCamBtn.querySelector('[data-role="touch-cam-sub"]');
+      if (camSub) {
+        camSub.textContent = snapshot.cameraMode === 'cab' ? 'Kabina' : 'Vnější';
+      }
+    }
+  }
+
+  setTouchMode(enabled: boolean): void {
+    this.touchMode = enabled;
+    this.touchToggleBtn.classList.toggle('is-active', enabled);
+    this.touchDrivePadEl.style.display = enabled ? 'flex' : 'none';
+    this.touchActionPadEl.style.display = enabled ? 'flex' : 'none';
+  }
+
+  isTouchModeEnabled(): boolean {
+    return this.touchMode;
   }
 
   setVisible(show: boolean): void {

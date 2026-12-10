@@ -95,7 +95,7 @@ export class WorldChunkManager {
   private unloadedCount = 0;
 
   constructor(
-    baseUrl = '/data/osm',
+    baseUrl = './data/osm',
     callbacks: WorldChunkCallbacks = {},
     options: { fetcher?: JsonFetcher; loadRadius?: number; unloadRadius?: number } = {}
   ) {

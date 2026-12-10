@@ -114,12 +114,18 @@ export class IsometricOstravaMapRenderer {
   private activeTool: DispecerMapTool = 'inspect';
   private cityLayout: OstravaCityLayout | null = null;
 
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
   private dragging = false;
   private dragMoved = false;
+  private wasPinching = false;
+  private activePointerType = 'mouse';
   private dragStartX = 0;
   private dragStartY = 0;
   private dragOriginPanX = 0;
   private dragOriginPanY = 0;
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1.0;
+  private pinchStartWorld = { wx: 15, wy: 15 };
 
   private readonly onClickHit: (hit: DispecerMapHit) => void;
 
@@ -131,10 +137,12 @@ export class IsometricOstravaMapRenderer {
     }
     this.ctx = context;
     this.onClickHit = onClickHit;
+    this.canvas.style.touchAction = 'none';
 
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
     this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
   }
 
@@ -177,27 +185,75 @@ export class IsometricOstravaMapRenderer {
     this.cam.panY = Math.max(-800, Math.min(800, targetPanY));
   }
 
+  zoomBy(factor: number): void {
+    const sx = this.cam.width * 0.5;
+    const sy = this.cam.height * 0.5;
+    const before = screenToWorld(sx, sy, this.cam);
+    this.cam.zoom = Math.max(0.55, Math.min(2.0, this.cam.zoom * factor));
+    const after = worldToScreen(before.wx, before.wy, this.cam);
+    this.cam.panX = Math.max(-1100, Math.min(1100, this.cam.panX + (sx - after.x)));
+    this.cam.panY = Math.max(-800, Math.min(800, this.cam.panY + (sy - after.y)));
+  }
+
   private readonly handlePointerDown = (ev: PointerEvent): void => {
-    this.dragging = true;
-    this.dragMoved = false;
-    this.dragStartX = ev.clientX;
-    this.dragStartY = ev.clientY;
-    this.dragOriginPanX = this.cam.panX;
-    this.dragOriginPanY = this.cam.panY;
-    if (this.activeTool === 'inspect') {
-      this.canvas.style.cursor = 'grabbing';
+    this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    this.activePointerType = ev.pointerType;
+    try {
+      this.canvas.setPointerCapture?.(ev.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
+
+    if (this.activePointers.size === 1) {
+      this.dragging = true;
+      this.dragMoved = false;
+      this.wasPinching = false;
+      this.dragStartX = ev.clientX;
+      this.dragStartY = ev.clientY;
+      this.dragOriginPanX = this.cam.panX;
+      this.dragOriginPanY = this.cam.panY;
+      if (this.activeTool === 'inspect') {
+        this.canvas.style.cursor = 'grabbing';
+      }
+    } else if (this.activePointers.size >= 2) {
+      this.dragging = false;
+      this.dragMoved = true;
+      this.wasPinching = true;
+      const pts = Array.from(this.activePointers.values());
+      const rect = this.canvas.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
+      const midY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
+      this.pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      this.pinchStartZoom = this.cam.zoom;
+      this.pinchStartWorld = screenToWorld(midX, midY, this.cam);
     }
   };
 
   private readonly handlePointerMove = (ev: PointerEvent): void => {
+    if (this.activePointers.has(ev.pointerId)) {
+      this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    }
+
     const rect = this.canvas.getBoundingClientRect();
-    const x = ev.clientX - rect.left;
-    const y = ev.clientY - rect.top;
+
+    if (this.activePointers.size >= 2) {
+      const pts = Array.from(this.activePointers.values());
+      const midX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
+      const midY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const scale = dist / Math.max(10, this.pinchStartDist);
+      this.cam.zoom = Math.max(0.55, Math.min(2.0, this.pinchStartZoom * scale));
+      const after = worldToScreen(this.pinchStartWorld.wx, this.pinchStartWorld.wy, this.cam);
+      this.cam.panX = Math.max(-1100, Math.min(1100, this.cam.panX + (midX - after.x)));
+      this.cam.panY = Math.max(-800, Math.min(800, this.cam.panY + (midY - after.y)));
+      return;
+    }
 
     if (this.dragging) {
       const dx = ev.clientX - this.dragStartX;
       const dy = ev.clientY - this.dragStartY;
-      if (Math.hypot(dx, dy) > 5) {
+      const tapSlop = this.activePointerType === 'touch' ? 10 : 5;
+      if (Math.hypot(dx, dy) > tapSlop) {
         this.dragMoved = true;
       }
       this.cam.panX = Math.max(-1100, Math.min(1100, this.dragOriginPanX + dx));
@@ -205,6 +261,8 @@ export class IsometricOstravaMapRenderer {
       return;
     }
 
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
     this.hoverHit = this.pickHit(x, y);
     if (this.hoverHit) {
       this.canvas.style.cursor = 'pointer';
@@ -214,11 +272,24 @@ export class IsometricOstravaMapRenderer {
   };
 
   private readonly handlePointerUp = (ev: PointerEvent): void => {
-    if (!this.dragging) return;
+    const hadPointer = this.activePointers.delete(ev.pointerId);
+    if (!hadPointer && !this.dragging) return;
+
+    if (this.activePointers.size === 1) {
+      const remaining = Array.from(this.activePointers.values())[0];
+      this.dragging = true;
+      this.dragMoved = true;
+      this.dragStartX = remaining.x;
+      this.dragStartY = remaining.y;
+      this.dragOriginPanX = this.cam.panX;
+      this.dragOriginPanY = this.cam.panY;
+      return;
+    }
+
     this.dragging = false;
     this.canvas.style.cursor = this.activeTool === 'inspect' ? 'grab' : 'crosshair';
 
-    if (!this.dragMoved) {
+    if (ev.type === 'pointerup' && !this.dragMoved && !this.wasPinching) {
       const rect = this.canvas.getBoundingClientRect();
       if (
         ev.clientX >= rect.left &&
@@ -232,6 +303,7 @@ export class IsometricOstravaMapRenderer {
         }
       }
     }
+    this.wasPinching = false;
   };
 
   private readonly handleWheel = (ev: WheelEvent): void => {
@@ -1023,7 +1095,7 @@ export class IsometricOstravaMapRenderer {
       { x: 0, y: 0, w: 330, h: 175 }, // Top-left budget/time HUD
       { x: Math.max(0, width - 375), y: 0, w: 375, h: 145 }, // Top-right event/buttons
       { x: width * 0.5 - 325, y: Math.max(0, height - 102), w: 650, h: 102 }, // Bottom-center toolbar
-      { x: Math.max(0, width - 220), y: Math.max(0, height - 210), w: 220, h: 210 }, // Bottom-right minimap + speed
+      { x: Math.max(0, width - 255), y: Math.max(0, height - 214), w: 255, h: 214 }, // Bottom-right minimap + speed + zoom
     ];
 
     const placeBox = (
@@ -1499,6 +1571,7 @@ export class IsometricOstravaMapRenderer {
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
     this.canvas.removeEventListener('wheel', this.handleWheel);
   }
 }
