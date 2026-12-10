@@ -24,7 +24,11 @@ EARTH_RADIUS_M = 6_378_137.0
 # (south, west, north, east)
 MVP_BBOX = (49.8130, 18.2580, 49.8560, 18.3020)
 FULL_OSTRAVA_BBOX = (49.7600, 18.1400, 49.8750, 18.3600)
-DEFAULT_OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+DEFAULT_OVERPASS_URLS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+)
 
 
 def wgs84_to_local(lat: float, lon: float) -> tuple[float, float]:
@@ -32,9 +36,9 @@ def wgs84_to_local(lat: float, lon: float) -> tuple[float, float]:
     lat0_rad = math.radians(ORIGIN_LAT)
     d_lat = math.radians(lat - ORIGIN_LAT)
     d_lon = math.radians(lon - ORIGIN_LON)
-    x = EARTH_RADIUS_M * d_lon * math.cos(lat0_rad)
-    z = -EARTH_RADIUS_M * d_lat
-    return round(x, 3), round(z, 3)
+    x = round(EARTH_RADIUS_M * d_lon * math.cos(lat0_rad), 3) or 0.0
+    z = round(-EARTH_RADIUS_M * d_lat, 3) or 0.0
+    return x, z
 
 
 def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
@@ -47,6 +51,7 @@ def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
         f'  way["railway"="tram"]({box});\n'
         f'  node["railway"="tram_stop"]({box});\n'
         f'  node["public_transport"="platform"]["tram"="yes"]({box});\n'
+        f'  node["public_transport"="stop_position"]["tram"="yes"]({box});\n'
         f'  way["highway"~"^(primary|secondary|tertiary|residential|unclassified|pedestrian)$"]({box});\n'
         f'  way["building"]({box});\n'
         ");\n"
@@ -55,23 +60,28 @@ def build_overpass_query(bbox: tuple[float, float, float, float]) -> str:
     )
 
 
-def fetch_overpass(query: str, endpoint: str = DEFAULT_OVERPASS_URL) -> dict[str, Any]:
-    """Execute Overpass QL query over HTTP POST and return parsed JSON."""
+def fetch_overpass(query: str, endpoint: str | None = None) -> dict[str, Any]:
+    """Execute Overpass QL query over HTTP POST with fallback mirrors."""
+    endpoints = (endpoint,) if endpoint else DEFAULT_OVERPASS_URLS
     payload = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    req = urllib.request.Request(
-        endpoint,
-        data=payload,
-        headers={
-            "User-Agent": "ostrava-tram-sim/0.1 (https://github.com/JanCizrman/ostrava-tram-sim)",
-            "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Overpass API request failed: {exc}") from exc
+    last_error: Exception | None = None
+    for url in endpoints:
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "User-Agent": "ostrava-tram-sim/0.1 (https://github.com/JanCizrman/ostrava-tram-sim)",
+                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_error = exc
+            print(f"Mirror failed ({url}): {exc}")
+    raise RuntimeError(f"All Overpass API mirrors failed: {last_error}") from last_error
 
 
 def chunk_coords_for_point(x: float, z: float, chunk_size: int) -> tuple[int, int]:
@@ -116,6 +126,36 @@ def validate_track_connectivity(tracks: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def parse_building_height(way_id: int, tags: dict[str, Any]) -> float:
+    """Resolve building height in meters from OSM tags or deterministic fallback."""
+    raw_height = tags.get("height")
+    if isinstance(raw_height, str):
+        cleaned = "".join(ch for ch in raw_height.replace(",", ".") if ch.isdigit() or ch == ".")
+        if cleaned:
+            try:
+                val = float(cleaned)
+                if 2.5 <= val <= 160.0:
+                    return round(val, 2)
+            except ValueError:
+                pass
+
+    raw_levels = tags.get("building:levels")
+    if isinstance(raw_levels, str):
+        try:
+            levels = float(raw_levels.replace(",", "."))
+            if 1.0 <= levels <= 50.0:
+                return round(levels * 3.4 + 1.0, 2)
+        except ValueError:
+            pass
+
+    btype = str(tags.get("building", "yes"))
+    if btype in {"industrial", "warehouse", "manufacture", "works"}:
+        return round(14.0 + (way_id % 6) * 2.5, 2)
+    if btype in {"commercial", "retail", "office", "public"}:
+        return round(13.5 + (way_id % 5) * 2.0, 2)
+    return round(10.5 + (way_id % 7) * 1.5, 2)
+
+
 def partition_into_chunks(
     osm_data: dict[str, Any], chunk_size: int
 ) -> tuple[dict[tuple[int, int], dict[str, Any]], dict[str, Any]]:
@@ -154,7 +194,10 @@ def partition_into_chunks(
 
         if el_type == "node" and (
             tags.get("railway") == "tram_stop"
-            or (tags.get("public_transport") == "platform" and tags.get("tram") == "yes")
+            or (
+                tags.get("public_transport") in {"platform", "stop_position"}
+                and tags.get("tram") == "yes"
+            )
         ):
             nid = int(el["id"])
             if nid not in nodes:
@@ -167,7 +210,6 @@ def partition_into_chunks(
                     "name": tags.get("name", ""),
                     "x": x,
                     "z": z,
-                    "tags": tags,
                 }
             )
             continue
@@ -189,18 +231,19 @@ def partition_into_chunks(
                 "id": int(el["id"]),
                 "nodeIds": node_ids,
                 "points": points,
-                "tags": tags,
+                "name": tags.get("name", ""),
+                "oneway": tags.get("oneway", ""),
             }
             chunk["tracks"].append(track_obj)
             all_tracks.append(track_obj)
         elif "building" in tags:
+            way_id = int(el["id"])
             chunk["buildings"].append(
                 {
-                    "id": int(el["id"]),
+                    "id": way_id,
                     "points": points,
-                    "levels": tags.get("building:levels"),
-                    "height": tags.get("height"),
-                    "tags": tags,
+                    "heightMeters": parse_building_height(way_id, tags),
+                    "buildingType": str(tags.get("building", "yes")),
                 }
             )
         elif "highway" in tags:
@@ -230,12 +273,22 @@ def write_chunks_and_manifest(
     chunks_dir.mkdir(parents=True, exist_ok=True)
 
     manifest_chunks = []
+    stops_by_name: dict[str, dict[str, Any]] = {}
     for (cx, cz), payload in sorted(chunks.items()):
         filename = f"chunk_{cx}_{cz}.json"
         (chunks_dir / filename).write_text(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
             encoding="utf-8",
         )
+        for stop in payload["stops"]:
+            sname = str(stop.get("name", "")).strip()
+            if sname and sname not in stops_by_name:
+                stops_by_name[sname] = {
+                    "id": stop["id"],
+                    "name": sname,
+                    "x": stop["x"],
+                    "z": stop["z"],
+                }
         manifest_chunks.append(
             {
                 "cx": cx,
@@ -255,6 +308,7 @@ def write_chunks_and_manifest(
         "chunkSizeMeters": chunk_size,
         "chunkCount": len(manifest_chunks),
         "connectivity": connectivity,
+        "stopsSummary": sorted(stops_by_name.values(), key=lambda s: s["name"]),
         "chunks": manifest_chunks,
     }
     manifest_path = output_dir / "manifest.json"

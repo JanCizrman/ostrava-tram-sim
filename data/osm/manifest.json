@@ -1,0 +1,891 @@
+{
+  "origin": {
+    "name": "Náměstí Republiky, Ostrava",
+    "lat": 49.8308,
+    "lon": 18.2848
+  },
+  "scope": "mvp-centrum",
+  "bbox": [
+    49.813,
+    18.258,
+    49.856,
+    18.302
+  ],
+  "chunkSizeMeters": 512,
+  "chunkCount": 76,
+  "connectivity": {
+    "trackSegments": 176,
+    "uniqueNodes": 2434,
+    "connectedComponents": 2,
+    "switchNodes": 81,
+    "deadEndNodes": 16
+  },
+  "stopsSummary": [
+    {
+      "id": 3290625881,
+      "name": "Dolní Vítkovice",
+      "x": -663.971,
+      "z": 1435.877
+    },
+    {
+      "id": 3296974436,
+      "name": "Dolní Vítkovice Hlubina",
+      "x": -537.441,
+      "z": 882.708
+    },
+    {
+      "id": 3269216554,
+      "name": "Don Bosco",
+      "x": -445.723,
+      "z": 452.48
+    },
+    {
+      "id": 319550262,
+      "name": "Důl Jeremenko",
+      "x": -709.532,
+      "z": 2704.841
+    },
+    {
+      "id": 3301463509,
+      "name": "Důl Jindřich",
+      "x": -100.909,
+      "z": -1093.024
+    },
+    {
+      "id": 10821134750,
+      "name": "Důl Odra",
+      "x": -850.366,
+      "z": -2849.044
+    },
+    {
+      "id": 3304701391,
+      "name": "Důl Zárubek",
+      "x": 1238.12,
+      "z": 326.856
+    },
+    {
+      "id": 3296974438,
+      "name": "Dům energetiky",
+      "x": -1424.723,
+      "z": 179.915
+    },
+    {
+      "id": 3301463510,
+      "name": "Elektra",
+      "x": 230.355,
+      "z": -389.952
+    },
+    {
+      "id": 270830927,
+      "name": "Hlavní nádraží",
+      "x": -1173.301,
+      "z": -2202.122
+    },
+    {
+      "id": 3301463513,
+      "name": "Karolina",
+      "x": 144.029,
+      "z": -211.975
+    },
+    {
+      "id": 266453566,
+      "name": "Kolonie Jeremenko",
+      "x": -936.756,
+      "z": 3389.356
+    },
+    {
+      "id": 3296974440,
+      "name": "Krajský úřad",
+      "x": -897.6,
+      "z": 46.442
+    },
+    {
+      "id": 3304975174,
+      "name": "Křižíkova",
+      "x": -312.02,
+      "z": -1637.944
+    },
+    {
+      "id": 3290624266,
+      "name": "Mariánské náměstí",
+      "x": -1902.329,
+      "z": 419.118
+    },
+    {
+      "id": 3304975185,
+      "name": "Mor. Ostrava,Plynárny",
+      "x": -439.727,
+      "z": -1542.487
+    },
+    {
+      "id": 3304975179,
+      "name": "Muglinovská",
+      "x": -520.409,
+      "z": -2086.762
+    },
+    {
+      "id": 13088662222,
+      "name": "Náměstí Republiky",
+      "x": -552.916,
+      "z": -39.173
+    },
+    {
+      "id": 3304975181,
+      "name": "Náměstí S.Čecha",
+      "x": -868.856,
+      "z": -2139.126
+    },
+    {
+      "id": 14455070775,
+      "name": "Náměstí republiky",
+      "x": -297.02,
+      "z": -94.744
+    },
+    {
+      "id": 3290624270,
+      "name": "Pohraniční",
+      "x": -1481.982,
+      "z": 1362.094
+    },
+    {
+      "id": 3304975186,
+      "name": "Sad Boženy Němcové",
+      "x": -557.289,
+      "z": -2206.664
+    },
+    {
+      "id": 3290624274,
+      "name": "Stará ocelárna",
+      "x": -1881.038,
+      "z": 2142.377
+    },
+    {
+      "id": 3301463515,
+      "name": "Stodolní",
+      "x": 81.371,
+      "z": -642.336
+    },
+    {
+      "id": 6876295853,
+      "name": "U Hradu",
+      "x": 861.087,
+      "z": 66.257
+    },
+    {
+      "id": 3290626079,
+      "name": "Vagonka",
+      "x": -1674.293,
+      "z": 933.381
+    },
+    {
+      "id": 3290624268,
+      "name": "Vítkovice,Mírové náměstí",
+      "x": -1432.564,
+      "z": 1827.343
+    },
+    {
+      "id": 3301463518,
+      "name": "Výstaviště",
+      "x": 489.762,
+      "z": -220.568
+    },
+    {
+      "id": 3290626074,
+      "name": "Český dům",
+      "x": -725.876,
+      "z": 2039.785
+    },
+    {
+      "id": 3290626076,
+      "name": "Ředitelství Vítkovic",
+      "x": -2399.573,
+      "z": 2540.89
+    }
+  ],
+  "chunks": [
+    {
+      "cx": -5,
+      "cz": 2,
+      "file": "chunks/chunk_-5_2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 1,
+      "buildings": 0
+    },
+    {
+      "cx": -5,
+      "cz": 4,
+      "file": "chunks/chunk_-5_4.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 0,
+      "buildings": 0
+    },
+    {
+      "cx": -4,
+      "cz": -6,
+      "file": "chunks/chunk_-4_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 5,
+      "buildings": 118
+    },
+    {
+      "cx": -4,
+      "cz": -5,
+      "file": "chunks/chunk_-4_-5.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 4,
+      "buildings": 65
+    },
+    {
+      "cx": -4,
+      "cz": -4,
+      "file": "chunks/chunk_-4_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 5,
+      "buildings": 5
+    },
+    {
+      "cx": -4,
+      "cz": -3,
+      "file": "chunks/chunk_-4_-3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 13,
+      "buildings": 30
+    },
+    {
+      "cx": -4,
+      "cz": -2,
+      "file": "chunks/chunk_-4_-2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 23,
+      "buildings": 53
+    },
+    {
+      "cx": -4,
+      "cz": -1,
+      "file": "chunks/chunk_-4_-1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 8,
+      "buildings": 168
+    },
+    {
+      "cx": -4,
+      "cz": 0,
+      "file": "chunks/chunk_-4_0.json",
+      "tracks": 4,
+      "stops": 2,
+      "roads": 26,
+      "buildings": 415
+    },
+    {
+      "cx": -4,
+      "cz": 1,
+      "file": "chunks/chunk_-4_1.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 9,
+      "buildings": 83
+    },
+    {
+      "cx": -4,
+      "cz": 2,
+      "file": "chunks/chunk_-4_2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 3,
+      "buildings": 87
+    },
+    {
+      "cx": -4,
+      "cz": 3,
+      "file": "chunks/chunk_-4_3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 5,
+      "buildings": 65
+    },
+    {
+      "cx": -4,
+      "cz": 4,
+      "file": "chunks/chunk_-4_4.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 1,
+      "buildings": 0
+    },
+    {
+      "cx": -3,
+      "cz": -6,
+      "file": "chunks/chunk_-3_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 6,
+      "buildings": 86
+    },
+    {
+      "cx": -3,
+      "cz": -5,
+      "file": "chunks/chunk_-3_-5.json",
+      "tracks": 13,
+      "stops": 4,
+      "roads": 10,
+      "buildings": 51
+    },
+    {
+      "cx": -3,
+      "cz": -4,
+      "file": "chunks/chunk_-3_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 21,
+      "buildings": 309
+    },
+    {
+      "cx": -3,
+      "cz": -3,
+      "file": "chunks/chunk_-3_-3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 16,
+      "buildings": 167
+    },
+    {
+      "cx": -3,
+      "cz": -2,
+      "file": "chunks/chunk_-3_-2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 10,
+      "buildings": 89
+    },
+    {
+      "cx": -3,
+      "cz": -1,
+      "file": "chunks/chunk_-3_-1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 11,
+      "buildings": 28
+    },
+    {
+      "cx": -3,
+      "cz": 0,
+      "file": "chunks/chunk_-3_0.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 27,
+      "buildings": 238
+    },
+    {
+      "cx": -3,
+      "cz": 1,
+      "file": "chunks/chunk_-3_1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 9,
+      "buildings": 471
+    },
+    {
+      "cx": -3,
+      "cz": 2,
+      "file": "chunks/chunk_-3_2.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 14,
+      "buildings": 40
+    },
+    {
+      "cx": -3,
+      "cz": 3,
+      "file": "chunks/chunk_-3_3.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 33,
+      "buildings": 144
+    },
+    {
+      "cx": -2,
+      "cz": -6,
+      "file": "chunks/chunk_-2_-6.json",
+      "tracks": 8,
+      "stops": 2,
+      "roads": 13,
+      "buildings": 76
+    },
+    {
+      "cx": -2,
+      "cz": -5,
+      "file": "chunks/chunk_-2_-5.json",
+      "tracks": 8,
+      "stops": 5,
+      "roads": 39,
+      "buildings": 321
+    },
+    {
+      "cx": -2,
+      "cz": -4,
+      "file": "chunks/chunk_-2_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 16,
+      "buildings": 113
+    },
+    {
+      "cx": -2,
+      "cz": -3,
+      "file": "chunks/chunk_-2_-3.json",
+      "tracks": 61,
+      "stops": 0,
+      "roads": 10,
+      "buildings": 74
+    },
+    {
+      "cx": -2,
+      "cz": -2,
+      "file": "chunks/chunk_-2_-2.json",
+      "tracks": 1,
+      "stops": 0,
+      "roads": 22,
+      "buildings": 106
+    },
+    {
+      "cx": -2,
+      "cz": -1,
+      "file": "chunks/chunk_-2_-1.json",
+      "tracks": 0,
+      "stops": 1,
+      "roads": 22,
+      "buildings": 142
+    },
+    {
+      "cx": -2,
+      "cz": 0,
+      "file": "chunks/chunk_-2_0.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 23,
+      "buildings": 118
+    },
+    {
+      "cx": -2,
+      "cz": 1,
+      "file": "chunks/chunk_-2_1.json",
+      "tracks": 0,
+      "stops": 1,
+      "roads": 14,
+      "buildings": 265
+    },
+    {
+      "cx": -2,
+      "cz": 2,
+      "file": "chunks/chunk_-2_2.json",
+      "tracks": 7,
+      "stops": 3,
+      "roads": 6,
+      "buildings": 49
+    },
+    {
+      "cx": -2,
+      "cz": 3,
+      "file": "chunks/chunk_-2_3.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 23,
+      "buildings": 106
+    },
+    {
+      "cx": -2,
+      "cz": 4,
+      "file": "chunks/chunk_-2_4.json",
+      "tracks": 2,
+      "stops": 0,
+      "roads": 0,
+      "buildings": 0
+    },
+    {
+      "cx": -2,
+      "cz": 5,
+      "file": "chunks/chunk_-2_5.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 0,
+      "buildings": 0
+    },
+    {
+      "cx": -2,
+      "cz": 6,
+      "file": "chunks/chunk_-2_6.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 0,
+      "buildings": 0
+    },
+    {
+      "cx": -1,
+      "cz": -6,
+      "file": "chunks/chunk_-1_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 2,
+      "buildings": 74
+    },
+    {
+      "cx": -1,
+      "cz": -5,
+      "file": "chunks/chunk_-1_-5.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 24,
+      "buildings": 286
+    },
+    {
+      "cx": -1,
+      "cz": -4,
+      "file": "chunks/chunk_-1_-4.json",
+      "tracks": 11,
+      "stops": 4,
+      "roads": 22,
+      "buildings": 227
+    },
+    {
+      "cx": -1,
+      "cz": -3,
+      "file": "chunks/chunk_-1_-3.json",
+      "tracks": 6,
+      "stops": 2,
+      "roads": 35,
+      "buildings": 269
+    },
+    {
+      "cx": -1,
+      "cz": -2,
+      "file": "chunks/chunk_-1_-2.json",
+      "tracks": 0,
+      "stops": 1,
+      "roads": 43,
+      "buildings": 147
+    },
+    {
+      "cx": -1,
+      "cz": -1,
+      "file": "chunks/chunk_-1_-1.json",
+      "tracks": 16,
+      "stops": 5,
+      "roads": 57,
+      "buildings": 135
+    },
+    {
+      "cx": -1,
+      "cz": 0,
+      "file": "chunks/chunk_-1_0.json",
+      "tracks": 2,
+      "stops": 4,
+      "roads": 25,
+      "buildings": 44
+    },
+    {
+      "cx": -1,
+      "cz": 1,
+      "file": "chunks/chunk_-1_1.json",
+      "tracks": 4,
+      "stops": 1,
+      "roads": 8,
+      "buildings": 24
+    },
+    {
+      "cx": -1,
+      "cz": 2,
+      "file": "chunks/chunk_-1_2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 12,
+      "buildings": 44
+    },
+    {
+      "cx": -1,
+      "cz": 3,
+      "file": "chunks/chunk_-1_3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 0,
+      "buildings": 32
+    },
+    {
+      "cx": 0,
+      "cz": -6,
+      "file": "chunks/chunk_0_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 8,
+      "buildings": 75
+    },
+    {
+      "cx": 0,
+      "cz": -5,
+      "file": "chunks/chunk_0_-5.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 5,
+      "buildings": 57
+    },
+    {
+      "cx": 0,
+      "cz": -4,
+      "file": "chunks/chunk_0_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 19,
+      "buildings": 170
+    },
+    {
+      "cx": 0,
+      "cz": -3,
+      "file": "chunks/chunk_0_-3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 36,
+      "buildings": 168
+    },
+    {
+      "cx": 0,
+      "cz": -2,
+      "file": "chunks/chunk_0_-2.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 58,
+      "buildings": 332
+    },
+    {
+      "cx": 0,
+      "cz": -1,
+      "file": "chunks/chunk_0_-1.json",
+      "tracks": 17,
+      "stops": 6,
+      "roads": 85,
+      "buildings": 143
+    },
+    {
+      "cx": 0,
+      "cz": 0,
+      "file": "chunks/chunk_0_0.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 15,
+      "buildings": 28
+    },
+    {
+      "cx": 0,
+      "cz": 1,
+      "file": "chunks/chunk_0_1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 0,
+      "buildings": 11
+    },
+    {
+      "cx": 0,
+      "cz": 2,
+      "file": "chunks/chunk_0_2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 0,
+      "buildings": 4
+    },
+    {
+      "cx": 0,
+      "cz": 3,
+      "file": "chunks/chunk_0_3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 0,
+      "buildings": 5
+    },
+    {
+      "cx": 1,
+      "cz": -6,
+      "file": "chunks/chunk_1_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 8,
+      "buildings": 80
+    },
+    {
+      "cx": 1,
+      "cz": -5,
+      "file": "chunks/chunk_1_-5.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 13,
+      "buildings": 148
+    },
+    {
+      "cx": 1,
+      "cz": -4,
+      "file": "chunks/chunk_1_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 16,
+      "buildings": 135
+    },
+    {
+      "cx": 1,
+      "cz": -3,
+      "file": "chunks/chunk_1_-3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 44,
+      "buildings": 63
+    },
+    {
+      "cx": 1,
+      "cz": -2,
+      "file": "chunks/chunk_1_-2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 75,
+      "buildings": 156
+    },
+    {
+      "cx": 1,
+      "cz": -1,
+      "file": "chunks/chunk_1_-1.json",
+      "tracks": 4,
+      "stops": 0,
+      "roads": 23,
+      "buildings": 51
+    },
+    {
+      "cx": 1,
+      "cz": 0,
+      "file": "chunks/chunk_1_0.json",
+      "tracks": 0,
+      "stops": 2,
+      "roads": 28,
+      "buildings": 1
+    },
+    {
+      "cx": 1,
+      "cz": 1,
+      "file": "chunks/chunk_1_1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 2,
+      "buildings": 5
+    },
+    {
+      "cx": 1,
+      "cz": 3,
+      "file": "chunks/chunk_1_3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 9,
+      "buildings": 13
+    },
+    {
+      "cx": 1,
+      "cz": 4,
+      "file": "chunks/chunk_1_4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 1,
+      "buildings": 0
+    },
+    {
+      "cx": 2,
+      "cz": -6,
+      "file": "chunks/chunk_2_-6.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 6,
+      "buildings": 25
+    },
+    {
+      "cx": 2,
+      "cz": -5,
+      "file": "chunks/chunk_2_-5.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 13,
+      "buildings": 146
+    },
+    {
+      "cx": 2,
+      "cz": -4,
+      "file": "chunks/chunk_2_-4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 7,
+      "buildings": 92
+    },
+    {
+      "cx": 2,
+      "cz": -3,
+      "file": "chunks/chunk_2_-3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 9,
+      "buildings": 45
+    },
+    {
+      "cx": 2,
+      "cz": -2,
+      "file": "chunks/chunk_2_-2.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 23,
+      "buildings": 41
+    },
+    {
+      "cx": 2,
+      "cz": -1,
+      "file": "chunks/chunk_2_-1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 6,
+      "buildings": 11
+    },
+    {
+      "cx": 2,
+      "cz": 0,
+      "file": "chunks/chunk_2_0.json",
+      "tracks": 2,
+      "stops": 2,
+      "roads": 6,
+      "buildings": 9
+    },
+    {
+      "cx": 2,
+      "cz": 1,
+      "file": "chunks/chunk_2_1.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 3,
+      "buildings": 17
+    },
+    {
+      "cx": 2,
+      "cz": 3,
+      "file": "chunks/chunk_2_3.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 1,
+      "buildings": 0
+    },
+    {
+      "cx": 2,
+      "cz": 4,
+      "file": "chunks/chunk_2_4.json",
+      "tracks": 0,
+      "stops": 0,
+      "roads": 1,
+      "buildings": 0
+    }
+  ]
+}
