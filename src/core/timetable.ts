@@ -55,6 +55,15 @@ export interface TimetableSnapshot {
   readonly stopCycleMessage: string;
 }
 
+export type ScheduleStatusKind = 'ahead' | 'on_time' | 'minor_delay' | 'major_delay';
+
+export interface ScheduleStatusClassification {
+  readonly kind: ScheduleStatusKind;
+  readonly label: string;
+  readonly displayText: string;
+  readonly color: string;
+}
+
 /**
  * Formats signed timetable deviation in seconds as `-0:05`, `0:00`, or `+0:12`.
  */
@@ -68,6 +77,48 @@ export function formatScheduleDeviation(deviationSec: number): string {
   const mins = Math.floor(abs / 60);
   const secs = abs % 60;
   return `${sign}${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Classifies signed timetable deviation into intuitive DPO status thresholds:
+ * - below -5s: 'ahead' (cyan)
+ * - -5s .. +15s: 'on_time' (green)
+ * - +16s .. +45s: 'minor_delay' (orange)
+ * - above +45s: 'major_delay' (red)
+ */
+export function classifyScheduleDeviation(deviationSec: number): ScheduleStatusClassification {
+  const rounded = Math.round(deviationSec);
+  const formatted = formatScheduleDeviation(rounded);
+  if (rounded < -5) {
+    return {
+      kind: 'ahead',
+      label: 'Předstih',
+      displayText: `Předstih ${formatted}`,
+      color: '#38bdf8',
+    };
+  }
+  if (rounded <= 15) {
+    return {
+      kind: 'on_time',
+      label: 'Na čas',
+      displayText: rounded === 0 ? 'Na čas' : `Na čas ${formatted}`,
+      color: '#4ade80',
+    };
+  }
+  if (rounded <= 45) {
+    return {
+      kind: 'minor_delay',
+      label: 'Zpoždění',
+      displayText: `Zpoždění ${formatted}`,
+      color: '#fb923c',
+    };
+  }
+  return {
+    kind: 'major_delay',
+    label: 'Zpoždění',
+    displayText: `Zpoždění ${formatted}`,
+    color: '#f87171',
+  };
 }
 
 export class ShiftTimetable {
@@ -86,6 +137,7 @@ export class ShiftTimetable {
   private lastViolationText: string | null = null;
   private lastViolationTimeSec = -Infinity;
 
+  private lastScheduleDeviationSec = 0;
   private scheduledStops: ScheduledStop[] = [];
   private readonly servicedStopNames = new Set<string>();
   private activeStop: { stopId: number; name: string; x: number; z: number } | null = null;
@@ -119,6 +171,7 @@ export class ShiftTimetable {
     this.servicedStopNames.clear();
     this.activeStop = null;
     this.pendingBoardingStop = null;
+    this.lastScheduleDeviationSec = 0;
     this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
   }
 
@@ -134,7 +187,46 @@ export class ShiftTimetable {
   }
 
   syncRouteStops(orderedStops: readonly RouteStopDistance[]): void {
-    this.scheduledStops = this.buildScheduleEntries(orderedStops, this.elapsedShiftSec);
+    const existingByName = new Map<string, ScheduledStop>();
+    for (const s of this.scheduledStops) {
+      existingByName.set(s.name.trim().toLowerCase(), s);
+    }
+
+    const entries: ScheduledStop[] = [];
+    let prevDist = 0;
+    let prevTime = this.elapsedShiftSec;
+
+    for (let i = 0; i < orderedStops.length; i++) {
+      const item = orderedStops[i];
+      const norm = item.stop.name.trim().toLowerCase();
+      if (this.servicedStopNames.has(norm)) {
+        continue;
+      }
+      const dist = Math.max(0, item.distanceMeters);
+      const existing = existingByName.get(norm);
+      let targetTime: number;
+      if (existing) {
+        targetTime = existing.targetArrivalSec;
+      } else if (entries.length === 0 && dist <= STOP_ZONE_RADIUS_METERS) {
+        targetTime = prevTime;
+      } else {
+        const delta = Math.max(0, dist - prevDist);
+        const travelSec = Math.max(15, delta / COMMERCIAL_SPEED_MS);
+        const dwellAllowance = entries.length === 0 ? 0 : 10;
+        targetTime = prevTime + dwellAllowance + travelSec;
+      }
+      entries.push({
+        stopId: item.stop.id,
+        name: item.stop.name,
+        x: item.stop.x,
+        z: item.stop.z,
+        targetArrivalSec: targetTime,
+      });
+      prevDist = dist;
+      prevTime = targetTime;
+    }
+
+    this.scheduledStops = entries;
   }
 
   private buildScheduleEntries(
@@ -245,7 +337,8 @@ export class ShiftTimetable {
     speedMs: number,
     orderedStops: readonly RouteStopDistance[],
     overspeed: boolean,
-    comfort: number
+    comfort: number,
+    doorKeyLabel = 'E'
   ): TimetableSnapshot {
     const clampedDt = Math.max(0, Math.min(0.25, dt));
     this.elapsedShiftSec += clampedDt;
@@ -319,22 +412,36 @@ export class ShiftTimetable {
 
     // Determine next unserviced scheduled stop & live schedule deviation
     const nextUnserviced = orderedStops.find(
-      (item) => !this.servicedStopNames.has(item.stop.name.toLowerCase())
+      (item) => !this.servicedStopNames.has(item.stop.name.trim().toLowerCase())
     );
-    const nextSched = nextUnserviced
+    const schedMatchItem =
+      (nextUnserviced &&
+      this.scheduledStops.some(
+        (s) => s.name.trim().toLowerCase() === nextUnserviced.stop.name.trim().toLowerCase()
+      )
+        ? nextUnserviced
+        : orderedStops.find(
+            (item) =>
+              !this.servicedStopNames.has(item.stop.name.trim().toLowerCase()) &&
+              this.scheduledStops.some(
+                (s) => s.name.trim().toLowerCase() === item.stop.name.trim().toLowerCase()
+              )
+          )) ?? undefined;
+    const nextSched = schedMatchItem
       ? this.scheduledStops.find(
-          (s) => s.name.toLowerCase() === nextUnserviced.stop.name.toLowerCase()
+          (s) => s.name.trim().toLowerCase() === schedMatchItem.stop.name.trim().toLowerCase()
         )
       : undefined;
 
-    let scheduleDeviationSec = 0;
-    if (nextUnserviced && nextSched) {
-      const dist = Math.max(0, nextUnserviced.distanceMeters);
+    let scheduleDeviationSec = this.lastScheduleDeviationSec;
+    if (schedMatchItem && nextSched) {
+      const dist = Math.max(0, schedMatchItem.distanceMeters);
       const predictedArrival =
         dist <= STOP_ZONE_RADIUS_METERS
           ? this.elapsedShiftSec
           : this.elapsedShiftSec + dist / COMMERCIAL_SPEED_MS;
       scheduleDeviationSec = Math.round(predictedArrival - nextSched.targetArrivalSec);
+      this.lastScheduleDeviationSec = scheduleDeviationSec;
     }
 
     let stopCyclePhase: StopCyclePhase = 'driving';
@@ -351,7 +458,7 @@ export class ShiftTimetable {
         stopCycleMessage = `Nástup cestujících: ${Math.ceil(this.boardingRemainingSec)} s`;
       } else {
         stopCyclePhase = 'ready_to_close';
-        stopCycleMessage = 'Nástup dokončen — zavřete dveře (E)';
+        stopCycleMessage = `Nástup dokončen — zavřete dveře (${doorKeyLabel})`;
       }
     } else if (
       this.activeStop &&
@@ -359,7 +466,7 @@ export class ShiftTimetable {
       Math.abs(speedMs) < 0.35
     ) {
       stopCyclePhase = 'in_zone_ready';
-      stopCycleMessage = `Ve stanici ${this.activeStop.name} — otevřete dveře (E)`;
+      stopCycleMessage = `Ve stanici ${this.activeStop.name} — otevřete dveře (${doorKeyLabel})`;
     }
 
     const activeViolationText =

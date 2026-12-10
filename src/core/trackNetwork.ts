@@ -13,17 +13,23 @@ import {
   DEFAULT_TRAM_CONFIG,
   stepTramSpeed,
   type ArticulatedPose,
-  type Pose2D,
   type TramConfig,
   type TramControls,
 } from './tramPhysics.ts';
-
+import { bogieOffsetsFromJoint, solveArticulatedPose } from './articulatedKinematics.ts';
 export type SwitchDirection = 'straight' | 'left' | 'right';
 
 export const TRAM_OCCUPANCY_HALF_LENGTH = 12.5;
 export const SWITCH_DETECT_RANGE_METERS = 150;
 const FRONT_NOSE_OFFSET = 11.6;
 const MAX_PASSED_HISTORY_METERS = 120;
+/**
+ * Path ahead of the joint that is committed (frozen) for the tram body. Kept just below
+ * TRAM_OCCUPANCY_HALF_LENGTH so that any switch inside the committed range is already
+ * reported as locked and cannot be thrown under the front bogie.
+ */
+const COMMIT_AHEAD_METERS = 12;
+const MAX_COMMITTED_AHEAD_METERS = 120;
 
 export interface TrackEdge {
   readonly id: number;
@@ -70,7 +76,14 @@ export interface NetworkTramPosition {
   readonly edgeId: number;
   readonly forward: 1 | -1;
   readonly offsetOnEdge: number;
+  /** Travelled directed edges behind the current edge (oldest first). */
   readonly passedEdges: readonly DirectedEdgeRef[];
+  /**
+   * Directed edges ahead of the current edge that the tram body is already committed to
+   * (nearest first). Followed before consulting live switch state, so the front bogie can
+   * never jump to another branch when a switch is thrown underneath it.
+   */
+  readonly aheadEdges?: readonly DirectedEdgeRef[];
 }
 
 export interface SpeedLimitInfo {
@@ -640,6 +653,40 @@ export class TrackNetwork {
       }
     }
 
+    // Defensive check: ensure every transition candidate enters through the matching node
+    const edgesByIdTmp = new Map<number, TrackEdge>();
+    for (const e of edges) {
+      edgesByIdTmp.set(e.id, e);
+    }
+    for (const edge of edges) {
+      for (const forward of [1, -1] as const) {
+        const exitNodeId = forward === 1 ? edge.endNodeId : edge.startNodeId;
+        const key = directedKey(edge.id, forward);
+        const trans = transitions.get(key);
+        if (!trans) continue;
+        let updated: DirectedEdgeRef[] | null = null;
+        for (let i = 0; i < trans.candidates.length; i++) {
+          const cand = trans.candidates[i];
+          const nextEdge = edgesByIdTmp.get(cand.edgeId);
+          if (!nextEdge) continue;
+          const entryNode = cand.forward === 1 ? nextEdge.startNodeId : nextEdge.endNodeId;
+          if (entryNode !== exitNodeId) {
+            const oppNode = cand.forward === 1 ? nextEdge.endNodeId : nextEdge.startNodeId;
+            if (oppNode === exitNodeId) {
+              updated ??= [...trans.candidates];
+              updated[i] = {
+                edgeId: cand.edgeId,
+                forward: (cand.forward === 1 ? -1 : 1) as 1 | -1,
+              };
+            }
+          }
+        }
+        if (updated) {
+          transitions.set(key, { ...trans, candidates: updated });
+        }
+      }
+    }
+
     return new TrackNetwork(edges, incidentByNode, transitions, switches);
   }
 
@@ -750,7 +797,24 @@ export class TrackNetwork {
     return best;
   }
 
-  sampleFromPosition(pos: NetworkTramPosition, deltaMeters: number): TrackSample {
+  private peekNext(
+    pos: NetworkTramPosition,
+    aheadIdx: number,
+    curEdgeId: number,
+    curForward: 1 | -1
+  ): DirectedEdgeRef | null {
+    if (pos.aheadEdges && aheadIdx < pos.aheadEdges.length) {
+      return pos.aheadEdges[aheadIdx];
+    }
+    const next = this.getNextDirectedEdge(curEdgeId, curForward);
+    return next ? { edgeId: next.edgeId, forward: next.forward } : null;
+  }
+
+  sampleFromPosition(
+    pos: NetworkTramPosition,
+    deltaMeters: number,
+    extrapolate = false
+  ): TrackSample {
     let curEdgeId = pos.edgeId;
     let curForward = pos.forward;
     let curEdge = this.edgesById.get(curEdgeId);
@@ -760,10 +824,21 @@ export class TrackNetwork {
 
     if (deltaMeters >= 0) {
       let rem = pos.offsetOnEdge + deltaMeters;
+      let aheadIdx = 0;
       let guard = 0;
       while (rem > curEdge.length && guard++ < 64) {
-        const next = this.getNextDirectedEdge(curEdgeId, curForward);
+        const next = this.peekNext(pos, aheadIdx++, curEdgeId, curForward);
         if (!next) {
+          if (extrapolate) {
+            const overflow = rem - curEdge.length;
+            const endSample = this.sampleEdge(curEdgeId, curForward, curEdge.length);
+            return {
+              ...endSample,
+              x: endSample.x + endSample.tangentX * overflow,
+              z: endSample.z + endSample.tangentZ * overflow,
+              distance: endSample.distance + overflow,
+            };
+          }
           rem = curEdge.length;
           break;
         }
@@ -792,6 +867,15 @@ export class TrackNetwork {
         prev = this.findBackwardEdge(curEdgeId, curForward);
       }
       if (!prev) {
+        if (extrapolate) {
+          const startSample = this.sampleEdge(curEdgeId, curForward, 0);
+          return {
+            ...startSample,
+            x: startSample.x - startSample.tangentX * remBack,
+            z: startSample.z - startSample.tangentZ * remBack,
+            distance: -remBack,
+          };
+        }
         return this.sampleEdge(curEdgeId, curForward, 0);
       }
       const prevEdge = this.edgesById.get(prev.edgeId)!;
@@ -804,43 +888,127 @@ export class TrackNetwork {
       remBack -= curEdge.length;
     }
 
+    if (extrapolate && remBack > 0) {
+      const startSample = this.sampleEdge(curEdgeId, curForward, 0);
+      return {
+        ...startSample,
+        x: startSample.x - startSample.tangentX * remBack,
+        z: startSample.z - startSample.tangentZ * remBack,
+        distance: -remBack,
+      };
+    }
     return this.sampleEdge(curEdgeId, curForward, 0);
   }
 
-  computeArticulatedPose(pos: NetworkTramPosition): ArticulatedPose {
-    const jointSample = this.sampleFromPosition(pos, 0);
-    const poseFromSpan = (sRear: number, sFront: number): Pose2D => {
-      const pRear = this.sampleFromPosition(pos, sRear);
-      const pFront = this.sampleFromPosition(pos, sFront);
-      const dx = pFront.x - pRear.x;
-      const dz = pFront.z - pRear.z;
-      const len = Math.hypot(dx, dz);
-      const heading = len > 1e-5 ? Math.atan2(dx, dz) : pFront.heading;
-      return {
-        x: (pRear.x + pFront.x) * 0.5,
-        z: (pRear.z + pFront.z) * 0.5,
-        heading,
-      };
-    };
-
-    const frontSection = poseFromSpan(0.8, 11.6);
-    const rearSection = poseFromSpan(-11.6, -0.8);
-    const cabSample = this.sampleFromPosition(pos, 11.3);
-
-    return {
-      frontSection,
-      rearSection,
-      joint: {
-        x: jointSample.x,
-        z: jointSample.z,
-        heading: jointSample.heading,
+  computeArticulatedPose(
+    pos: NetworkTramPosition,
+    prevPose: ArticulatedPose | null = null
+  ): ArticulatedPose {
+    const [oFront1, oRear1, oFront2, oRear2] = bogieOffsetsFromJoint();
+    const sF1 = this.sampleFromPosition(pos, oFront1, true);
+    const sR1 = this.sampleFromPosition(pos, oRear1, true);
+    const sF2 = this.sampleFromPosition(pos, oFront2, true);
+    const sR2 = this.sampleFromPosition(pos, oRear2, true);
+    return solveArticulatedPose(
+      {
+        front1: { x: sF1.x, z: sF1.z },
+        rear1: { x: sR1.x, z: sR1.z },
+        front2: { x: sF2.x, z: sF2.z },
+        rear2: { x: sR2.x, z: sR2.z },
       },
-      cabEye: {
-        x: cabSample.x,
-        z: cabSample.z,
-        heading: frontSection.heading,
-      },
-    };
+      prevPose
+    );
+  }
+
+  validateDirectedContinuity(): string[] {
+    const issues: string[] = [];
+    for (const edge of this.allEdges) {
+      for (const forward of [1, -1] as const) {
+        const exitNodeId = forward === 1 ? edge.endNodeId : edge.startNodeId;
+        const next = this.getNextDirectedEdge(edge.id, forward);
+        if (next) {
+          const nextEdge = this.edgesById.get(next.edgeId);
+          if (!nextEdge) {
+            issues.push(`Edge ${edge.id}/${forward} -> missing edge ${next.edgeId}`);
+          } else {
+            const entryNodeId = next.forward === 1 ? nextEdge.startNodeId : nextEdge.endNodeId;
+            if (entryNodeId !== exitNodeId) {
+              issues.push(
+                `Edge ${edge.id}/${forward} exit node ${exitNodeId} != ${next.edgeId}/${next.forward} entry node ${entryNodeId}`
+              );
+            }
+            const exitS = this.sampleEdge(edge.id, forward, edge.length);
+            const entryS = this.sampleEdge(next.edgeId, next.forward, 0);
+            const dot = exitS.tangentX * entryS.tangentX + exitS.tangentZ * entryS.tangentZ;
+            if (dot <= 0) {
+              issues.push(
+                `Edge ${edge.id}/${forward} -> ${next.edgeId}/${next.forward} tangent reversal (dot=${dot.toFixed(3)})`
+              );
+            }
+          }
+        }
+      }
+    }
+
+    for (const sw of this.allSwitches) {
+      const stemEdge = this.edgesById.get(sw.stemEdgeId);
+      if (!stemEdge) {
+        issues.push(`Switch ${sw.id} references missing stem edge ${sw.stemEdgeId}`);
+        continue;
+      }
+      const exitS = this.sampleEdge(sw.stemEdgeId, sw.stemForward, stemEdge.length);
+      for (const branch of sw.branches) {
+        const nextEdge = this.edgesById.get(branch.edgeId);
+        if (!nextEdge) {
+          issues.push(`Switch ${sw.id} branch references missing edge ${branch.edgeId}`);
+          continue;
+        }
+        const entryNodeId = branch.forward === 1 ? nextEdge.startNodeId : nextEdge.endNodeId;
+        if (entryNodeId !== sw.nodeId) {
+          issues.push(
+            `Switch ${sw.id} node ${sw.nodeId} != branch ${branch.edgeId}/${branch.forward} entry node ${entryNodeId}`
+          );
+        }
+        const entryS = this.sampleEdge(branch.edgeId, branch.forward, 0);
+        const dot = exitS.tangentX * entryS.tangentX + exitS.tangentZ * entryS.tangentZ;
+        if (dot <= 0) {
+          issues.push(
+            `Switch ${sw.id} branch ${branch.edgeId}/${branch.forward} tangent reversal (dot=${dot.toFixed(3)})`
+          );
+        }
+      }
+    }
+
+    return issues;
+  }
+
+  getRouteEdgeIdsAhead(pos: NetworkTramPosition, maxMeters = 400): Set<number> {
+    const ids = new Set<number>();
+    const startEdge = this.edgesById.get(pos.edgeId);
+    if (!startEdge) {
+      return ids;
+    }
+    ids.add(pos.edgeId);
+    let curEdgeId = pos.edgeId;
+    let curForward = pos.forward;
+    let covered = Math.max(0, startEdge.length - pos.offsetOnEdge);
+    let aheadIdx = 0;
+    let guard = 0;
+    while (covered < maxMeters && guard++ < 128) {
+      const next = this.peekNext(pos, aheadIdx++, curEdgeId, curForward);
+      if (!next) {
+        break;
+      }
+      ids.add(next.edgeId);
+      const nextEdge = this.edgesById.get(next.edgeId);
+      if (!nextEdge) {
+        break;
+      }
+      covered += nextEdge.length;
+      curEdgeId = next.edgeId;
+      curForward = next.forward;
+    }
+    return ids;
   }
 
   isSwitchOccupied(pos: NetworkTramPosition, switchId: string): boolean {
@@ -1035,11 +1203,61 @@ export class TrackNetwork {
     return Infinity;
   }
 
-  private advancePosition(pos: NetworkTramPosition, delta: number): NetworkTramPosition {
+  commitAheadPath(pos: NetworkTramPosition): NetworkTramPosition {
+    const curEdge = this.edgesById.get(pos.edgeId);
+    if (!curEdge) {
+      return pos;
+    }
+    let covered = Math.max(0, curEdge.length - pos.offsetOnEdge);
+    let lastEdgeId = pos.edgeId;
+    let lastForward = pos.forward;
+    const keptAhead: DirectedEdgeRef[] = [];
+
+    for (const ref of pos.aheadEdges ?? []) {
+      if (covered > MAX_COMMITTED_AHEAD_METERS) {
+        break;
+      }
+      const e = this.edgesById.get(ref.edgeId);
+      if (!e) {
+        break;
+      }
+      keptAhead.push({ edgeId: ref.edgeId, forward: ref.forward });
+      lastEdgeId = ref.edgeId;
+      lastForward = ref.forward;
+      covered += e.length;
+    }
+
+    let guard = 0;
+    while (covered < COMMIT_AHEAD_METERS && guard++ < 32) {
+      const next = this.getNextDirectedEdge(lastEdgeId, lastForward);
+      if (!next) {
+        break;
+      }
+      const nextEdge = this.edgesById.get(next.edgeId);
+      if (!nextEdge) {
+        break;
+      }
+      keptAhead.push({ edgeId: next.edgeId, forward: next.forward });
+      lastEdgeId = next.edgeId;
+      lastForward = next.forward;
+      covered += nextEdge.length;
+    }
+
+    return {
+      edgeId: pos.edgeId,
+      forward: pos.forward,
+      offsetOnEdge: pos.offsetOnEdge,
+      passedEdges: pos.passedEdges,
+      aheadEdges: keptAhead,
+    };
+  }
+
+  advanceAlongPath(pos: NetworkTramPosition, delta: number): NetworkTramPosition {
     let edgeId = pos.edgeId;
     let forward = pos.forward;
     let offset = pos.offsetOnEdge;
     const history = [...pos.passedEdges];
+    const ahead = [...(pos.aheadEdges ?? [])];
 
     const trimHistory = (): void => {
       let total = 0;
@@ -1062,7 +1280,8 @@ export class TrackNetwork {
       let edge = this.edgesById.get(edgeId)!;
       let guard = 0;
       while (rem > edge.length && guard++ < 32) {
-        const next = this.getNextDirectedEdge(edgeId, forward);
+        const next =
+          ahead.length > 0 ? ahead.shift()! : this.getNextDirectedEdge(edgeId, forward);
         if (!next) {
           rem = edge.length;
           break;
@@ -1074,22 +1293,24 @@ export class TrackNetwork {
         edge = this.edgesById.get(edgeId)!;
       }
       trimHistory();
-      return {
+      return this.commitAheadPath({
         edgeId,
         forward,
         offsetOnEdge: Math.max(0, Math.min(edge.length, rem)),
         passedEdges: history,
-      };
+        aheadEdges: ahead,
+      });
     }
 
     let remBack = -delta;
     if (offset >= remBack) {
-      return {
+      return this.commitAheadPath({
         edgeId,
         forward,
         offsetOnEdge: offset - remBack,
         passedEdges: history,
-      };
+        aheadEdges: ahead,
+      });
     }
 
     remBack -= offset;
@@ -1098,33 +1319,41 @@ export class TrackNetwork {
       const prev =
         history.length > 0 ? history.pop()! : this.findBackwardEdge(edgeId, forward);
       if (!prev) {
-        return {
+        return this.commitAheadPath({
           edgeId,
           forward,
           offsetOnEdge: 0,
           passedEdges: history,
-        };
+          aheadEdges: ahead,
+        });
       }
+      ahead.unshift({ edgeId, forward });
       const prevEdge = this.edgesById.get(prev.edgeId)!;
       edgeId = prev.edgeId;
       forward = prev.forward;
       if (remBack <= prevEdge.length) {
-        return {
+        return this.commitAheadPath({
           edgeId,
           forward,
           offsetOnEdge: prevEdge.length - remBack,
           passedEdges: history,
-        };
+          aheadEdges: ahead,
+        });
       }
       remBack -= prevEdge.length;
     }
 
-    return {
+    return this.commitAheadPath({
       edgeId,
       forward,
       offsetOnEdge: 0,
       passedEdges: history,
-    };
+      aheadEdges: ahead,
+    });
+  }
+
+  private advancePosition(pos: NetworkTramPosition, delta: number): NetworkTramPosition {
+    return this.advanceAlongPath(pos, delta);
   }
 
   computeCurveRadiusMeters(pos: NetworkTramPosition): number {

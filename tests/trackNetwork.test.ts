@@ -296,4 +296,31 @@ describe('TrackNetwork switches and route navigation', () => {
     expect(state.overspeed).toBe(false);
     expect(state.comfort).toBe(100);
   });
+
+  it('collects active route edge IDs ahead along the selected switch branch', () => {
+    const network = TrackNetwork.fromRawTracks(buildYJunctionTracks());
+    const sw = network.getSwitches()[0];
+    const stemEdge = network.getEdge(sw.stemEdgeId)!;
+    const pos = {
+      edgeId: stemEdge.id,
+      forward: sw.stemForward,
+      offsetOnEdge: 20,
+      passedEdges: [],
+    };
+
+    // Straight branch (index 0)
+    const straightBranchEdgeId = sw.branches[0].edgeId;
+    const leftBranchEdgeId = sw.branches[1].edgeId;
+    const straightIds = network.getRouteEdgeIdsAhead(pos, 150);
+    expect(straightIds.has(stemEdge.id)).toBe(true);
+    expect(straightIds.has(straightBranchEdgeId)).toBe(true);
+    expect(straightIds.has(leftBranchEdgeId)).toBe(false);
+
+    // Diverging left branch (index 1)
+    network.setSwitchBranch(sw.id, 1);
+    const leftIds = network.getRouteEdgeIdsAhead(pos, 150);
+    expect(leftIds.has(stemEdge.id)).toBe(true);
+    expect(leftIds.has(leftBranchEdgeId)).toBe(true);
+    expect(leftIds.has(straightBranchEdgeId)).toBe(false);
+  });
 });

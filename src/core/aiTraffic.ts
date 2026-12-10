@@ -611,7 +611,7 @@ export class AiTrafficManager {
     for (const edge of sortedEdges) {
       if (this.trams.length >= count) break;
       const offset = edge.length * 0.5;
-      const forward: 1 | -1 = this.trams.length % 2 === 0 ? 1 : -1;
+      const forward: 1 | -1 = edge.oneway ? 1 : this.trams.length % 2 === 0 ? 1 : -1;
       const pos: NetworkTramPosition = {
         edgeId: edge.id,
         forward,
@@ -703,13 +703,14 @@ export class AiTrafficManager {
           const edge = this.network.getEdge(tram.position.edgeId);
           if (edge) {
             const newForward: 1 | -1 = tram.position.forward === 1 ? -1 : 1;
-            tram.position = {
+            tram.position = this.network.commitAheadPath({
               edgeId: edge.id,
               forward: newForward,
               offsetOnEdge: Math.max(1, edge.length - tram.position.offsetOnEdge),
               passedEdges: [],
-            };
-            tram.pose = this.network.computeArticulatedPose(tram.position);
+              aheadEdges: [],
+            });
+            tram.pose = this.network.computeArticulatedPose(tram.position, null);
           }
         }
         continue;
@@ -719,26 +720,46 @@ export class AiTrafficManager {
       const signal = signalManager.findUpcomingTramSignal(tram.position, this.network, 48);
       const stopSigDist = signal && signal.aspect === 'stop' ? signal.distanceMeters : null;
 
-      // Nearest tram ahead in front cone
+      // Nearest tram ahead in front cone (skip oncoming trams on adjacent track)
       const fwdX = Math.sin(tram.pose.frontSection.heading);
       const fwdZ = Math.cos(tram.pose.frontSection.heading);
       let obstacleDist: number | null = null;
-      const checkObstacle = (ox: number, oz: number): void => {
+      const checkObstacle = (ox: number, oz: number, otherHeading?: number): void => {
         const dx = ox - tram.pose.joint.x;
         const dz = oz - tram.pose.joint.z;
         const along = dx * fwdX + dz * fwdZ;
         const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+        if (otherHeading !== undefined) {
+          const oFwdX = Math.sin(otherHeading);
+          const oFwdZ = Math.cos(otherHeading);
+          const dot = fwdX * oFwdX + fwdZ * oFwdZ;
+          if (dot < -0.3 && lat > 1.8) {
+            return;
+          }
+        }
         if (along > 0 && along < 62 && lat < 4.5) {
           obstacleDist = obstacleDist === null ? along : Math.min(obstacleDist, along);
         }
       };
 
-      checkObstacle(playerPose.joint.x, playerPose.joint.z);
-      checkObstacle(playerPose.frontSection.x, playerPose.frontSection.z);
-      checkObstacle(playerPose.rearSection.x, playerPose.rearSection.z);
+      checkObstacle(playerPose.joint.x, playerPose.joint.z, playerPose.frontSection.heading);
+      checkObstacle(
+        playerPose.frontSection.x,
+        playerPose.frontSection.z,
+        playerPose.frontSection.heading
+      );
+      checkObstacle(
+        playerPose.rearSection.x,
+        playerPose.rearSection.z,
+        playerPose.rearSection.heading
+      );
       for (let j = 0; j < this.trams.length; j++) {
         if (i === j) continue;
-        checkObstacle(this.trams[j].pose.joint.x, this.trams[j].pose.joint.z);
+        checkObstacle(
+          this.trams[j].pose.joint.x,
+          this.trams[j].pose.joint.z,
+          this.trams[j].pose.frontSection.heading
+        );
       }
 
       const limitInfo = this.network.getSpeedLimitAtPosition(tram.position);
@@ -784,7 +805,7 @@ export class AiTrafficManager {
         tram.waitTimerSec = 3.8;
       }
       tram.position = moved.position;
-      tram.pose = this.network.computeArticulatedPose(tram.position);
+      tram.pose = this.network.computeArticulatedPose(tram.position, tram.pose);
     }
 
     // 2. Step AI Cars
@@ -881,8 +902,32 @@ export class AiTrafficManager {
           car.direction = oppLane.direction;
           car.distanceAlongRoad = 4;
           car.speedMs *= 0.4;
+        } else if (this.lanesById.size > 1) {
+          // Recycle onto another lane clear of player's immediate view instead of freezing permanently
+          const allLanes = Array.from(this.lanesById.values());
+          const currentLaneId = lane.laneId;
+          const fallback =
+            allLanes.find((candidate, idx) => {
+              if (candidate.laneId === currentLaneId) return false;
+              if (isWide && !candidate.allowsWideVehicles) return false;
+              const s = sampleLane(candidate, Math.min(8, candidate.totalLength * 0.2));
+              return (
+                Math.hypot(s.x - playerPose.joint.x, s.z - playerPose.joint.z) > 65 &&
+                (idx + car.id) % 3 >= 0
+              );
+            }) ?? allLanes[(car.id * 7) % allLanes.length];
+          if (fallback) {
+            lane = fallback;
+            car.laneId = fallback.laneId;
+            car.direction = fallback.direction;
+            car.distanceAlongRoad = Math.min(6, fallback.totalLength * 0.15);
+            car.speedMs = car.maxSpeedMs * 0.45;
+          } else {
+            car.distanceAlongRoad = Math.max(0, lane.totalLength - 4);
+            car.speedMs = 0;
+          }
         } else {
-          car.distanceAlongRoad = lane.totalLength - 4;
+          car.distanceAlongRoad = Math.max(0, lane.totalLength - 4);
           car.speedMs = 0;
         }
       }
@@ -901,45 +946,24 @@ export class AiTrafficManager {
     if (deltaMeters <= 0) {
       return { position: pos, hitDeadEnd: false };
     }
-    let edgeId = pos.edgeId;
-    let forward = pos.forward;
-    let rem = pos.offsetOnEdge + deltaMeters;
-    const history = [...pos.passedEdges];
-
-    let edge = this.network.getEdge(edgeId);
+    const nextPos = this.network.advanceAlongPath(pos, deltaMeters);
+    const edge = this.network.getEdge(nextPos.edgeId);
     if (!edge) {
-      return { position: pos, hitDeadEnd: true };
+      return { position: nextPos, hitDeadEnd: true };
     }
-
-    let guard = 0;
-    while (rem > edge.length && guard++ < 16) {
-      const next = this.network.getNextDirectedEdge(edgeId, forward);
-      if (!next) {
-        return {
-          position: {
-            edgeId,
-            forward,
-            offsetOnEdge: Math.max(0, edge.length - 12.5),
-            passedEdges: history.slice(-6),
-          },
-          hitDeadEnd: true,
-        };
-      }
-      history.push({ edgeId, forward });
-      rem -= edge.length;
-      edgeId = next.edgeId;
-      forward = next.forward;
-      edge = this.network.getEdge(edgeId)!;
+    const hasAhead =
+      (nextPos.aheadEdges && nextPos.aheadEdges.length > 0) ||
+      this.network.getNextDirectedEdge(nextPos.edgeId, nextPos.forward) !== null;
+    if (!hasAhead && nextPos.offsetOnEdge >= edge.length - 1e-6) {
+      return {
+        position: {
+          ...nextPos,
+          offsetOnEdge: Math.max(0, edge.length - 0.5),
+          aheadEdges: [],
+        },
+        hitDeadEnd: true,
+      };
     }
-
-    return {
-      position: {
-        edgeId,
-        forward,
-        offsetOnEdge: Math.min(edge.length, rem),
-        passedEdges: history.slice(-6),
-      },
-      hitDeadEnd: false,
-    };
+    return { position: nextPos, hitDeadEnd: false };
   }
 }

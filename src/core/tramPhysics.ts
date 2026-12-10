@@ -202,6 +202,25 @@ export function stepTramSpeed(
   prevAcceleration = 0,
   prevComfort = 100
 ): TramMotionStep {
+  if (clampedDt <= 0) {
+    return {
+      speed: currentSpeed,
+      throttle: prevController,
+      controller: prevController,
+      acceleration: prevAcceleration,
+      jerk: 0,
+      passengerCount: Math.max(0, Math.round(controls.passengerCount ?? DEFAULT_PASSENGER_COUNT)),
+      braking: false,
+      magneticBrakeActive: false,
+      emergencyBrake: controls.emergencyBrake,
+      overspeed: false,
+      speedLimitKmh:
+        controls.speedLimitKmh ??
+        (controls.inSwitchOrCurveZone ? cfg.switchCurveSpeedLimitKmh : cfg.standardSpeedLimitKmh),
+      comfort: prevComfort,
+    };
+  }
+
   const passengerCount = Math.max(0, Math.round(controls.passengerCount ?? DEFAULT_PASSENGER_COUNT));
   const totalMassKg = Math.max(10000, cfg.emptyMassKg + passengerCount * cfg.passengerMassKg);
   const speedLimitKmh =
@@ -327,6 +346,11 @@ export function stepTramSpeed(
         } else {
           speed = targetRevSpeed;
         }
+      } else if (speed < -0.005) {
+        const brakeLevel = Math.max(0.25, Math.abs(controller));
+        const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+        const step = decel * clampedDt;
+        speed = Math.abs(speed) <= step ? 0 : speed + step;
       } else {
         speed = 0;
       }

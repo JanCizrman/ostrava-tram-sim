@@ -18,6 +18,7 @@ import {
   nextTimeOfDay,
   resolveDpoLineShift,
   stepControllerNotch,
+  type ArticulatedPose,
   type HeadlightMode,
   type KeyBindingMap,
   type NetworkTramState,
@@ -32,9 +33,9 @@ import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
-import { TramHud, type DriveMode } from './hud.ts';
+import { TramHud, type DriveMode } from '../ui/hud.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
-import { TramMinimap } from './minimap.ts';
+import { TramMinimap } from '../ui/minimap.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
 import { StadlerTangoNF2 } from './tramModel.ts';
@@ -53,6 +54,8 @@ declare global {
       driverScore: number;
       stopCyclePhase: string;
       formattedDeviation: string;
+      nextScheduledStopName: string | null;
+      nextScheduledStopDistanceMeters: number | null;
       stopName: string;
       cameraMode: string;
       loadedChunks: number;
@@ -122,6 +125,7 @@ export class OstravaSceneManager {
   private headlightMode: HeadlightMode = 'low';
 
   private tramState!: NetworkTramState;
+  private lastPose: ArticulatedPose | null = null;
   private lastDoorPhase: 'closed' | 'open' | 'closing' = 'closed';
   private controllerNotchIndex = 0;
   private reverseArmed = false;
@@ -250,8 +254,13 @@ export class OstravaSceneManager {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('pointerdown', this.onFirstGesture);
   }
+
+  private readonly onWindowBlur = (): void => {
+    this.controls.emergencyBrake = false;
+  };
 
   async start(): Promise<void> {
     const manifest = await this.chunkManager.init();
@@ -296,7 +305,9 @@ export class OstravaSceneManager {
     this.signalVisuals = new TrafficSignalVisualManager(this.signalManager);
     this.scene.add(this.signalVisuals.group);
 
-    const initialPose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    this.lastPose = null;
+    const initialPose = this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
+    this.lastPose = initialPose;
     this.prevNosePos = { x: initialPose.cabEye.x, z: initialPose.cabEye.z };
 
     this.aiTraffic = new AiTrafficManager(this.trackNetwork, this.allRoads, initialPose.joint, {
@@ -361,10 +372,12 @@ export class OstravaSceneManager {
     this.tram.setDoorsOpen(false);
     this.tram.setBuseDisplay(shift.lineNumber, shift.buseDestination);
 
-    const ordered =
-      shift.orderedRouteStops.length > 0
-        ? shift.orderedRouteStops
-        : this.trackNetwork.getOrderedActiveRouteStops(shift.spawnPosition, this.stops);
+    const trackOrdered = this.trackNetwork.getOrderedActiveRouteStops(
+      shift.spawnPosition,
+      this.stops,
+      4500
+    );
+    const ordered = trackOrdered.length > 0 ? trackOrdered : shift.orderedRouteStops;
     this.timetable.resetShift(shift.lineLabel, ordered);
 
     this.driveMode = selection.driveMode;
@@ -378,7 +391,9 @@ export class OstravaSceneManager {
       this.selectedDestinationName
     );
 
-    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    this.lastPose = null;
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
+    this.lastPose = pose;
     this.prevNosePos = { x: pose.cabEye.x, z: pose.cabEye.z };
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
@@ -490,7 +505,7 @@ export class OstravaSceneManager {
 
   private syncAiRoads(): void {
     if (!this.aiTraffic || !this.tramState) return;
-    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
     const loadedRoads = this.chunkManager.getLoadedRoads();
     const merged = loadedRoads.length > 0 ? loadedRoads : this.allRoads;
     this.aiTraffic.setActiveRoads(merged, pose.joint);
@@ -649,6 +664,16 @@ export class OstravaSceneManager {
       return;
     }
 
+    const activeEl = ev.target instanceof HTMLElement ? ev.target : null;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT')
+    ) {
+      return;
+    }
+
     const kb = this.keyBindings;
     const isUp = ev.code === kb.controllerUp || (ev.code === 'ArrowUp' && this.isFallbackCodeUnbound('ArrowUp'));
     const isDown =
@@ -713,18 +738,25 @@ export class OstravaSceneManager {
     }
 
     if (ev.code === kb.toggleCamera) {
+      ev.preventDefault();
       this.toggleCamera();
     } else if (ev.code === kb.toggleDoors) {
+      ev.preventDefault();
       this.toggleDoors();
     } else if (ev.code === kb.toggleSwitch) {
+      ev.preventDefault();
       this.toggleNextSwitch();
     } else if (ev.code === kb.ringBell) {
+      ev.preventDefault();
       this.ringBell();
     } else if (ev.code === kb.toggleMinimap) {
+      ev.preventDefault();
       this.toggleMinimap();
     } else if (ev.code === kb.cycleTimeOfDay) {
+      ev.preventDefault();
       this.cycleTimeOfDay();
     } else if (ev.code === kb.cycleHeadlights) {
+      ev.preventDefault();
       this.cycleHeadlights();
     }
   };
@@ -773,7 +805,8 @@ export class OstravaSceneManager {
     }
 
     this.tramState = this.trackNetwork.stepTram(this.tramState, currentControls, dt);
-    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position);
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
+    this.lastPose = pose;
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
 
@@ -814,7 +847,8 @@ export class OstravaSceneManager {
       this.tramState.speed,
       orderedStops,
       this.tramState.overspeed,
-      this.tramState.comfort
+      this.tramState.comfort,
+      formatKeyCodeLabel(this.keyBindings.toggleDoors)
     );
     if (tt.doorPhase !== this.lastDoorPhase) {
       this.lastDoorPhase = tt.doorPhase;
@@ -828,14 +862,25 @@ export class OstravaSceneManager {
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null);
 
-    this.audio.update({
-      dt,
-      speedMs: this.tramState.speed,
-      controller: this.tramState.controller,
-      braking: this.tramState.braking,
-      magneticBrake: this.tramState.magneticBrakeActive,
-      inSwitchZone: this.tramState.inSwitchOrCurveZone,
-    });
+    if (menuOpen) {
+      this.audio.update({
+        dt: 0.016,
+        speedMs: 0,
+        controller: 0,
+        braking: false,
+        magneticBrake: false,
+        inSwitchZone: false,
+      });
+    } else {
+      this.audio.update({
+        dt,
+        speedMs: this.tramState.speed,
+        controller: this.tramState.controller,
+        braking: this.tramState.braking,
+        magneticBrake: this.tramState.magneticBrakeActive,
+        inSwitchZone: this.tramState.inSwitchOrCurveZone,
+      });
+    }
 
     // Keep ground, dynamic street lights, and shadow frustum centered near the tram
     const preset = LIGHTING_PRESETS[this.timeOfDay];
@@ -900,6 +945,7 @@ export class OstravaSceneManager {
       intersections: this.signalManager?.getIntersections() ?? [],
       aiTrams: this.aiTraffic?.getTrams() ?? [],
       lockedSwitchId: upcomingSwitch?.locked ? upcomingSwitch.switchId : null,
+      routeEdgeIds: this.trackNetwork.getRouteEdgeIdsAhead(this.tramState.position, 400),
     });
 
     this.hud.update({
@@ -925,6 +971,7 @@ export class OstravaSceneManager {
       scheduleDeviationSec: tt.scheduleDeviationSec,
       formattedDeviation: tt.formattedDeviation,
       nextScheduledStopName: tt.nextScheduledStopName,
+      nextScheduledStopDistanceMeters: tt.nextScheduledStopDistanceMeters,
       stopCycleMessage: tt.stopCycleMessage,
       stopName,
       stopDistanceMeters: nearest?.distanceMeters ?? null,
@@ -964,6 +1011,8 @@ export class OstravaSceneManager {
       driverScore: tt.driverScore,
       stopCyclePhase: tt.stopCyclePhase,
       formattedDeviation: tt.formattedDeviation,
+      nextScheduledStopName: tt.nextScheduledStopName,
+      nextScheduledStopDistanceMeters: tt.nextScheduledStopDistanceMeters,
       stopName,
       cameraMode,
       loadedChunks,
@@ -1005,6 +1054,7 @@ export class OstravaSceneManager {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('pointerdown', this.onFirstGesture);
     this.audio.dispose();
     this.cameraController.dispose();

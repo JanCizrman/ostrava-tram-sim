@@ -8,6 +8,7 @@ import {
   getControllerNotchSpec,
   stepControllerNotch,
   stepTramPhysics,
+  stepTramSpeed,
 } from '../src/core/tramPhysics.ts';
 
 describe('tramPhysics', () => {
@@ -255,5 +256,34 @@ describe('tramPhysics', () => {
     }
     expect(state.speed).toBeLessThan(-0.5);
     expect(state.speed).toBeGreaterThanOrEqual(-DEFAULT_TRAM_CONFIG.maxReverseSpeed);
+  });
+
+  it('guards against dt=0 NaN and smoothly decelerates when reversing with allowReverse=false', () => {
+    const zeroStep = stepTramSpeed(
+      5.0,
+      { accelerate: false, brakeOrReverse: false, emergencyBrake: false },
+      0,
+      DEFAULT_TRAM_CONFIG
+    );
+    expect(Number.isFinite(zeroStep.speed)).toBe(true);
+    expect(Number.isFinite(zeroStep.acceleration)).toBe(true);
+    expect(Number.isFinite(zeroStep.jerk)).toBe(true);
+
+    // Reversing at -4.0 m/s with negative notch and allowReverse=false decelerates smoothly instead of instant 0
+    const smoothStop = stepTramSpeed(
+      -4.0,
+      {
+        accelerate: false,
+        brakeOrReverse: false,
+        emergencyBrake: false,
+        targetController: -0.5,
+        allowReverse: false,
+      },
+      0.05,
+      DEFAULT_TRAM_CONFIG,
+      -0.5
+    );
+    expect(smoothStop.speed).toBeGreaterThan(-4.0);
+    expect(smoothStop.speed).toBeLessThan(-3.5);
   });
 });

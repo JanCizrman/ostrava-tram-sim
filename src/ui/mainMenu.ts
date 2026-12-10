@@ -500,6 +500,7 @@ export class MainMenu {
     this.activeTab = tab;
     if (tab !== 'controls') {
       this.listeningAction = null;
+      this.renderControlsTab();
     }
     for (const [t, btn] of this.tabButtons.entries()) {
       const active = t === this.activeTab;

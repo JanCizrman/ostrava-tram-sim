@@ -250,34 +250,50 @@ export function extractContinuousRoute(
   return cleaned;
 }
 
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  return (
-    0.5 *
-    (2 * p1 +
-      (-p0 + p2) * t +
-      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
-      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
-  );
+/**
+ * Centripetal Catmull-Rom (alpha = 0.5, Barry-Goldman form). Unlike the uniform variant it
+ * never forms cusps or self-intersecting loops when neighbouring OSM segments have very
+ * different lengths (e.g. a 4 m segment followed by a 170 m one), which previously produced
+ * hairpin reversals inside track edges and made articulated trams flip by 180°.
+ */
+function centripetalCatmullRom(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, u: number): Vec2 {
+  const knot = (a: Vec2, b: Vec2): number => Math.max(1e-4, Math.sqrt(Math.hypot(b.x - a.x, b.z - a.z)));
+  const t0 = 0;
+  const t1 = t0 + knot(p0, p1);
+  const t2 = t1 + knot(p1, p2);
+  const t3 = t2 + knot(p2, p3);
+  const t = t1 + (t2 - t1) * u;
+  const lerp = (a: Vec2, b: Vec2, ta: number, tb: number): Vec2 => {
+    const w = (t - ta) / (tb - ta);
+    return { x: a.x + (b.x - a.x) * w, z: a.z + (b.z - a.z) * w };
+  };
+  const a1 = lerp(p0, p1, t0, t1);
+  const a2 = lerp(p1, p2, t1, t2);
+  const a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, t0, t2);
+  const b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
 }
 
 export function buildSmoothSplinePoints(rawPoints: readonly Vec2[], stepMeters = 1.5): Vec2[] {
   if (rawPoints.length <= 2) {
     return [...rawPoints];
   }
+  const n = rawPoints.length;
   const result: Vec2[] = [rawPoints[0]];
-  for (let i = 0; i < rawPoints.length - 1; i++) {
-    const p0 = rawPoints[Math.max(0, i - 1)];
+  for (let i = 0; i < n - 1; i++) {
     const p1 = rawPoints[i];
     const p2 = rawPoints[i + 1];
-    const p3 = rawPoints[Math.min(rawPoints.length - 1, i + 2)];
+    // Reflected phantom end points keep end tangents aligned with the first/last segment.
+    const p0 = i > 0 ? rawPoints[i - 1] : { x: 2 * p1.x - p2.x, z: 2 * p1.z - p2.z };
+    const p3 = i + 2 < n ? rawPoints[i + 2] : { x: 2 * p2.x - p1.x, z: 2 * p2.z - p1.z };
     const segLen = Math.hypot(p2.x - p1.x, p2.z - p1.z);
     const subdivisions = Math.max(1, Math.min(20, Math.ceil(segLen / stepMeters)));
     for (let s = 1; s <= subdivisions; s++) {
       const t = s / subdivisions;
-      const x = s === subdivisions ? p2.x : catmullRom(p0.x, p1.x, p2.x, p3.x, t);
-      const z = s === subdivisions ? p2.z : catmullRom(p0.z, p1.z, p2.z, p3.z, t);
+      const c = s === subdivisions ? p2 : centripetalCatmullRom(p0, p1, p2, p3, t);
+      const x = c.x;
+      const z = c.z;
       const last = result[result.length - 1];
       if (Math.hypot(x - last.x, z - last.z) >= 0.1) {
         result.push({ x, z });

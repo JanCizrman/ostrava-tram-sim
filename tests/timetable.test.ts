@@ -4,6 +4,7 @@ import {
   DOOR_CLOSING_DURATION_SEC,
   ShiftTimetable,
   TrackNetwork,
+  classifyScheduleDeviation,
   createInitialNetworkTramState,
   formatScheduleDeviation,
   type RawTrackSegment,
@@ -177,5 +178,55 @@ describe('ShiftTimetable, stop cycle, and TrackNetwork speed limits', () => {
     expect(sustainedOverspeed.speedLimitKmh).toBe(15);
     expect(sustainedOverspeed.overspeed).toBe(true);
     expect(sustainedOverspeed.comfort).toBeLessThan(100);
+  });
+
+  it('classifies schedule deviations with smooth thresholds and preserves deviation across switch sync', () => {
+    const ahead = classifyScheduleDeviation(-12);
+    expect(ahead.kind).toBe('ahead');
+    expect(ahead.displayText).toBe('Předstih -0:12');
+    expect(ahead.color).toBe('#38bdf8');
+
+    const onTimeZero = classifyScheduleDeviation(0);
+    expect(onTimeZero.kind).toBe('on_time');
+    expect(onTimeZero.displayText).toBe('Na čas');
+    expect(onTimeZero.color).toBe('#4ade80');
+
+    const onTimePlus = classifyScheduleDeviation(15);
+    expect(onTimePlus.kind).toBe('on_time');
+    expect(onTimePlus.displayText).toBe('Na čas +0:15');
+    expect(onTimePlus.color).toBe('#4ade80');
+
+    const minorDelay = classifyScheduleDeviation(18);
+    expect(minorDelay.kind).toBe('minor_delay');
+    expect(minorDelay.displayText).toBe('Zpoždění +0:18');
+    expect(minorDelay.color).toBe('#fb923c');
+
+    const majorDelay = classifyScheduleDeviation(52);
+    expect(majorDelay.kind).toBe('major_delay');
+    expect(majorDelay.displayText).toBe('Zpoždění +0:52');
+    expect(majorDelay.color).toBe('#f87171');
+
+    // Verify syncRouteStops does not reset accumulated delay to 0:00 and reports unified next-stop distance
+    const tt = new ShiftTimetable({ boardingDurationSec: 4.0 });
+    const stops: RouteStopDistance[] = [
+      { stop: { id: 1, name: 'Křižíkova', x: 0, z: -421 }, distanceMeters: 421, lateralMeters: 1 },
+      { stop: { id: 2, name: 'Karolina', x: 0, z: -900 }, distanceMeters: 900, lateralMeters: 1 },
+    ];
+    tt.resetShift('Linka 1 • Dubina', stops);
+    let snap = tt.step(0, { x: 0, z: 0 }, 0, stops, false, 100);
+    for (let i = 0; i < 80; i++) {
+      snap = tt.step(0.25, { x: 0, z: 0 }, 0, stops, false, 100);
+    }
+    expect(snap.scheduleDeviationSec).toBe(20);
+    expect(snap.nextScheduledStopName).toBe('Křižíkova');
+    expect(snap.nextScheduledStopDistanceMeters).toBe(421);
+
+    // Toggle switch: syncRouteStops keeps Křižíkova's original target arrival time
+    tt.syncRouteStops([
+      ...stops,
+      { stop: { id: 3, name: 'Dubina', x: 0, z: -1500 }, distanceMeters: 1500, lateralMeters: 1 },
+    ]);
+    const afterSync = tt.step(0, { x: 0, z: 0 }, 0, stops, false, 100);
+    expect(afterSync.scheduleDeviationSec).toBe(20);
   });
 });
