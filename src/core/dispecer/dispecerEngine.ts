@@ -1,4 +1,5 @@
 import {
+  BASE_DWELL_GAME_MIN,
   BASE_STOP_CAPACITY,
   DEPOT_BASE_CAPACITY,
   DEPOT_LEVEL2_CAPACITY_BONUS,
@@ -33,10 +34,21 @@ import type {
   TramModelId,
 } from './types.ts';
 
-const GAME_MINUTES_PER_REAL_SEC = 2.0; // At 1x speed: 1 real sec = 2 game mins
+export const GAME_MINUTES_PER_REAL_SEC = 0.6; // At 1x speed: 1 game min ≈ 1.67 real sec
 const EVENT_COOLDOWN_MIN = 90;
 const EVENT_WARNING_DURATION_MIN = 15;
 const EVENT_ACTIVE_DURATION_MIN = 35;
+
+export function computeLegSpeedFactor(progressOnLeg: number): number {
+  const p = Math.max(0, Math.min(1, progressOnLeg));
+  if (p < 0.18) {
+    return 0.3 + 0.7 * (p / 0.18);
+  }
+  if (p > 0.82) {
+    return Math.max(0.26, 1.0 - 0.74 * ((p - 0.82) / 0.18));
+  }
+  return 1.0;
+}
 
 export function formatDispecerTime(minutes: number): string {
   const total = Math.max(0, Math.floor(minutes)) % 1440;
@@ -58,10 +70,10 @@ export function getRushHourKind(timeMinutes: number): RushHourKind {
 
 export function computeZoneDemandRatePerMin(zoneType: StopZoneType, rushHour: RushHourKind): number {
   const baseByZone: Record<StopZoneType, number> = {
-    housing: 1.45,
-    hub: 1.75,
-    center: 1.65,
-    industry: 1.25,
+    housing: 0.72,
+    hub: 0.88,
+    center: 0.82,
+    industry: 0.65,
   };
   const base = baseByZone[zoneType];
   if (rushHour === 'morning') {
@@ -158,9 +170,10 @@ export class DispecerEngine {
     this.gameOver = false;
     this.gameOverReason = null;
 
-    // 2x starting Tatra T3 (Solo) on Line 1
+    // 2x starting Tatra T3 (Solo) staggered on Line 1
     this.spawnVehicle('t3_solo', 'line_1', 0, 1);
-    this.spawnVehicle('t3_solo', 'line_1', 3, -1);
+    const second = this.spawnVehicle('t3_solo', 'line_1', 2, 1);
+    second.dwellRemainingMin = 0.6;
   }
 
   private spawnVehicle(
@@ -172,21 +185,38 @@ export class DispecerEngine {
     this.vehicleSeq += 1;
     const spec = TRAM_CATALOG[modelId];
     const line = lineId ? this.lines.find((l) => l.id === lineId) : undefined;
-    const stopId = line && line.stopIds[routeStopIndex] ? line.stopIds[routeStopIndex] : 'vozovna_kriva';
+    const clampedIdx =
+      line && line.stopIds.length > 0
+        ? Math.max(0, Math.min(routeStopIndex, line.stopIds.length - 1))
+        : 0;
+    const stopId = line && line.stopIds[clampedIdx] ? line.stopIds[clampedIdx] : 'vozovna_kriva';
     const stop = this.stops.find((s) => s.id === stopId) ?? this.stops[0];
+
+    let initialHeadingRad = 0;
+    if (line && line.stopIds.length >= 2) {
+      let nextIdx = clampedIdx + direction;
+      if (nextIdx >= line.stopIds.length || nextIdx < 0) {
+        nextIdx = clampedIdx - direction;
+      }
+      const nextStop = this.stops.find((s) => s.id === line.stopIds[nextIdx]);
+      if (nextStop) {
+        initialHeadingRad = Math.atan2(nextStop.y - stop.y, nextStop.x - stop.x);
+      }
+    }
+
     const vehicle: DispecerVehicle = {
       id: `veh_${this.vehicleSeq}`,
       modelId,
       name: `${spec.shortName} #${100 + this.vehicleSeq}`,
       lineId: line ? line.id : null,
-      routeStopIndex: line && line.stopIds.length > 0 ? Math.min(routeStopIndex, line.stopIds.length - 1) : 0,
+      routeStopIndex: clampedIdx,
       direction,
       progressOnLeg: 0,
       passengersOnBoard: 0,
       dwellRemainingMin: 0.4,
       x: stop.x,
       y: stop.y,
-      headingRad: 0,
+      headingRad: initialHeadingRad,
       totalPassengersCarried: 0,
     };
     this.vehicles.push(vehicle);
@@ -513,7 +543,7 @@ export class DispecerEngine {
 
     if (overflowedStops > 0) {
       this.stats.overflowCount += overflowedStops;
-      this.reputation = Math.max(0, this.reputation - 0.018 * overflowedStops * deltaGameMin);
+      this.reputation = Math.max(0, this.reputation - 0.022 * overflowedStops * deltaGameMin);
     } else {
       // Slow natural recovery when network runs cleanly
       this.reputation = Math.min(5.0, this.reputation + 0.004 * deltaGameMin);
@@ -617,7 +647,8 @@ export class DispecerEngine {
     const dist = Math.max(0.5, Math.hypot(dx, dy));
     veh.headingRad = Math.atan2(dy, dx);
 
-    const progressStep = (speedUnitsPerMin * deltaGameMin) / dist;
+    const speedFactor = computeLegSpeedFactor(veh.progressOnLeg);
+    const progressStep = (speedUnitsPerMin * speedFactor * deltaGameMin) / dist;
     veh.progressOnLeg += progressStep;
 
     if (veh.progressOnLeg >= 1) {
@@ -648,7 +679,7 @@ export class DispecerEngine {
         this.reputation = Math.min(5.0, this.reputation + boarded * 0.0005);
       }
 
-      veh.dwellRemainingMin = 1.1 / boardingFactor;
+      veh.dwellRemainingMin = BASE_DWELL_GAME_MIN / boardingFactor;
     } else {
       veh.x = fromStop.x + dx * veh.progressOnLeg;
       veh.y = fromStop.y + dy * veh.progressOnLeg;

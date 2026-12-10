@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BASE_DWELL_GAME_MIN,
   BASE_STOP_CAPACITY,
   DEPOT_UPGRADE_COST_CZK,
   DispecerEngine,
+  GAME_MINUTES_PER_REAL_SEC,
   STARTING_BUDGET_CZK,
   STARTING_REPUTATION,
   STOP_BUILD_COST_CZK,
@@ -10,6 +12,7 @@ import {
   STOP_UPGRADE_COST_CZK,
   TRACK_BUILD_COST_CZK,
   TRAM_CATALOG,
+  computeLegSpeedFactor,
   computeZoneDemandRatePerMin,
   getRushHourKind,
 } from '../src/core/index.ts';
@@ -137,5 +140,115 @@ describe('Dispecer DPO (Ostrava Tycoon) simulation engine', () => {
     const endSnap = engine.getSnapshot();
     expect(endSnap.gameOver).toBe(true);
     expect(endSnap.reputation).toBeLessThan(1.0);
+  });
+
+  it('scales game clock cleanly (1.5-2.0s per game minute at 1x, proportional 2x/5x, and pause)', () => {
+    const realSecPerGameMin = 1 / GAME_MINUTES_PER_REAL_SEC;
+    expect(realSecPerGameMin).toBeGreaterThanOrEqual(1.5);
+    expect(realSecPerGameMin).toBeLessThanOrEqual(2.0);
+
+    const e1 = new DispecerEngine();
+    e1.setSpeed(1);
+    for (let i = 0; i < 100; i++) e1.step(0.1); // 10 real sec
+
+    const e2 = new DispecerEngine();
+    e2.setSpeed(2);
+    for (let i = 0; i < 100; i++) e2.step(0.1);
+
+    const e5 = new DispecerEngine();
+    e5.setSpeed(5);
+    for (let i = 0; i < 100; i++) e5.step(0.1);
+
+    const ePause = new DispecerEngine();
+    ePause.setSpeed(0);
+    for (let i = 0; i < 50; i++) ePause.step(0.1);
+
+    const dt1 = e1.getSnapshot().timeMinutes - 300;
+    const dt2 = e2.getSnapshot().timeMinutes - 300;
+    const dt5 = e5.getSnapshot().timeMinutes - 300;
+
+    expect(dt1).toBeCloseTo(10 * GAME_MINUTES_PER_REAL_SEC, 4);
+    expect(dt2).toBeCloseTo(dt1 * 2, 4);
+    expect(dt5).toBeCloseTo(dt1 * 5, 4);
+    expect(ePause.getSnapshot().timeMinutes).toBe(300);
+  });
+
+  it('moves trams calmly between stops (6-10.5s per leg at 1x) with 2-3s dwell and smooth accel/decel', () => {
+    expect(computeLegSpeedFactor(0)).toBeLessThan(0.5);
+    expect(computeLegSpeedFactor(0.5)).toBe(1);
+    expect(computeLegSpeedFactor(0.95)).toBeLessThan(0.5);
+
+    const engine = new DispecerEngine();
+    engine.setSpeed(1);
+
+    // Wait initial spawn dwell (0.4 min -> ~0.7s), then measure travel from hlavni_nadrazi -> stodolni
+    let travelStartSec: number | null = null;
+    let arrivalSec: number | null = null;
+    let departureAfterDwellSec: number | null = null;
+
+    for (let stepIdx = 1; stepIdx <= 200; stepIdx++) {
+      engine.step(0.1);
+      const t = stepIdx * 0.1;
+      const v0 = engine.getSnapshot().vehicles[0];
+
+      if (travelStartSec === null && v0.dwellRemainingMin === 0 && v0.progressOnLeg > 0) {
+        travelStartSec = t;
+      }
+      if (
+        travelStartSec !== null &&
+        arrivalSec === null &&
+        v0.routeStopIndex === 1 &&
+        v0.dwellRemainingMin > 0
+      ) {
+        arrivalSec = t;
+      }
+      if (
+        arrivalSec !== null &&
+        departureAfterDwellSec === null &&
+        v0.dwellRemainingMin === 0
+      ) {
+        departureAfterDwellSec = t;
+        break;
+      }
+    }
+
+    expect(travelStartSec).not.toBeNull();
+    expect(arrivalSec).not.toBeNull();
+    expect(departureAfterDwellSec).not.toBeNull();
+
+    const legDurationSec = arrivalSec! - travelStartSec!;
+    const dwellDurationSec = departureAfterDwellSec! - arrivalSec!;
+    expect(legDurationSec).toBeGreaterThanOrEqual(6.0);
+    expect(legDurationSec).toBeLessThanOrEqual(10.5);
+    expect(dwellDurationSec).toBeGreaterThanOrEqual(2.0);
+    expect(dwellDurationSec).toBeLessThanOrEqual(3.0);
+
+    // Upgraded stop reduces dwell time proportionally
+    const expectedUpgradedDwellSec = (BASE_DWELL_GAME_MIN / 1.2) / GAME_MINUTES_PER_REAL_SEC;
+    expect(expectedUpgradedDwellSec).toBeGreaterThanOrEqual(2.0);
+    expect(expectedUpgradedDwellSec).toBeLessThan(dwellDurationSec);
+  });
+
+  it('keeps initial passenger demand calm over the first 30s at 1x and maintains >=3.5u stop spacing', () => {
+    const engine = new DispecerEngine();
+    engine.setSpeed(1);
+
+    const initialStops = engine.getSnapshot().stops;
+    for (let i = 0; i < initialStops.length; i++) {
+      for (let j = i + 1; j < initialStops.length; j++) {
+        const dist = Math.hypot(
+          initialStops[i].x - initialStops[j].x,
+          initialStops[i].y - initialStops[j].y
+        );
+        expect(dist).toBeGreaterThanOrEqual(3.5);
+      }
+    }
+
+    for (let i = 0; i < 150; i++) {
+      engine.step(0.2); // 30 real seconds at 1x
+    }
+    const snap = engine.getSnapshot();
+    expect(snap.stops.every((s) => s.waiting <= s.capacity)).toBe(true);
+    expect(snap.gameOver).toBe(false);
   });
 });
