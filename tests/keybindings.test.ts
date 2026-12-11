@@ -40,7 +40,7 @@ describe('keybindings management', () => {
     const res2 = assignKeyBinding(res1.bindings, 'ringBell', 'KeyE');
     expect(res2.swappedWith).toBe('toggleDoors');
     expect(res2.bindings.ringBell).toBe('KeyE');
-    expect(res2.bindings.toggleDoors).toBe('KeyH');
+    expect(res2.bindings.toggleDoors).toBe(DEFAULT_KEY_BINDINGS.ringBell);
     expect(hasDuplicateBindings(res2.bindings)).toBe(false);
   });
 

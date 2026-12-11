@@ -10,7 +10,14 @@ export type KeyActionId =
   | 'toggleMinimap'
   | 'cycleTimeOfDay'
   | 'cycleHeadlights'
-  | 'toggleMute';
+  | 'toggleMute'
+  | 'toggleHud'
+  | 'toggleCruiseControl'
+  | 'toggleMirror'
+  | 'activateSand'
+  | 'blinkerLeft'
+  | 'blinkerRight'
+  | 'blinkerHazard';
 
 export type KeyBindingMap = Record<KeyActionId, string>;
 
@@ -53,10 +60,10 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
   },
   {
     id: 'emergencyBrake',
-    label: 'Nouzová brzda',
+    label: 'Kolejnicová brzda (nouzová)',
     shortLabel: 'mag. brzda',
-    description: 'Držení aktivuje elektromagnetickou kolejnicovou brzdu',
-    defaultCode: 'KeyB',
+    description: 'Držení aktivuje elektromagnetickou kolejnicovou brzdu a písek',
+    defaultCode: 'Backspace',
   },
   {
     id: 'toggleDoors',
@@ -76,7 +83,56 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     id: 'ringBell',
     label: 'Zvonek',
     shortLabel: 'Zvonek',
-    description: 'Zazvoní výstražným zvonkem tramvaje (také Mezerník)',
+    description: 'Zazvoní výstražným zvonkem tramvaje (pozdrav AI vozů / překážky)',
+    defaultCode: 'Space',
+  },
+  {
+    id: 'toggleCruiseControl',
+    label: 'Tempomat / omezovač',
+    shortLabel: 'Tempomat',
+    description: 'Drží rychlostní limit (VarioLF a Stadler Tango NF2)',
+    defaultCode: 'KeyT',
+  },
+  {
+    id: 'toggleMirror',
+    label: 'Boční zrcátko / kamera',
+    shortLabel: 'Zrcátko',
+    description: 'Ručně vysune nebo zasune živé boční zrcátko dveří',
+    defaultCode: 'KeyR',
+  },
+  {
+    id: 'activateSand',
+    label: 'Pískování',
+    shortLabel: 'Písek',
+    description: 'Sype písek pod kola při skluzu na mokru nebo sněhu',
+    defaultCode: 'KeyP',
+  },
+  {
+    id: 'blinkerLeft',
+    label: 'Levý blinkr',
+    shortLabel: 'Blinkr L',
+    description: 'Zapne nebo vypne levé směrové světlo tramvaje',
+    defaultCode: 'KeyA',
+  },
+  {
+    id: 'blinkerRight',
+    label: 'Pravý blinkr',
+    shortLabel: 'Blinkr P',
+    description: 'Zapne nebo vypne pravé směrové světlo tramvaje',
+    defaultCode: 'KeyD',
+  },
+  {
+    id: 'blinkerHazard',
+    label: 'Výstražná světla',
+    shortLabel: 'Výstražné',
+    description: 'Zapne nebo vypne obě výstražná světla tramvaje',
+    defaultCode: 'KeyF',
+  },
+  {
+    id: 'toggleHud',
+    label: 'Režim čisté kabiny (HUD)',
+    shortLabel: 'Čistá kabina',
+    description: 'Skryje nebo zobrazí celý 2D HUD pro jízdu jen podle 3D budíků',
     defaultCode: 'KeyH',
   },
   {
@@ -120,15 +176,22 @@ export const DEFAULT_KEY_BINDINGS: KeyBindingMap = {
   controllerUp: 'KeyW',
   controllerDown: 'KeyS',
   controllerNeutral: 'KeyQ',
-  emergencyBrake: 'KeyB',
+  emergencyBrake: 'Backspace',
   toggleDoors: 'KeyE',
   toggleSwitch: 'KeyG',
-  ringBell: 'KeyH',
+  ringBell: 'Space',
   toggleCamera: 'KeyC',
   toggleMinimap: 'KeyV',
   cycleTimeOfDay: 'KeyN',
   cycleHeadlights: 'KeyL',
   toggleMute: 'KeyM',
+  toggleHud: 'KeyH',
+  toggleCruiseControl: 'KeyT',
+  toggleMirror: 'KeyR',
+  activateSand: 'KeyP',
+  blinkerLeft: 'KeyA',
+  blinkerRight: 'KeyD',
+  blinkerHazard: 'KeyF',
 };
 
 export function createDefaultKeyBindings(): KeyBindingMap {
@@ -147,7 +210,7 @@ export function formatKeyCodeLabel(code: string): string {
   if (code === 'ControlLeft' || code === 'ControlRight') return 'Ctrl';
   if (code === 'AltLeft' || code === 'AltRight') return 'Alt';
   if (code === 'Tab') return 'Tab';
-  if (code === 'Backspace') return 'Backspace';
+  if (code === 'Backspace') return 'Bksp';
   if (code.startsWith('Key') && code.length === 4) {
     return code.slice(3).toUpperCase();
   }

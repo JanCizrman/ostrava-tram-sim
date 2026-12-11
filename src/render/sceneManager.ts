@@ -119,6 +119,7 @@ declare global {
       fps: number;
       headlightMode: HeadlightMode;
       minimapVisible: boolean;
+      cleanCabMode: boolean;
       menuOpen: boolean;
     };
   }
@@ -347,6 +348,7 @@ export class OstravaSceneManager {
         this.savedTouchMode = enabled;
         this.persistSave();
       },
+      onToggleDevOverlay: () => this.toggleDevOverlay(),
     });
     this.hud.setKeyBindings(this.keyBindings);
     if (this.savedTouchMode !== null) {
@@ -1195,7 +1197,8 @@ export class OstravaSceneManager {
 
     if (
       ev.code === kb.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft')) ||
+      (ev.code === 'KeyB' && this.isFallbackCodeUnbound('KeyB'))
     ) {
       ev.preventDefault();
       this.setEmergencyBrake(true);
@@ -1206,7 +1209,10 @@ export class OstravaSceneManager {
       return;
     }
 
-    if (ev.code === kb.toggleCamera) {
+    if (ev.code === kb.toggleHud) {
+      ev.preventDefault();
+      this.hud.toggleCleanCabMode();
+    } else if (ev.code === kb.toggleCamera) {
       ev.preventDefault();
       this.toggleCamera();
     } else if (ev.code === kb.toggleDoors) {
@@ -1239,7 +1245,8 @@ export class OstravaSceneManager {
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
     if (
       ev.code === this.keyBindings.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft')) ||
+      (ev.code === 'KeyB' && this.isFallbackCodeUnbound('KeyB'))
     ) {
       this.controls.emergencyBrake = false;
     }
@@ -1679,6 +1686,7 @@ export class OstravaSceneManager {
       fps: Math.round(this.smoothedFps),
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
+      cleanCabMode: this.hud.isCleanCabMode(),
       menuOpen,
     };
   };

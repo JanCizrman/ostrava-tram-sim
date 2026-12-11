@@ -322,7 +322,7 @@ export class MainMenu {
                   <span style="color:#38bdf8;">J1..J4</span>
                 </div>
                 <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
-                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>B</b> je kolejnicová brzda, <b>Mezerník / H</b> zvonek, <b>M</b> ztlumí zvuk, <b>C</b> přepíná 3 kamery, <b>F3</b> zobrazí FPS a Draw Calls.
+                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>Backspace</b> je kolejnicová brzda, <b>Mezerník</b> zvonek, <b>T</b> tempomat, <b>R</b> zrcátko, <b>P</b> pískování, <b>A/D/F</b> blinkry, <b>H</b> skryje 2D HUD, <b>C</b> přepíná 3 kamery, <b>F3</b> zobrazí FPS a Draw Calls.
                 </p>
               </div>
             </div>

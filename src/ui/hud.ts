@@ -1,7 +1,6 @@
 import {
   ATMOSPHERE_ORDER,
   ATMOSPHERE_PRESETS,
-  CONTROLLER_NOTCHES,
   DEFAULT_KEY_BINDINGS,
   GRAPHICS_PRESET_ORDER,
   GRAPHICS_PRESETS,
@@ -10,7 +9,6 @@ import {
   formatHeadlightLabel,
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
-  formatSwitchDirectionLabel,
   formatTramSignalLabel,
   getControllerNotchSpec,
   type AtmosphereId,
@@ -27,6 +25,7 @@ import {
 import type { CameraMode } from '../render/cameraController.ts';
 
 export type DriveMode = 'free' | 'navigation';
+export type BlinkerState = 'none' | 'left' | 'right' | 'hazard';
 
 export interface HudSnapshot {
   readonly speedKmh: number;
@@ -82,6 +81,19 @@ export interface HudSnapshot {
   readonly headlightMode: HeadlightMode;
   readonly minimapVisible: boolean;
   readonly tramDisplayName?: string;
+  readonly cruiseControlActive?: boolean;
+  readonly cruiseSupported?: boolean;
+  readonly cruiseTargetKmh?: number | null;
+  readonly mirrorActive?: boolean;
+  readonly sandLevel01?: number;
+  readonly sandingActive?: boolean;
+  readonly wheelSlipActive?: boolean;
+  readonly blinkerState?: BlinkerState;
+  readonly slowZoneActive?: boolean;
+  readonly izsWarningActive?: boolean;
+  readonly hazardWarningActive?: boolean;
+  readonly dynamicTimeOfDay?: boolean;
+  readonly realismMode?: 'standard' | 'simulation';
   readonly dispecerTakeover?: {
     readonly active: boolean;
     readonly earningsCzk: number;
@@ -110,15 +122,19 @@ export interface TramHudCallbacks {
   readonly onEmergencyBrakeChange: (active: boolean) => void;
   readonly onReturnToDispecer?: () => void;
   readonly onTouchModeChange?: (enabled: boolean) => void;
+  readonly onToggleCruiseControl?: () => void;
+  readonly onToggleMirror?: () => void;
+  readonly onActivateSand?: () => void;
+  readonly onToggleBlinker?: (mode: 'left' | 'right' | 'hazard') => void;
+  readonly onToggleDynamicTime?: () => void;
+  readonly onToggleDevOverlay?: () => void;
 }
 
 const HUD_STYLE_ID = 'tsw-hud-styles';
-const SPEEDO_RADIUS = 44;
+const SPEEDO_RADIUS = 38;
 const SPEEDO_CIRC = 2 * Math.PI * SPEEDO_RADIUS;
 const SPEEDO_ARC = SPEEDO_CIRC * 0.75; // 270 deg sweep
 const SPEEDO_MAX_KMH = 80;
-
-const NOTCHES_TOP_TO_BOTTOM = [...CONTROLLER_NOTCHES].sort((a, b) => b.index - a.index);
 
 function ensureHudStyles(): void {
   if (typeof document === 'undefined' || document.getElementById(HUD_STYLE_ID)) {
@@ -137,160 +153,52 @@ function ensureHudStyles(): void {
       user-select: none;
       box-sizing: border-box;
     }
+    .tsw-hud-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      transition: opacity 220ms ease;
+    }
+    .tsw-hud-layer.is-hidden-cab {
+      opacity: 0;
+    }
+    .tsw-hud-layer.is-hidden-cab * {
+      pointer-events: none !important;
+    }
     .tsw-glass {
-      background: rgba(10, 18, 28, 0.74);
+      background: rgba(8, 15, 25, 0.78);
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
-      border: 1px solid rgba(94, 234, 212, 0.2);
+      border: 1px solid rgba(56, 189, 248, 0.22);
       border-radius: 12px;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
       box-sizing: border-box;
     }
 
-    /* 1. Top center BUSE strip + context bar */
-    .tsw-top-wrap {
+    /* Clean Cab 2s hint toast */
+    .tsw-clean-cab-toast {
       position: fixed;
-      top: 12px;
-      left: 50%;
-      transform: translateX(-50%);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      max-width: calc(100vw - 450px);
-      transform-origin: top center;
-    }
-    .tsw-buse-bar {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 8px 16px;
-      border-top: 3px solid #2dd4bf;
-      white-space: nowrap;
-      max-width: 100%;
-      overflow: hidden;
-      box-sizing: border-box;
-      font-size: clamp(11px, 0.88vw, 13px);
-      font-variant-numeric: tabular-nums;
-    }
-    .tsw-buse-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .tsw-buse-sep {
-      width: 1px;
-      height: 16px;
-      background: rgba(148, 163, 184, 0.25);
-      flex-shrink: 0;
-    }
-    .tsw-line-title {
-      font-weight: 800;
-      letter-spacing: 0.03em;
-      color: #f8fafc;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    [data-role="next-stop"] {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .tsw-switch-pill {
-      pointer-events: auto;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 9px;
-      border-radius: 7px;
-      border: 1px solid rgba(45, 212, 191, 0.35);
-      background: rgba(15, 32, 46, 0.72);
-      color: #e2e8f0;
-      font-size: inherit;
+      left: 16px;
+      bottom: 16px;
+      padding: 7px 12px;
+      border-radius: 9px;
+      background: rgba(8, 15, 25, 0.84);
+      border: 1px solid rgba(45, 212, 191, 0.45);
+      color: #ccfbf1;
+      font-size: 11.5px;
       font-weight: 700;
-      font-family: inherit;
-      transition: background 120ms ease, border-color 120ms ease;
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 180ms ease, transform 180ms ease;
+      pointer-events: none;
+      z-index: 125;
     }
-    .tsw-switch-pill:hover {
-      background: rgba(45, 212, 191, 0.18);
-      border-color: rgba(45, 212, 191, 0.65);
+    .tsw-clean-cab-toast.is-visible {
+      opacity: 1;
+      transform: translateY(0);
     }
 
-    .tsw-context-strip {
-      display: none;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      justify-content: center;
-      padding: 6px 13px;
-      border-radius: 10px;
-      font-size: 12px;
-      font-weight: 600;
-      max-width: 100%;
-    }
-    .tsw-ctx-stop {
-      display: none;
-      align-items: center;
-      gap: 8px;
-      color: #e2e8f0;
-    }
-    .tsw-ctx-bar {
-      width: 96px;
-      height: 5px;
-      border-radius: 99px;
-      background: rgba(148, 163, 184, 0.25);
-      overflow: hidden;
-    }
-    .tsw-ctx-fill {
-      height: 100%;
-      width: 0%;
-      background: #2dd4bf;
-      transition: width 80ms linear;
-    }
-    .tsw-ctx-pill {
-      display: none;
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-size: 11.5px;
-      font-weight: 700;
-    }
-    .tsw-atmo-bar {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 4px 8px;
-      border-radius: 999px;
-      pointer-events: auto;
-      flex-wrap: wrap;
-      justify-content: center;
-    }
-    .tsw-atmo-btn {
-      cursor: pointer;
-      padding: 3px 9px;
-      border-radius: 999px;
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      background: rgba(15, 23, 42, 0.65);
-      color: #cbd5e1;
-      font-size: 11.5px;
-      font-weight: 700;
-      font-family: inherit;
-      transition: all 120ms ease;
-    }
-    .tsw-atmo-btn:hover {
-      border-color: rgba(56, 189, 248, 0.6);
-      color: #f8fafc;
-    }
-    .tsw-atmo-btn.is-active {
-      background: rgba(14, 116, 144, 0.45);
-      border-color: rgba(45, 212, 191, 0.85);
-      color: #ffffff;
-    }
+    /* Dev F3 Overlay (top-left, hidden by default) */
     .tsw-dev-overlay {
       position: fixed;
       top: 14px;
@@ -301,92 +209,397 @@ function ensureHudStyles(): void {
       font-size: 11.5px;
       line-height: 1.45;
       color: #e2e8f0;
-      background: rgba(8, 13, 24, 0.84);
+      background: rgba(8, 13, 24, 0.86);
       border: 1px solid rgba(56, 189, 248, 0.45);
       display: none;
       pointer-events: none;
       white-space: pre;
+      z-index: 120;
     }
 
-    /* 2. Bottom-left driver desk */
-    .tsw-driver-card {
+    /* 1. Top-Right Unified DPO OIS / BUSE Computer */
+    .tsw-ois-wrap {
       position: fixed;
-      left: 16px;
-      bottom: 16px;
-      padding: 12px 14px 10px;
-      display: flex;
-      gap: 14px;
-      align-items: stretch;
-      transform-origin: bottom left;
-    }
-    .tsw-lever-col {
+      top: 14px;
+      right: 16px;
+      width: 288px;
       display: flex;
       flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      padding-right: 12px;
-      border-right: 1px solid rgba(148, 163, 184, 0.16);
-      min-width: 102px;
+      gap: 7px;
+      z-index: 112;
+      transform-origin: top right;
     }
-    .tsw-lever-body {
+    .tsw-ois-card {
+      padding: 10px 12px;
       display: flex;
-      align-items: stretch;
+      flex-direction: column;
       gap: 8px;
+      border-top: 2.5px solid #2dd4bf;
     }
-    .tsw-lever-rail {
-      position: relative;
-      width: 8px;
-      border-radius: 99px;
-      background: rgba(148, 163, 184, 0.18);
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      margin: 4px 0;
-    }
-    .tsw-lever-thumb {
-      position: absolute;
-      left: 50%;
-      width: 14px;
-      height: 9px;
-      border-radius: 4px;
-      transform: translate(-50%, -50%);
-      background: #f8fafc;
-      box-shadow: 0 0 8px rgba(45, 212, 191, 0.6);
-      transition: top 70ms ease-out, background 120ms ease;
-    }
-    .tsw-notch-list {
+    .tsw-ois-head {
       display: flex;
-      flex-direction: column;
+      align-items: center;
       justify-content: space-between;
-      gap: 2px;
-      font-size: 10.5px;
-      font-variant-numeric: tabular-nums;
-      line-height: 1.25;
+      gap: 6px;
     }
-    .tsw-notch-row {
+    .tsw-ois-line {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .tsw-ois-badge {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(45, 212, 191, 0.2);
+      border: 1px solid rgba(45, 212, 191, 0.55);
+      color: #5eead4;
+      font-size: 11.5px;
+      font-weight: 900;
+      letter-spacing: 0.03em;
+      flex-shrink: 0;
+    }
+    .tsw-ois-dest {
+      font-size: 12.5px;
+      font-weight: 800;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tsw-ois-head-actions {
       display: flex;
       align-items: center;
       gap: 4px;
-      padding: 1px 5px;
-      border-radius: 4px;
-      color: #64748b;
-      font-weight: 500;
-      white-space: nowrap;
+      flex-shrink: 0;
     }
-    .tsw-lever-caption {
+    .tsw-icon-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.78);
+      color: #cbd5e1;
       font-size: 11px;
       font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      color: #cbd5e1;
-      text-align: center;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .tsw-icon-btn:hover {
+      background: rgba(30, 41, 59, 0.95);
+      border-color: rgba(45, 212, 191, 0.65);
+      color: #ffffff;
+    }
+    .tsw-icon-btn.is-active {
+      background: rgba(13, 148, 136, 0.42);
+      border-color: rgba(45, 212, 191, 0.85);
+      color: #f0fdfa;
     }
 
-    .tsw-speedo-col {
+    .tsw-ois-stop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+    .tsw-ois-stop-left {
+      min-width: 0;
       display: flex;
       flex-direction: column;
+      gap: 1px;
+    }
+    .tsw-ois-stop-kicker {
+      font-size: 9.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+      font-weight: 700;
+    }
+    .tsw-ois-stop-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tsw-ois-dev-badge {
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: rgba(2, 6, 23, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 11.5px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .tsw-ois-boarding {
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: rgba(13, 148, 136, 0.16);
+      border: 1px solid rgba(45, 212, 191, 0.35);
+      font-size: 11px;
+      font-weight: 700;
+      color: #ccfbf1;
+    }
+    .tsw-ctx-bar {
+      width: 100%;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(148, 163, 184, 0.25);
+      overflow: hidden;
+    }
+    .tsw-ctx-fill {
+      height: 100%;
+      width: 0%;
+      background: #2dd4bf;
+      transition: width 80ms linear;
+    }
+
+    .tsw-ois-sig-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .tsw-ois-switch-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      flex: 1;
+      min-width: 0;
+      display: inline-flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      min-width: 162px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 700;
+      font-family: inherit;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: border-color 120ms ease, background 120ms ease;
     }
+    .tsw-ois-switch-btn:hover {
+      border-color: rgba(45, 212, 191, 0.65);
+      background: rgba(13, 148, 136, 0.22);
+    }
+    .tsw-ois-cocky {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 7px;
+      border-radius: 7px;
+      background: rgba(2, 6, 23, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      flex-shrink: 0;
+    }
+    .tsw-ois-cocky-lbl {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #cbd5e1;
+      font-variant-numeric: tabular-nums;
+      max-width: 78px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tsw-ois-metrics {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: #94a3b8;
+    }
+    .tsw-ois-metrics b {
+      color: #f8fafc;
+      font-weight: 800;
+    }
+
+    .tsw-ois-takeover-footer {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(56, 189, 248, 0.25);
+      font-size: 11px;
+      font-weight: 700;
+      color: #bae6fd;
+    }
+    .tsw-ois-takeover-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(45, 212, 191, 0.65);
+      background: rgba(13, 148, 136, 0.34);
+      color: #99f6e4;
+      font-size: 10.5px;
+      font-weight: 800;
+      font-family: inherit;
+    }
+
+    /* Corner settings popover under OIS */
+    .tsw-corner-popover {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 11px;
+      font-size: 11px;
+      pointer-events: auto;
+      max-height: calc(100vh - 220px);
+      overflow-y: auto;
+    }
+    .tsw-pop-title {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .tsw-pop-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+    .tsw-chip-btn {
+      pointer-events: auto;
+      cursor: pointer;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      font-size: 10.5px;
+      font-weight: 700;
+      font-family: inherit;
+    }
+    .tsw-chip-btn:hover {
+      border-color: rgba(56, 189, 248, 0.65);
+      color: #f8fafc;
+    }
+    .tsw-chip-btn.is-active {
+      background: rgba(14, 116, 144, 0.45);
+      border-color: rgba(45, 212, 191, 0.85);
+      color: #ffffff;
+    }
+    .tsw-select {
+      pointer-events: auto;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid rgba(45, 212, 191, 0.4);
+      font-size: 11px;
+      font-family: inherit;
+      width: 100%;
+    }
+
+    /* 2. Bottom-Left Slim Driver Block + Contextual Warnings */
+    .tsw-bottom-left-wrap {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 7px;
+      z-index: 110;
+      transform-origin: bottom left;
+    }
+    .tsw-warnings-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      max-width: 390px;
+    }
+    .tsw-warn-pill {
+      display: none;
+      padding: 4px 9px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 800;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+
+    .tsw-driver-card {
+      padding: 10px 12px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tsw-driver-top {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .tsw-slider-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding-right: 10px;
+      border-right: 1px solid rgba(148, 163, 184, 0.16);
+      min-width: 44px;
+    }
+    .tsw-slider-rail {
+      position: relative;
+      width: 8px;
+      height: 76px;
+      border-radius: 99px;
+      background: linear-gradient(180deg, rgba(45, 212, 191, 0.22) 0%, rgba(148, 163, 184, 0.16) 50%, rgba(249, 115, 22, 0.25) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .tsw-slider-thumb {
+      position: absolute;
+      left: 50%;
+      width: 15px;
+      height: 8px;
+      border-radius: 4px;
+      transform: translate(-50%, -50%);
+      background: #f8fafc;
+      box-shadow: 0 0 8px rgba(45, 212, 191, 0.65);
+      transition: top 65ms ease-out, background 120ms ease;
+    }
+    .tsw-notch-badge {
+      font-size: 11px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: #f8fafc;
+      min-width: 34px;
+      text-align: center;
+    }
+
     .tsw-speedo-row {
       display: flex;
       align-items: center;
@@ -394,8 +607,8 @@ function ensureHudStyles(): void {
     }
     .tsw-speedo-box {
       position: relative;
-      width: 112px;
-      height: 98px;
+      width: 96px;
+      height: 86px;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -408,34 +621,35 @@ function ensureHudStyles(): void {
       height: 100%;
     }
     .tsw-speed-val {
-      font-size: 32px;
-      font-weight: 800;
+      font-size: 28px;
+      font-weight: 900;
       line-height: 1;
       font-variant-numeric: tabular-nums;
       color: #f8fafc;
-      margin-top: 6px;
+      margin-top: 5px;
     }
     .tsw-speed-unit {
-      font-size: 10.5px;
-      font-weight: 600;
+      font-size: 10px;
+      font-weight: 700;
       color: #94a3b8;
-      margin-top: 2px;
+      margin-top: 1px;
     }
     .tsw-limit-col {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
+      min-width: 48px;
     }
     .tsw-limit-sign {
-      width: 38px;
-      height: 38px;
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 14px;
-      font-weight: 800;
+      font-size: 13.5px;
+      font-weight: 900;
       font-variant-numeric: tabular-nums;
       background: #f8fafc;
       color: #0f172a;
@@ -444,200 +658,91 @@ function ensureHudStyles(): void {
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
     }
     .tsw-limit-tag {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
       color: #94a3b8;
       white-space: nowrap;
     }
     .tsw-next-limit {
       display: none;
-      padding: 1px 6px;
-      border-radius: 5px;
+      padding: 1px 5px;
+      border-radius: 4px;
       background: rgba(245, 158, 11, 0.2);
       border: 1px solid rgba(251, 191, 36, 0.55);
       color: #fde68a;
-      font-size: 10px;
-      font-weight: 800;
-      font-variant-numeric: tabular-nums;
-    }
-    .tsw-doors-btn {
-      pointer-events: auto;
-      cursor: pointer;
-      width: 100%;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      font-family: inherit;
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      background: rgba(148, 163, 184, 0.16);
-      color: #cbd5e1;
-      transition: filter 120ms ease;
-    }
-    .tsw-doors-btn:hover {
-      filter: brightness(1.15);
-    }
-    .tsw-tram-footer {
       font-size: 9.5px;
-      letter-spacing: 0.05em;
-      color: #64748b;
-      font-weight: 600;
-      text-align: center;
-      white-space: nowrap;
-    }
-
-    /* 3. Top-right signal & shift telemetry card */
-    .tsw-telemetry-card {
-      position: fixed;
-      top: 14px;
-      right: 16px;
-      width: 204px;
-      padding: 11px 13px;
-      display: flex;
-      flex-direction: column;
-      gap: 9px;
-      transform-origin: top right;
-    }
-    .tsw-sig-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .tsw-sig-title {
-      font-size: 12.5px;
-      font-weight: 700;
-      color: #e2e8f0;
-      line-height: 1.2;
-    }
-    .tsw-sig-sub {
-      font-size: 10.5px;
-      color: #94a3b8;
-      margin-top: 2px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 132px;
-    }
-    .tsw-tel-divider {
-      height: 1px;
-      background: rgba(148, 163, 184, 0.16);
-    }
-    .tsw-stat-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      font-size: 12px;
+      font-weight: 800;
       font-variant-numeric: tabular-nums;
     }
-    .tsw-stat-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .tsw-stat-lbl {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      color: #94a3b8;
-      font-weight: 600;
-    }
-    .tsw-stat-val {
-      font-weight: 800;
-      color: #f8fafc;
+    .tsw-tram-meta {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #64748b;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
     }
 
-    /* 4. Bottom-center utility pills & collapsible controls */
-    .tsw-utility-wrap {
-      position: fixed;
-      bottom: 12px;
-      left: 50%;
-      transform: translateX(-50%);
+    /* Compact single indicator row under speedometer */
+    .tsw-ind-row {
       display: flex;
-      flex-direction: column;
       align-items: center;
-      gap: 8px;
-      z-index: 115;
-      transform-origin: bottom center;
-    }
-    .tsw-help-popover {
-      display: none;
-      flex-direction: column;
-      gap: 8px;
-      padding: 11px 14px;
-      max-width: min(560px, calc(100vw - 380px));
-      max-height: calc(100vh - 180px);
-      overflow-y: auto;
-      font-size: 11.5px;
-    }
-    .tsw-shortcuts-grid {
-      display: flex;
       flex-wrap: wrap;
-      gap: 6px 12px;
-      color: #cbd5e1;
-      justify-content: center;
+      gap: 4px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(148, 163, 184, 0.14);
     }
-    .tsw-shortcuts-grid b {
-      color: #5eead4;
-      font-weight: 700;
-    }
-    .tsw-actions-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      justify-content: center;
-      align-items: center;
-    }
-    .tsw-pill-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .tsw-btn {
+    .tsw-ind-btn {
       pointer-events: auto;
       cursor: pointer;
-      padding: 5px 10px;
-      border-radius: 8px;
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      background: rgba(15, 23, 42, 0.78);
-      color: #e2e8f0;
-      font-size: 11.5px;
-      font-weight: 600;
-      font-family: inherit;
-      backdrop-filter: blur(8px);
-      transition: background 120ms ease, border-color 120ms ease;
-    }
-    .tsw-btn:hover {
-      background: rgba(30, 41, 59, 0.92);
-      border-color: rgba(45, 212, 191, 0.55);
-    }
-    .tsw-select {
-      pointer-events: auto;
-      padding: 4px 7px;
+      position: relative;
+      overflow: hidden;
+      padding: 3px 6px;
       border-radius: 6px;
-      background: #0f172a;
-      color: #f8fafc;
-      border: 1px solid rgba(45, 212, 191, 0.4);
-      font-size: 11.5px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+      font-size: 10px;
+      font-weight: 700;
       font-family: inherit;
-      max-width: 185px;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
     }
-    .tsw-muted-meta {
-      font-size: 10.5px;
-      color: #64748b;
-      text-align: center;
-    }
-
-    .tsw-touch-toggle.is-active {
-      background: rgba(13, 148, 136, 0.42);
-      border-color: rgba(45, 212, 191, 0.85);
+    .tsw-ind-btn:hover {
+      border-color: rgba(45, 212, 191, 0.6);
       color: #ffffff;
     }
+    .tsw-ind-btn.is-on {
+      background: rgba(13, 148, 136, 0.38);
+      border-color: rgba(45, 212, 191, 0.85);
+      color: #f0fdfa;
+    }
+    .tsw-ind-btn.is-warn {
+      background: rgba(217, 119, 6, 0.38);
+      border-color: rgba(251, 191, 36, 0.85);
+      color: #fef3c7;
+    }
+    .tsw-ind-btn.is-disabled {
+      opacity: 0.48;
+    }
+    .tsw-sand-bar {
+      display: inline-block;
+      width: 18px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(148, 163, 184, 0.25);
+      overflow: hidden;
+      vertical-align: middle;
+    }
+    .tsw-sand-fill {
+      height: 100%;
+      width: 100%;
+      background: #fbbf24;
+    }
+
+    /* Tablet / touch controls */
     .tsw-touch-pad {
       position: fixed;
       z-index: 108;
@@ -652,12 +757,12 @@ function ensureHudStyles(): void {
     }
     .tsw-touch-drive-pad {
       left: 16px;
-      bottom: 242px;
+      bottom: 196px;
       min-width: 158px;
     }
     .tsw-touch-action-pad {
       right: 16px;
-      bottom: 242px;
+      bottom: 196px;
     }
     .tsw-touch-drive-grid {
       display: grid;
@@ -672,14 +777,12 @@ function ensureHudStyles(): void {
     .tsw-touch-btn {
       pointer-events: auto;
       touch-action: manipulation;
-      user-select: none;
-      -webkit-user-select: none;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       gap: 2px;
-      min-height: 48px;
+      min-height: 46px;
       padding: 6px 10px;
       border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.35);
@@ -689,10 +792,6 @@ function ensureHudStyles(): void {
       font-size: 13px;
       font-weight: 800;
       cursor: pointer;
-      transition: transform 80ms ease, background 120ms ease, border-color 120ms ease;
-    }
-    .tsw-touch-btn:active {
-      transform: scale(0.96);
     }
     .tsw-touch-btn small {
       font-size: 10px;
@@ -701,11 +800,10 @@ function ensureHudStyles(): void {
     }
     .tsw-touch-stop {
       grid-column: span 3;
-      min-height: 40px;
+      min-height: 38px;
       background: linear-gradient(180deg, rgba(220, 38, 38, 0.86), rgba(153, 27, 27, 0.92));
       border-color: rgba(252, 165, 165, 0.65);
       color: #ffffff;
-      letter-spacing: 0.04em;
     }
     .tsw-touch-stop.is-engaged {
       background: linear-gradient(180deg, #ef4444, #b91c1c);
@@ -718,31 +816,15 @@ function ensureHudStyles(): void {
       font-size: 10.5px;
       font-weight: 700;
       color: #94a3b8;
-      letter-spacing: 0.04em;
       text-transform: uppercase;
     }
 
-    @media (max-width: 1400px) {
-      .tsw-top-wrap {
-        max-width: calc(100vw - 410px);
+    @media (max-height: 780px) {
+      .tsw-ois-wrap {
+        transform: scale(0.9);
       }
-      .tsw-buse-bar {
-        gap: 8px;
-        padding: 7px 12px;
-      }
-    }
-    @media (max-height: 800px) {
-      .tsw-top-wrap {
-        transform: translateX(-50%) scale(0.88);
-      }
-      .tsw-driver-card {
-        transform: scale(0.86);
-      }
-      .tsw-telemetry-card {
-        transform: scale(0.88);
-      }
-      .tsw-utility-wrap {
-        transform: translateX(-50%) scale(0.88);
+      .tsw-bottom-left-wrap {
+        transform: scale(0.9);
       }
     }
   `;
@@ -751,77 +833,84 @@ function ensureHudStyles(): void {
 
 export class TramHud {
   private readonly root: HTMLDivElement;
+  private readonly hudLayerEl: HTMLElement;
+  private readonly cleanCabToastEl: HTMLElement;
+  private readonly devOverlayEl: HTMLElement;
 
-  // Top BUSE bar + context strip
-  private readonly takeoverBarEl: HTMLElement;
-  private readonly takeoverStatusTextEl: HTMLElement;
-  private readonly returnToDispecerBtn: HTMLButtonElement;
-  private readonly lineLabelEl: HTMLElement;
+  // Top-right OIS / BUSE terminal
+  private readonly oisLineNumEl: HTMLElement;
+  private readonly oisDestEl: HTMLElement;
+  private readonly settingsToggleBtn: HTMLButtonElement;
+  private readonly menuBtn: HTMLButtonElement;
   private readonly nextStopEl: HTMLElement;
+  private readonly nextStopDistEl: HTMLElement;
   private readonly deviationBadgeEl: HTMLElement;
-  private readonly switchTopBtn: HTMLButtonElement;
-  private readonly contextStripEl: HTMLElement;
-  private readonly ctxStopEl: HTMLElement;
+  private readonly boardingPanelEl: HTMLElement;
   private readonly stopCycleMsgEl: HTMLElement;
   private readonly boardingBarWrapEl: HTMLElement;
   private readonly boardingBarFillEl: HTMLElement;
-  private readonly ctxUpcomingEl: HTMLElement;
-  private readonly ctxViolationEl: HTMLElement;
-  private readonly ctxNavEl: HTMLElement;
-  private readonly ctxHintEl: HTMLElement;
-  private readonly ctxSlipperyEl: HTMLElement;
-  private readonly atmosphereButtons = new Map<AtmosphereId, HTMLButtonElement>();
-  private readonly christmasToggleBtn: HTMLButtonElement;
-  private readonly muteToggleBtn: HTMLButtonElement;
-  private readonly devOverlayEl: HTMLElement;
-  private devOverlayVisible = false;
-  private readonly isTouchCapableDevice: boolean;
-  private readonly helpTouchToggleBtn: HTMLButtonElement;
-  private readonly graphicsPresetButtons = new Map<GraphicsPresetId, HTMLButtonElement>();
+  private readonly switchBtn: HTMLButtonElement;
+  private readonly cockyTlEl: SVGCircleElement;
+  private readonly cockyTcEl: SVGCircleElement;
+  private readonly cockyTrEl: SVGCircleElement;
+  private readonly cockyBcEl: SVGCircleElement;
+  private readonly signalLabelEl: HTMLElement;
+  private readonly comfortEl: HTMLElement;
+  private readonly scoreEl: HTMLElement;
+  private readonly passengersEl: HTMLElement;
+  private readonly takeoverFooterEl: HTMLElement;
+  private readonly takeoverStatusTextEl: HTMLElement;
+  private readonly returnToDispecerBtn: HTMLButtonElement;
 
-  // Bottom-left driver desk
-  private readonly leverThumbEl: HTMLElement;
-  private readonly notchRowEls = new Map<number, HTMLElement>();
-  private readonly leverCaptionEl: HTMLElement;
+  // Corner quick-settings popover
+  private readonly cornerPopoverEl: HTMLElement;
+  private readonly atmosphereButtons = new Map<AtmosphereId, HTMLButtonElement>();
+  private readonly dynamicTimeBtn: HTMLButtonElement;
+  private readonly christmasToggleBtn: HTMLButtonElement;
+  private readonly lightsBtn: HTMLButtonElement;
+  private readonly muteToggleBtn: HTMLButtonElement;
+  private readonly mapBtn: HTMLButtonElement;
+  private readonly f3ToggleBtn: HTMLButtonElement;
+  private readonly modeFreeBtn: HTMLButtonElement;
+  private readonly modeNavBtn: HTMLButtonElement;
+  private readonly navPanelEl: HTMLElement;
+  private readonly destSelectEl: HTMLSelectElement;
+  private readonly graphicsPresetButtons = new Map<GraphicsPresetId, HTMLButtonElement>();
+  private readonly touchToggleBtn: HTMLButtonElement;
+
+  // Bottom-left driver block & contextual warnings
+  private readonly warnOverspeedEl: HTMLElement;
+  private readonly warnSignalEl: HTMLElement;
+  private readonly warnSlowZoneEl: HTMLElement;
+  private readonly warnSlipEl: HTMLElement;
+  private readonly warnIzsEl: HTMLElement;
+  private readonly warnHazardEl: HTMLElement;
+  private readonly warnNavEl: HTMLElement;
+  private readonly warnHintEl: HTMLElement;
+
+  private readonly sliderThumbEl: HTMLElement;
+  private readonly notchBadgeEl: HTMLElement;
   private readonly speedArcEl: SVGCircleElement;
   private readonly speedEl: HTMLElement;
   private readonly speedLimitEl: HTMLElement;
   private readonly speedLimitTagEl: HTMLElement;
   private readonly upcomingLimitEl: HTMLElement;
-  private readonly doorsBtn: HTMLButtonElement;
-  private readonly tramFooterEl: HTMLElement;
+  private readonly tramMetaEl: HTMLElement;
 
-  // Top-right signal & telemetry card
-  private readonly cockyTlEl: SVGCircleElement;
-  private readonly cockyTcEl: SVGCircleElement;
-  private readonly cockyTrEl: SVGCircleElement;
-  private readonly cockyBcEl: SVGCircleElement;
-  private readonly signalTextEl: HTMLElement;
-  private readonly signalSubEl: HTMLElement;
-  private readonly comfortEl: HTMLElement;
-  private readonly scoreEl: HTMLElement;
-  private readonly passengersEl: HTMLElement;
+  // Compact indicator row
+  private readonly indDoorsBtn: HTMLButtonElement;
+  private readonly indBellBtn: HTMLButtonElement;
+  private readonly indSwitchBtn: HTMLButtonElement;
+  private readonly indCruiseBtn: HTMLButtonElement;
+  private readonly indMirrorBtn: HTMLButtonElement;
+  private readonly indSandBtn: HTMLButtonElement;
+  private readonly sandFillEl: HTMLElement;
+  private readonly indBlinkerLeftBtn: HTMLButtonElement;
+  private readonly indBlinkerRightBtn: HTMLButtonElement;
+  private readonly indBlinkerHazardBtn: HTMLButtonElement;
+  private readonly indCamBtn: HTMLButtonElement;
 
-  // Bottom-center utility & collapsible help/controls
-  private readonly helpPopoverEl: HTMLElement;
-  private readonly helpToggleBtn: HTMLButtonElement;
-  private readonly shortcutsEl: HTMLElement;
-  private readonly modeFreeBtn: HTMLButtonElement;
-  private readonly modeNavBtn: HTMLButtonElement;
-  private readonly navPanelEl: HTMLElement;
-  private readonly destSelectEl: HTMLSelectElement;
-  private readonly bellBtn: HTMLButtonElement;
-  private readonly switchBtn: HTMLButtonElement;
-  private readonly doorsHelpBtn: HTMLButtonElement;
-  private readonly camBtn: HTMLButtonElement;
-  private readonly mapBtn: HTMLButtonElement;
-  private readonly timeBtn: HTMLButtonElement;
-  private readonly lightsBtn: HTMLButtonElement;
-  private readonly metaStatusEl: HTMLElement;
-  private readonly menuBtn: HTMLButtonElement;
-
-  // Tablet / touch controls
-  private readonly touchToggleBtn: HTMLButtonElement;
+  // Tablet touch controls
   private readonly touchDrivePadEl: HTMLElement;
   private readonly touchActionPadEl: HTMLElement;
   private readonly touchNotchEl: HTMLElement;
@@ -834,293 +923,331 @@ export class TramHud {
   private readonly touchBellBtn: HTMLButtonElement;
   private readonly touchCamBtn: HTMLButtonElement;
 
-  private readonly callbacks: TramHudCallbacks;
+  private readonly isTouchCapableDevice: boolean;
   private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
-  private helpOpen = false;
+  private settingsOpen = false;
+  private devOverlayVisible = false;
+  private cleanCabMode = false;
+  private cleanCabToastTimer: ReturnType<typeof setTimeout> | null = null;
   private touchMode = false;
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
-    this.callbacks = callbacks;
     ensureHudStyles();
-
-    this.root = document.createElement('div');
-    this.root.className = 'tsw-hud-root';
-
-    const notchRowsHtml = NOTCHES_TOP_TO_BOTTOM.map((n) => {
-      const code = n.index === 0 ? '0' : n.code;
-      const pct = n.index === 0 ? '(Výběh)' : `(${n.percent > 0 ? `+${n.percent}` : n.percent} %)`;
-      return `<div class="tsw-notch-row" data-notch="${n.index}"><span>${code}</span><span style="opacity:0.78;font-size:9.5px;">${pct}</span></div>`;
-    }).join('');
 
     this.isTouchCapableDevice =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
 
+    this.root = document.createElement('div');
+    this.root.className = 'tsw-hud-root';
+
     const atmosphereButtonsHtml = ATMOSPHERE_ORDER.map((id) => {
       const preset = ATMOSPHERE_PRESETS[id];
-      return `<button type="button" class="tsw-atmo-btn" data-atmosphere="${id}">${preset.label}</button>`;
+      return `<button type="button" class="tsw-chip-btn" data-atmosphere="${id}">${preset.label}</button>`;
     }).join('');
 
     const graphicsButtonsHtml = GRAPHICS_PRESET_ORDER.map((id) => {
       const g = GRAPHICS_PRESETS[id];
-      return `<button type="button" class="tsw-btn" data-graphics-preset="${id}">${g.shortLabel}</button>`;
+      return `<button type="button" class="tsw-chip-btn" data-graphics-preset="${id}">${g.shortLabel}</button>`;
     }).join('');
 
     this.root.innerHTML = `
-      <!-- 0. DEV PERFORMANCE OVERLAY (F3) -->
-      <div class="tsw-dev-overlay" data-role="dev-overlay"></div>
-
-      <!-- 1. TOP CENTER BUSE STRIP + ATMOSPHERE + CONTEXT -->
-      <div class="tsw-top-wrap">
-        <div class="tsw-glass" data-role="dispecer-takeover-bar" style="display:none;align-items:center;gap:10px;padding:6px 12px;border-radius:999px;border:1px solid rgba(56,189,248,0.55);background:rgba(12,24,42,0.88);pointer-events:auto;">
-          <span data-role="takeover-status-text" style="font-size:12px;font-weight:800;color:#e0f2fe;letter-spacing:0.01em;white-space:nowrap;">Režim Dispečer • Výdělek: +0 Kč</span>
-          <button type="button" data-role="return-to-dispecer-btn" style="cursor:pointer;padding:4px 10px;border-radius:999px;border:1px solid rgba(45,212,191,0.65);background:rgba(13,148,136,0.34);color:#99f6e4;font-size:11.5px;font-weight:800;white-space:nowrap;">Zpět do Dispečera</button>
-        </div>
-        <div class="tsw-glass tsw-buse-bar" data-role="buse-bar">
-          <span class="tsw-buse-item">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="4" y="4" width="16" height="14" rx="3"/>
-              <path d="M4 11h16M9 4V2m6 2V2M8 18l-2 3m10-3l2 3"/>
-              <circle cx="8.5" cy="14.5" r="1" fill="#2dd4bf"/>
-              <circle cx="15.5" cy="14.5" r="1" fill="#2dd4bf"/>
-            </svg>
-            <span class="tsw-line-title" data-role="line-label">LINKA 1 → DUBINA</span>
-          </span>
-          <span class="tsw-buse-sep"></span>
-          <span class="tsw-buse-item" style="color:#cbd5e1;">
-            Příští: <strong data-role="next-stop" style="color:#f8fafc;">—</strong>
-          </span>
-          <span class="tsw-buse-sep"></span>
-          <span class="tsw-buse-item">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" aria-hidden="true">
-              <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
-            </svg>
-            <span style="color:#94a3b8;font-weight:600;">JŘ</span>
-            <span data-role="deviation" style="font-weight:800;color:#4ade80;">0:00</span>
-          </span>
-          <span class="tsw-buse-sep"></span>
-          <button type="button" class="tsw-switch-pill" data-role="switch-top-btn" title="Přehodit výhybku">
-            Výhybka —
-          </button>
-          <span class="tsw-buse-sep"></span>
-          <button type="button" class="tsw-switch-pill" data-role="mute-toggle-btn" title="Ztlumit/zapnout zvuk (M)">
-            🔊 Zvuk
-          </button>
-          <button type="button" class="tsw-switch-pill tsw-touch-toggle" data-role="touch-toggle-btn" title="Zapnout/vypnout dotykové ovládání" style="${this.isTouchCapableDevice ? '' : 'display:none;'}">
-            Dotyk
-          </button>
-        </div>
-
-        <div class="tsw-glass tsw-atmo-bar" data-role="atmosphere-bar">
-          ${atmosphereButtonsHtml}
-          <span class="tsw-buse-sep"></span>
-          <button type="button" class="tsw-atmo-btn" data-role="christmas-toggle-btn" title="Zapnout/vypnout vánoční osvětlení tramvaje">🎄 Vánoční</button>
-        </div>
-
-        <div class="tsw-glass tsw-context-strip" data-role="context-strip">
-          <div class="tsw-ctx-stop" data-role="ctx-stop">
-            <span data-role="stop-cycle-msg"></span>
-            <div class="tsw-ctx-bar" data-role="boarding-wrap" style="display:none;">
-              <div class="tsw-ctx-fill" data-role="boarding-fill"></div>
-            </div>
-          </div>
-          <span class="tsw-ctx-pill" data-role="ctx-slippery" style="background:rgba(234,179,8,0.22);border:1px solid rgba(250,204,21,0.65);color:#fef08a;">⚠ Kluzké koleje (delší brzdná dráha)</span>
-          <span class="tsw-ctx-pill" data-role="ctx-upcoming" style="background:rgba(245,158,11,0.2);border:1px solid rgba(251,191,36,0.55);color:#fde68a;"></span>
-          <span class="tsw-ctx-pill" data-role="ctx-violation" style="background:rgba(153,27,27,0.55);border:1px solid rgba(248,113,113,0.7);color:#fecaca;"></span>
-          <span class="tsw-ctx-pill" data-role="ctx-nav" style="background:rgba(13,148,136,0.22);border:1px solid rgba(45,212,191,0.45);color:#99f6e4;"></span>
-          <span class="tsw-ctx-pill" data-role="ctx-hint" style="background:rgba(30,41,59,0.75);border:1px solid rgba(148,163,184,0.35);color:#e2e8f0;"></span>
-        </div>
+      <div class="tsw-clean-cab-toast" data-role="clean-cab-toast">
+        Režim čisté kabiny — stiskni H pro zobrazení HUD
       </div>
 
-      <!-- 2. BOTTOM-LEFT DRIVER INSTRUMENT CARD -->
-      <div class="tsw-glass tsw-driver-card" data-role="driver-card">
-        <div class="tsw-lever-col">
-          <div class="tsw-lever-body">
-            <div class="tsw-lever-rail">
-              <div class="tsw-lever-thumb" data-role="lever-thumb" style="top:50%;"></div>
-            </div>
-            <div class="tsw-notch-list" data-role="notch-list">
-              ${notchRowsHtml}
-            </div>
-          </div>
-          <div class="tsw-lever-caption" data-role="lever-caption">0 (Výběh)</div>
-        </div>
+      <div class="tsw-hud-layer" data-role="hud-layer">
+        <!-- TOP-LEFT: F3 DEV OVERLAY (hidden by default) -->
+        <div class="tsw-dev-overlay" data-role="dev-overlay"></div>
 
-        <div class="tsw-speedo-col">
-          <div class="tsw-speedo-row">
-            <div class="tsw-speedo-box">
-              <svg class="tsw-speedo-svg" viewBox="0 0 120 104" aria-hidden="true">
-                <circle
-                  cx="60" cy="54" r="${SPEEDO_RADIUS}"
-                  fill="none"
-                  stroke="rgba(148, 163, 184, 0.2)"
-                  stroke-width="8"
-                  stroke-linecap="round"
-                  stroke-dasharray="${SPEEDO_ARC.toFixed(2)} ${SPEEDO_CIRC.toFixed(2)}"
-                  transform="rotate(135 60 54)"
-                />
-                <circle
-                  data-role="speed-arc"
-                  cx="60" cy="54" r="${SPEEDO_RADIUS}"
-                  fill="none"
-                  stroke="#2dd4bf"
-                  stroke-width="8"
-                  stroke-linecap="round"
-                  stroke-dasharray="0 ${SPEEDO_CIRC.toFixed(2)}"
-                  transform="rotate(135 60 54)"
-                />
-              </svg>
-              <div class="tsw-speed-val" data-role="speed">0</div>
-              <div class="tsw-speed-unit">km/h</div>
+        <!-- TOP-RIGHT: UNIFIED PALUBNÍ POČÍTAČ DPO (OIS / BUSE) -->
+        <div class="tsw-ois-wrap">
+          <div class="tsw-glass tsw-ois-card" data-role="ois-card">
+            <div class="tsw-ois-head">
+              <div class="tsw-ois-line">
+                <span class="tsw-ois-badge" data-role="ois-line-num">L1</span>
+                <span class="tsw-ois-dest" data-role="ois-dest">Dubina</span>
+              </div>
+              <div class="tsw-ois-head-actions">
+                <button type="button" class="tsw-icon-btn" data-role="corner-settings-btn" title="Rychlé nastavení (počasí, grafika, navigace)">⚙</button>
+                <button type="button" class="tsw-icon-btn" data-role="menu-btn" title="Hlavní menu / Pauza (Esc)">Menu</button>
+              </div>
             </div>
 
-            <div class="tsw-limit-col">
-              <div class="tsw-limit-sign" data-role="speed-limit">50</div>
-              <div class="tsw-limit-tag" data-role="speed-limit-tag">Limit</div>
-              <div class="tsw-next-limit" data-role="upcoming-limit">↓ 30</div>
+            <div class="tsw-ois-stop-row">
+              <div class="tsw-ois-stop-left">
+                <span class="tsw-ois-stop-kicker">Příští zastávka</span>
+                <span class="tsw-ois-stop-name">
+                  <span data-role="next-stop">—</span>
+                  <span data-role="next-stop-dist" style="color:#5eead4;font-weight:800;margin-left:4px;"></span>
+                </span>
+              </div>
+              <span class="tsw-ois-dev-badge" data-role="deviation">0:00</span>
+            </div>
+
+            <div class="tsw-ois-boarding" data-role="boarding-panel">
+              <span data-role="stop-cycle-msg"></span>
+              <div class="tsw-ctx-bar" data-role="boarding-wrap" style="display:none;">
+                <div class="tsw-ctx-fill" data-role="boarding-fill"></div>
+              </div>
+            </div>
+
+            <div class="tsw-ois-sig-row">
+              <button type="button" class="tsw-ois-switch-btn" data-role="switch-top-btn" title="Přehodit nejbližší výhybku">
+                <span>Výhybka —</span>
+              </button>
+              <div class="tsw-ois-cocky" title="Nejbližší tramvajové čočky">
+                <svg width="28" height="20" viewBox="0 0 38 28" aria-label="Čočky">
+                  <rect x="1" y="1" width="36" height="26" rx="6" fill="#060c14" stroke="rgba(148,163,184,0.35)" stroke-width="1.4"/>
+                  <circle data-role="cocky-tl" cx="9.5" cy="9" r="3.4" fill="#1e293b"/>
+                  <circle data-role="cocky-tc" cx="19" cy="9" r="3.4" fill="#1e293b"/>
+                  <circle data-role="cocky-tr" cx="28.5" cy="9" r="3.4" fill="#1e293b"/>
+                  <circle data-role="cocky-bc" cx="19" cy="19.5" r="3.4" fill="#1e293b"/>
+                </svg>
+                <span class="tsw-ois-cocky-lbl" data-role="signal-label">Volno</span>
+              </div>
+            </div>
+
+            <div class="tsw-ois-metrics">
+              <span>Komfort <b data-role="comfort">100 %</b></span>
+              <span>Cestující <b data-role="passengers">0</b></span>
+              <span>Skóre <b data-role="score" style="color:#2dd4bf;">100 b.</b></span>
+            </div>
+
+            <div class="tsw-ois-takeover-footer" data-role="dispecer-takeover-bar">
+              <span data-role="takeover-status-text">Dispečer: +0 Kč</span>
+              <button type="button" class="tsw-ois-takeover-btn" data-role="return-to-dispecer-btn">Zpět</button>
             </div>
           </div>
 
-          <button type="button" class="tsw-doors-btn" data-role="doors-btn">
-            DVEŘE ZAVŘENY
-          </button>
-          <div class="tsw-tram-footer" data-role="tram-footer">DPO OSTRAVA • Stadler Tango NF2</div>
-        </div>
-      </div>
+          <!-- COLLAPSIBLE CORNER QUICK SETTINGS POPOVER -->
+          <div class="tsw-glass tsw-corner-popover" data-role="corner-popover">
+            <div>
+              <div class="tsw-pop-title">Počasí a denní doba</div>
+              <div class="tsw-pop-row">
+                ${atmosphereButtonsHtml}
+              </div>
+              <div class="tsw-pop-row" style="margin-top:5px;">
+                <button type="button" class="tsw-chip-btn" data-role="dynamic-time-btn">Dynamický čas</button>
+                <button type="button" class="tsw-chip-btn" data-role="lights-btn">Světla</button>
+                <button type="button" class="tsw-chip-btn" data-role="christmas-toggle-btn">🎄 Vánoční</button>
+              </div>
+            </div>
 
-      <!-- 3. TOP-RIGHT SIGNAL & SHIFT TELEMETRY -->
-      <div class="tsw-glass tsw-telemetry-card" data-role="telemetry-card">
-        <div class="tsw-sig-row">
-          <svg width="38" height="28" viewBox="0 0 38 28" aria-label="Návěstidlo čočky">
-            <rect x="1" y="1" width="36" height="26" rx="6" fill="#060c14" stroke="rgba(148,163,184,0.35)" stroke-width="1.2"/>
-            <circle data-role="cocky-tl" cx="9.5" cy="9" r="3.4" fill="#1e293b"/>
-            <circle data-role="cocky-tc" cx="19" cy="9" r="3.4" fill="#1e293b"/>
-            <circle data-role="cocky-tr" cx="28.5" cy="9" r="3.4" fill="#1e293b"/>
-            <circle data-role="cocky-bc" cx="19" cy="19.5" r="3.4" fill="#1e293b"/>
-          </svg>
-          <div style="min-width:0;">
-            <div class="tsw-sig-title" data-role="signal-text">Čočky: volná</div>
-            <div class="tsw-sig-sub" data-role="signal-sub">Volná trať</div>
+            <div>
+              <div class="tsw-pop-title">Trasa a zobrazení</div>
+              <div class="tsw-pop-row">
+                <button type="button" class="tsw-chip-btn" data-role="mode-nav">Navigace</button>
+                <button type="button" class="tsw-chip-btn" data-role="mode-free">Volná jízda</button>
+                <button type="button" class="tsw-chip-btn" data-role="map-btn">Mapa</button>
+                <button type="button" class="tsw-chip-btn" data-role="mute-toggle-btn">Zvuk</button>
+              </div>
+              <div data-role="nav-panel" style="display:none;margin-top:5px;">
+                <select class="tsw-select" data-role="dest-select"></select>
+              </div>
+            </div>
+
+            <div>
+              <div class="tsw-pop-title">Výkon a ladění (GTX 1650)</div>
+              <div class="tsw-pop-row">
+                ${graphicsButtonsHtml}
+                <button type="button" class="tsw-chip-btn" data-role="f3-toggle-btn">F3 FPS/Draw</button>
+                <button type="button" class="tsw-chip-btn" data-role="touch-toggle-btn" style="${this.isTouchCapableDevice ? '' : 'display:none;'}">Dotyk</button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="tsw-tel-divider"></div>
+        <!-- BOTTOM-LEFT: CONTEXTUAL WARNINGS + SLIM DRIVER BLOCK -->
+        <div class="tsw-bottom-left-wrap">
+          <div class="tsw-warnings-stack">
+            <div class="tsw-warn-pill" data-role="warn-overspeed" style="background:rgba(153,27,27,0.88);border:1px solid rgba(248,113,113,0.8);color:#fecaca;"></div>
+            <div class="tsw-warn-pill" data-role="warn-signal" style="background:rgba(153,27,27,0.88);border:1px solid rgba(248,113,113,0.8);color:#fecaca;"></div>
+            <div class="tsw-warn-pill" data-role="warn-slowzone" style="background:rgba(161,98,7,0.88);border:1px solid rgba(250,204,21,0.8);color:#fef08a;"></div>
+            <div class="tsw-warn-pill" data-role="warn-slip" style="background:rgba(161,98,7,0.88);border:1px solid rgba(250,204,21,0.85);color:#fef08a;"></div>
+            <div class="tsw-warn-pill" data-role="warn-izs" style="background:rgba(30,58,138,0.9);border:1px solid rgba(96,165,250,0.85);color:#dbeafe;"></div>
+            <div class="tsw-warn-pill" data-role="warn-hazard" style="background:rgba(154,52,18,0.9);border:1px solid rgba(251,146,60,0.85);color:#ffedd5;"></div>
+            <div class="tsw-warn-pill" data-role="warn-nav" style="background:rgba(13,148,136,0.28);border:1px solid rgba(45,212,191,0.5);color:#99f6e4;"></div>
+            <div class="tsw-warn-pill" data-role="warn-hint" style="background:rgba(15,23,42,0.84);border:1px solid rgba(148,163,184,0.4);color:#e2e8f0;"></div>
+          </div>
 
-        <div class="tsw-stat-list">
-          <div class="tsw-stat-row">
-            <span class="tsw-stat-lbl">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="#94a3b8" aria-hidden="true">
-                <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
-              </svg>
-              Komfort:
-            </span>
-            <span class="tsw-stat-val" data-role="comfort" style="color:#86efac;">100 %</span>
-          </div>
-          <div class="tsw-stat-row">
-            <span class="tsw-stat-lbl">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="#94a3b8" aria-hidden="true">
-                <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/>
-              </svg>
-              Skóre:
-            </span>
-            <span class="tsw-stat-val" data-role="score" style="color:#2dd4bf;">100 b.</span>
-          </div>
-          <div class="tsw-stat-row">
-            <span class="tsw-stat-lbl">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="#94a3b8" aria-hidden="true">
-                <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
-              </svg>
-              Cestující:
-            </span>
-            <span class="tsw-stat-val" data-role="passengers">28</span>
-          </div>
-        </div>
-      </div>
+          <div class="tsw-glass tsw-driver-card" data-role="driver-card">
+            <div class="tsw-driver-top">
+              <div class="tsw-slider-col" title="Stupňový řadič (J4..0..B4)">
+                <span style="font-size:9px;font-weight:800;color:#5eead4;">J4</span>
+                <div class="tsw-slider-rail">
+                  <div class="tsw-slider-thumb" data-role="lever-thumb" style="top:50%;"></div>
+                </div>
+                <span style="font-size:9px;font-weight:800;color:#fb923c;">B4</span>
+                <div class="tsw-notch-badge" data-role="lever-caption">N</div>
+              </div>
 
-      <!-- 4. BOTTOM-CENTER UTILITY PILLS & COLLAPSIBLE HELP/CONTROLS -->
-      <div class="tsw-utility-wrap">
-        <div class="tsw-glass tsw-help-popover" data-role="help-popover">
-          <div class="tsw-shortcuts-grid" data-role="hud-shortcuts"></div>
-          <div class="tsw-actions-row">
-            <button type="button" class="tsw-btn" data-role="mode-free">Volná jízda</button>
-            <button type="button" class="tsw-btn" data-role="mode-nav">Navigace na cíl</button>
-            <span data-role="nav-panel" style="display:none;align-items:center;gap:5px;">
-              <select class="tsw-select" data-role="dest-select"></select>
-            </span>
+              <div class="tsw-speedo-row">
+                <div class="tsw-speedo-box">
+                  <svg class="tsw-speedo-svg" viewBox="0 0 100 90" aria-hidden="true">
+                    <circle
+                      cx="50" cy="46" r="${SPEEDO_RADIUS}"
+                      fill="none"
+                      stroke="rgba(148, 163, 184, 0.2)"
+                      stroke-width="7"
+                      stroke-linecap="round"
+                      stroke-dasharray="${SPEEDO_ARC.toFixed(2)} ${SPEEDO_CIRC.toFixed(2)}"
+                      transform="rotate(135 50 46)"
+                    />
+                    <circle
+                      data-role="speed-arc"
+                      cx="50" cy="46" r="${SPEEDO_RADIUS}"
+                      fill="none"
+                      stroke="#2dd4bf"
+                      stroke-width="7"
+                      stroke-linecap="round"
+                      stroke-dasharray="0 ${SPEEDO_CIRC.toFixed(2)}"
+                      transform="rotate(135 50 46)"
+                    />
+                  </svg>
+                  <div class="tsw-speed-val" data-role="speed">0</div>
+                  <div class="tsw-speed-unit">km/h</div>
+                </div>
+
+                <div class="tsw-limit-col">
+                  <div class="tsw-limit-sign" data-role="speed-limit">50</div>
+                  <div class="tsw-limit-tag" data-role="speed-limit-tag">Limit</div>
+                  <div class="tsw-next-limit" data-role="upcoming-limit">↓ 30</div>
+                  <div class="tsw-tram-meta" data-role="tram-footer">nOVA</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="tsw-ind-row">
+              <button type="button" class="tsw-ind-btn" data-role="ind-doors">Dveře [E]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-bell">Zvonek [Mez]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-switch">Výhybka [G]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-cruise">Tempomat [T]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-mirror">Zrcátko [R]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-sand">
+                <span>Písek [P]</span>
+                <span class="tsw-sand-bar"><span class="tsw-sand-fill" data-role="sand-fill"></span></span>
+              </button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-blinker-l" title="Levý blinkr">◀</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-blinker-h" title="Výstražná světla">⚠</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-blinker-r" title="Pravý blinkr">▶</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-cam">Kamera [C]</button>
+            </div>
           </div>
-          <div class="tsw-actions-row">
-            <button type="button" class="tsw-btn" data-role="bell-btn">Zvonek</button>
-            <button type="button" class="tsw-btn" data-role="switch-btn">Výhybka</button>
-            <button type="button" class="tsw-btn" data-role="doors-help-btn">Dveře</button>
-            <button type="button" class="tsw-btn" data-role="cam-btn">Kamera</button>
-            <button type="button" class="tsw-btn" data-role="map-btn">Mapa</button>
-            <button type="button" class="tsw-btn" data-role="time-btn">Den</button>
-            <button type="button" class="tsw-btn" data-role="lights-btn">Světla</button>
-            <button type="button" class="tsw-btn" data-role="help-touch-toggle">Dotyk</button>
-          </div>
-          <div class="tsw-actions-row">
-            <span style="font-size:11px;color:#94a3b8;font-weight:700;">Grafika:</span>
-            ${graphicsButtonsHtml}
-          </div>
-          <div class="tsw-muted-meta" data-role="meta-status">Volná kamera • Chunky: 0 • F3 výkon</div>
         </div>
 
-        <div class="tsw-pill-row">
-          <button type="button" class="tsw-btn" data-role="help-toggle-btn" title="Klávesové zkratky a rychlé ovládání">? Ovládání</button>
-          <button type="button" class="tsw-btn" data-role="menu-btn">Menu (Esc)</button>
+        <!-- TABLET TOUCH CONTROLS -->
+        <div class="tsw-glass tsw-touch-pad tsw-touch-drive-pad" data-role="touch-drive-pad">
+          <div class="tsw-touch-head">
+            <span>Řadič</span>
+            <span data-role="touch-notch-badge" style="color:#2dd4bf;font-weight:800;">0 (Výběh)</span>
+          </div>
+          <div class="tsw-touch-drive-grid">
+            <button type="button" class="tsw-touch-btn" data-touch-btn="step-down">−<small>Brzda</small></button>
+            <button type="button" class="tsw-touch-btn" data-touch-btn="neutral">0<small>Výběh</small></button>
+            <button type="button" class="tsw-touch-btn" data-touch-btn="step-up">+<small>Jízda</small></button>
+            <button type="button" class="tsw-touch-btn tsw-touch-stop" data-touch-btn="stop">STOP • NOUZOVÁ BRZDA</button>
+          </div>
         </div>
-      </div>
 
-      <!-- 5. TABLET TOUCH CONTROLS (Bottom-left drive pad + Bottom-right thumb actions) -->
-      <div class="tsw-glass tsw-touch-pad tsw-touch-drive-pad" data-role="touch-drive-pad">
-        <div class="tsw-touch-head">
-          <span>Řadič</span>
-          <span data-role="touch-notch-badge" style="color:#2dd4bf;font-weight:800;">0 (Výběh)</span>
-        </div>
-        <div class="tsw-touch-drive-grid">
-          <button type="button" class="tsw-touch-btn" data-touch-btn="step-down" title="Brzda / ubírat stupeň">−<small>Brzda</small></button>
-          <button type="button" class="tsw-touch-btn" data-touch-btn="neutral" title="Výběh / nula">0<small>Výběh</small></button>
-          <button type="button" class="tsw-touch-btn" data-touch-btn="step-up" title="Přidat stupeň">+<small>Jízda</small></button>
-          <button type="button" class="tsw-touch-btn tsw-touch-stop" data-touch-btn="stop">STOP • NOUZOVÁ BRZDA</button>
-        </div>
-      </div>
-
-      <div class="tsw-glass tsw-touch-pad tsw-touch-action-pad" data-role="touch-action-pad">
-        <div class="tsw-touch-head">
-          <span>Ovládání vozu</span>
-        </div>
-        <div class="tsw-touch-action-grid">
-          <button type="button" class="tsw-touch-btn" data-touch-btn="doors">Dveře<small data-role="touch-doors-sub">Zavřeno</small></button>
-          <button type="button" class="tsw-touch-btn" data-touch-btn="switch">Výhybka<small data-role="touch-switch-sub">—</small></button>
-          <button type="button" class="tsw-touch-btn" data-touch-btn="bell">Zvonek<small>Cink</small></button>
-          <button type="button" class="tsw-touch-btn" data-touch-btn="camera">Kamera<small data-role="touch-cam-sub">Kabina</small></button>
+        <div class="tsw-glass tsw-touch-pad tsw-touch-action-pad" data-role="touch-action-pad">
+          <div class="tsw-touch-head">
+            <span>Ovládání vozu</span>
+          </div>
+          <div class="tsw-touch-action-grid">
+            <button type="button" class="tsw-touch-btn" data-touch-btn="doors">Dveře<small data-role="touch-doors-sub">Zavřeno</small></button>
+            <button type="button" class="tsw-touch-btn" data-touch-btn="switch">Výhybka<small data-role="touch-switch-sub">—</small></button>
+            <button type="button" class="tsw-touch-btn" data-touch-btn="bell">Zvonek<small>Cink</small></button>
+            <button type="button" class="tsw-touch-btn" data-touch-btn="camera">Kamera<small data-role="touch-cam-sub">Kabina</small></button>
+          </div>
         </div>
       </div>
     `;
 
     container.appendChild(this.root);
 
-    this.takeoverBarEl = this.root.querySelector('[data-role="dispecer-takeover-bar"]')!;
-    this.takeoverStatusTextEl = this.root.querySelector('[data-role="takeover-status-text"]')!;
-    this.returnToDispecerBtn = this.root.querySelector('[data-role="return-to-dispecer-btn"]')!;
-    this.lineLabelEl = this.root.querySelector('[data-role="line-label"]')!;
+    this.hudLayerEl = this.root.querySelector('[data-role="hud-layer"]')!;
+    this.cleanCabToastEl = this.root.querySelector('[data-role="clean-cab-toast"]')!;
+    this.devOverlayEl = this.root.querySelector('[data-role="dev-overlay"]')!;
+
+    this.oisLineNumEl = this.root.querySelector('[data-role="ois-line-num"]')!;
+    this.oisDestEl = this.root.querySelector('[data-role="ois-dest"]')!;
+    this.settingsToggleBtn = this.root.querySelector('[data-role="corner-settings-btn"]')!;
+    this.menuBtn = this.root.querySelector('[data-role="menu-btn"]')!;
     this.nextStopEl = this.root.querySelector('[data-role="next-stop"]')!;
+    this.nextStopDistEl = this.root.querySelector('[data-role="next-stop-dist"]')!;
     this.deviationBadgeEl = this.root.querySelector('[data-role="deviation"]')!;
-    this.switchTopBtn = this.root.querySelector('[data-role="switch-top-btn"]')!;
-    this.contextStripEl = this.root.querySelector('[data-role="context-strip"]')!;
-    this.ctxStopEl = this.root.querySelector('[data-role="ctx-stop"]')!;
+    this.boardingPanelEl = this.root.querySelector('[data-role="boarding-panel"]')!;
     this.stopCycleMsgEl = this.root.querySelector('[data-role="stop-cycle-msg"]')!;
     this.boardingBarWrapEl = this.root.querySelector('[data-role="boarding-wrap"]')!;
     this.boardingBarFillEl = this.root.querySelector('[data-role="boarding-fill"]')!;
-    this.ctxUpcomingEl = this.root.querySelector('[data-role="ctx-upcoming"]')!;
-    this.ctxViolationEl = this.root.querySelector('[data-role="ctx-violation"]')!;
-    this.ctxNavEl = this.root.querySelector('[data-role="ctx-nav"]')!;
-    this.ctxHintEl = this.root.querySelector('[data-role="ctx-hint"]')!;
-    this.ctxSlipperyEl = this.root.querySelector('[data-role="ctx-slippery"]')!;
+    this.switchBtn = this.root.querySelector('[data-role="switch-top-btn"]')!;
+    this.cockyTlEl = this.root.querySelector('[data-role="cocky-tl"]')!;
+    this.cockyTcEl = this.root.querySelector('[data-role="cocky-tc"]')!;
+    this.cockyTrEl = this.root.querySelector('[data-role="cocky-tr"]')!;
+    this.cockyBcEl = this.root.querySelector('[data-role="cocky-bc"]')!;
+    this.signalLabelEl = this.root.querySelector('[data-role="signal-label"]')!;
+    this.comfortEl = this.root.querySelector('[data-role="comfort"]')!;
+    this.scoreEl = this.root.querySelector('[data-role="score"]')!;
+    this.passengersEl = this.root.querySelector('[data-role="passengers"]')!;
+    this.takeoverFooterEl = this.root.querySelector('[data-role="dispecer-takeover-bar"]')!;
+    this.takeoverStatusTextEl = this.root.querySelector('[data-role="takeover-status-text"]')!;
+    this.returnToDispecerBtn = this.root.querySelector('[data-role="return-to-dispecer-btn"]')!;
+
+    this.cornerPopoverEl = this.root.querySelector('[data-role="corner-popover"]')!;
+    this.dynamicTimeBtn = this.root.querySelector('[data-role="dynamic-time-btn"]')!;
     this.christmasToggleBtn = this.root.querySelector('[data-role="christmas-toggle-btn"]')!;
+    this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
     this.muteToggleBtn = this.root.querySelector('[data-role="mute-toggle-btn"]')!;
-    this.devOverlayEl = this.root.querySelector('[data-role="dev-overlay"]')!;
-    this.helpTouchToggleBtn = this.root.querySelector('[data-role="help-touch-toggle"]')!;
+    this.mapBtn = this.root.querySelector('[data-role="map-btn"]')!;
+    this.f3ToggleBtn = this.root.querySelector('[data-role="f3-toggle-btn"]')!;
+    this.modeFreeBtn = this.root.querySelector('[data-role="mode-free"]')!;
+    this.modeNavBtn = this.root.querySelector('[data-role="mode-nav"]')!;
+    this.navPanelEl = this.root.querySelector('[data-role="nav-panel"]')!;
+    this.destSelectEl = this.root.querySelector('[data-role="dest-select"]')!;
+    this.touchToggleBtn = this.root.querySelector('[data-role="touch-toggle-btn"]')!;
+
+    this.warnOverspeedEl = this.root.querySelector('[data-role="warn-overspeed"]')!;
+    this.warnSignalEl = this.root.querySelector('[data-role="warn-signal"]')!;
+    this.warnSlowZoneEl = this.root.querySelector('[data-role="warn-slowzone"]')!;
+    this.warnSlipEl = this.root.querySelector('[data-role="warn-slip"]')!;
+    this.warnIzsEl = this.root.querySelector('[data-role="warn-izs"]')!;
+    this.warnHazardEl = this.root.querySelector('[data-role="warn-hazard"]')!;
+    this.warnNavEl = this.root.querySelector('[data-role="warn-nav"]')!;
+    this.warnHintEl = this.root.querySelector('[data-role="warn-hint"]')!;
+
+    this.sliderThumbEl = this.root.querySelector('[data-role="lever-thumb"]')!;
+    this.notchBadgeEl = this.root.querySelector('[data-role="lever-caption"]')!;
+    this.speedArcEl = this.root.querySelector('[data-role="speed-arc"]')!;
+    this.speedEl = this.root.querySelector('[data-role="speed"]')!;
+    this.speedLimitEl = this.root.querySelector('[data-role="speed-limit"]')!;
+    this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
+    this.upcomingLimitEl = this.root.querySelector('[data-role="upcoming-limit"]')!;
+    this.tramMetaEl = this.root.querySelector('[data-role="tram-footer"]')!;
+
+    this.indDoorsBtn = this.root.querySelector('[data-role="ind-doors"]')!;
+    this.indBellBtn = this.root.querySelector('[data-role="ind-bell"]')!;
+    this.indSwitchBtn = this.root.querySelector('[data-role="ind-switch"]')!;
+    this.indCruiseBtn = this.root.querySelector('[data-role="ind-cruise"]')!;
+    this.indMirrorBtn = this.root.querySelector('[data-role="ind-mirror"]')!;
+    this.indSandBtn = this.root.querySelector('[data-role="ind-sand"]')!;
+    this.sandFillEl = this.root.querySelector('[data-role="sand-fill"]')!;
+    this.indBlinkerLeftBtn = this.root.querySelector('[data-role="ind-blinker-l"]')!;
+    this.indBlinkerRightBtn = this.root.querySelector('[data-role="ind-blinker-r"]')!;
+    this.indBlinkerHazardBtn = this.root.querySelector('[data-role="ind-blinker-h"]')!;
+    this.indCamBtn = this.root.querySelector('[data-role="ind-cam"]')!;
+
+    this.touchDrivePadEl = this.root.querySelector('[data-role="touch-drive-pad"]')!;
+    this.touchActionPadEl = this.root.querySelector('[data-role="touch-action-pad"]')!;
+    this.touchNotchEl = this.root.querySelector('[data-role="touch-notch-badge"]')!;
+    this.touchStepUpBtn = this.root.querySelector('[data-touch-btn="step-up"]')!;
+    this.touchNeutralBtn = this.root.querySelector('[data-touch-btn="neutral"]')!;
+    this.touchStepDownBtn = this.root.querySelector('[data-touch-btn="step-down"]')!;
+    this.touchStopBtn = this.root.querySelector('[data-touch-btn="stop"]')!;
+    this.touchDoorsBtn = this.root.querySelector('[data-touch-btn="doors"]')!;
+    this.touchSwitchBtn = this.root.querySelector('[data-touch-btn="switch"]')!;
+    this.touchBellBtn = this.root.querySelector('[data-touch-btn="bell"]')!;
+    this.touchCamBtn = this.root.querySelector('[data-touch-btn="camera"]')!;
 
     for (const id of ATMOSPHERE_ORDER) {
       const btn = this.root.querySelector<HTMLButtonElement>(`[data-atmosphere="${id}"]`);
@@ -1136,78 +1263,50 @@ export class TramHud {
         btn.addEventListener('click', () => callbacks.onSelectGraphicsPreset(id));
       }
     }
-    this.christmasToggleBtn.addEventListener('click', () => callbacks.onToggleChristmasLights());
-    this.muteToggleBtn.addEventListener('click', () => callbacks.onToggleMute());
-    this.helpTouchToggleBtn.addEventListener('click', () => {
-      this.setTouchMode(!this.touchMode);
-      this.callbacks.onTouchModeChange?.(this.touchMode);
+
+    this.settingsToggleBtn.addEventListener('click', () => {
+      this.settingsOpen = !this.settingsOpen;
+      this.cornerPopoverEl.style.display = this.settingsOpen ? 'flex' : 'none';
+      this.settingsToggleBtn.classList.toggle('is-active', this.settingsOpen);
     });
+    this.menuBtn.addEventListener('click', callbacks.onOpenMenu);
+    this.switchBtn.addEventListener('click', callbacks.onToggleSwitch);
+    this.returnToDispecerBtn.addEventListener('click', () => callbacks.onReturnToDispecer?.());
 
-    this.leverThumbEl = this.root.querySelector('[data-role="lever-thumb"]')!;
-    this.leverCaptionEl = this.root.querySelector('[data-role="lever-caption"]')!;
-    for (const n of NOTCHES_TOP_TO_BOTTOM) {
-      const row = this.root.querySelector<HTMLElement>(`[data-notch="${n.index}"]`);
-      if (row) this.notchRowEls.set(n.index, row);
-    }
-    this.speedArcEl = this.root.querySelector('[data-role="speed-arc"]')!;
-    this.speedEl = this.root.querySelector('[data-role="speed"]')!;
-    this.speedLimitEl = this.root.querySelector('[data-role="speed-limit"]')!;
-    this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
-    this.upcomingLimitEl = this.root.querySelector('[data-role="upcoming-limit"]')!;
-    this.doorsBtn = this.root.querySelector('[data-role="doors-btn"]')!;
-    this.tramFooterEl = this.root.querySelector('[data-role="tram-footer"]')!;
-
-    this.cockyTlEl = this.root.querySelector('[data-role="cocky-tl"]')!;
-    this.cockyTcEl = this.root.querySelector('[data-role="cocky-tc"]')!;
-    this.cockyTrEl = this.root.querySelector('[data-role="cocky-tr"]')!;
-    this.cockyBcEl = this.root.querySelector('[data-role="cocky-bc"]')!;
-    this.signalTextEl = this.root.querySelector('[data-role="signal-text"]')!;
-    this.signalSubEl = this.root.querySelector('[data-role="signal-sub"]')!;
-    this.comfortEl = this.root.querySelector('[data-role="comfort"]')!;
-    this.scoreEl = this.root.querySelector('[data-role="score"]')!;
-    this.passengersEl = this.root.querySelector('[data-role="passengers"]')!;
-
-    this.helpPopoverEl = this.root.querySelector('[data-role="help-popover"]')!;
-    this.helpToggleBtn = this.root.querySelector('[data-role="help-toggle-btn"]')!;
-    this.shortcutsEl = this.root.querySelector('[data-role="hud-shortcuts"]')!;
-    this.modeFreeBtn = this.root.querySelector('[data-role="mode-free"]')!;
-    this.modeNavBtn = this.root.querySelector('[data-role="mode-nav"]')!;
-    this.navPanelEl = this.root.querySelector('[data-role="nav-panel"]')!;
-    this.destSelectEl = this.root.querySelector('[data-role="dest-select"]')!;
-    this.bellBtn = this.root.querySelector('[data-role="bell-btn"]')!;
-    this.switchBtn = this.root.querySelector('[data-role="switch-btn"]')!;
-    this.doorsHelpBtn = this.root.querySelector('[data-role="doors-help-btn"]')!;
-    this.camBtn = this.root.querySelector('[data-role="cam-btn"]')!;
-    this.mapBtn = this.root.querySelector('[data-role="map-btn"]')!;
-    this.timeBtn = this.root.querySelector('[data-role="time-btn"]')!;
-    this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
-    this.metaStatusEl = this.root.querySelector('[data-role="meta-status"]')!;
-    this.menuBtn = this.root.querySelector('[data-role="menu-btn"]')!;
-
-    this.touchToggleBtn = this.root.querySelector('[data-role="touch-toggle-btn"]')!;
-    this.touchDrivePadEl = this.root.querySelector('[data-role="touch-drive-pad"]')!;
-    this.touchActionPadEl = this.root.querySelector('[data-role="touch-action-pad"]')!;
-    this.touchNotchEl = this.root.querySelector('[data-role="touch-notch-badge"]')!;
-    this.touchStepUpBtn = this.root.querySelector('[data-touch-btn="step-up"]')!;
-    this.touchNeutralBtn = this.root.querySelector('[data-touch-btn="neutral"]')!;
-    this.touchStepDownBtn = this.root.querySelector('[data-touch-btn="step-down"]')!;
-    this.touchStopBtn = this.root.querySelector('[data-touch-btn="stop"]')!;
-    this.touchDoorsBtn = this.root.querySelector('[data-touch-btn="doors"]')!;
-    this.touchSwitchBtn = this.root.querySelector('[data-touch-btn="switch"]')!;
-    this.touchBellBtn = this.root.querySelector('[data-touch-btn="bell"]')!;
-    this.touchCamBtn = this.root.querySelector('[data-touch-btn="camera"]')!;
-
-    const autoTouch = this.isTouchCapableDevice;
-    this.setTouchMode(autoTouch);
-
-    this.returnToDispecerBtn.addEventListener('click', () => {
-      this.callbacks.onReturnToDispecer?.();
+    this.dynamicTimeBtn.addEventListener('click', () => callbacks.onToggleDynamicTime?.());
+    this.christmasToggleBtn.addEventListener('click', callbacks.onToggleChristmasLights);
+    this.lightsBtn.addEventListener('click', callbacks.onCycleHeadlights);
+    this.muteToggleBtn.addEventListener('click', callbacks.onToggleMute);
+    this.mapBtn.addEventListener('click', callbacks.onToggleMinimap);
+    this.f3ToggleBtn.addEventListener('click', () => {
+      if (callbacks.onToggleDevOverlay) {
+        callbacks.onToggleDevOverlay();
+      } else {
+        this.toggleDevOverlay();
+      }
     });
-
+    this.modeFreeBtn.addEventListener('click', () => callbacks.onDriveModeChange('free'));
+    this.modeNavBtn.addEventListener('click', () => callbacks.onDriveModeChange('navigation'));
+    this.destSelectEl.addEventListener('change', () => {
+      callbacks.onSelectDestination(this.destSelectEl.value);
+      this.destSelectEl.blur();
+    });
     this.touchToggleBtn.addEventListener('click', () => {
       this.setTouchMode(!this.touchMode);
-      this.callbacks.onTouchModeChange?.(this.touchMode);
+      callbacks.onTouchModeChange?.(this.touchMode);
     });
+
+    this.indDoorsBtn.addEventListener('click', callbacks.onToggleDoors);
+    this.indBellBtn.addEventListener('click', callbacks.onRingBell);
+    this.indSwitchBtn.addEventListener('click', callbacks.onToggleSwitch);
+    this.indCruiseBtn.addEventListener('click', () => callbacks.onToggleCruiseControl?.());
+    this.indMirrorBtn.addEventListener('click', () => callbacks.onToggleMirror?.());
+    this.indSandBtn.addEventListener('click', () => callbacks.onActivateSand?.());
+    this.indBlinkerLeftBtn.addEventListener('click', () => callbacks.onToggleBlinker?.('left'));
+    this.indBlinkerRightBtn.addEventListener('click', () => callbacks.onToggleBlinker?.('right'));
+    this.indBlinkerHazardBtn.addEventListener('click', () => callbacks.onToggleBlinker?.('hazard'));
+    this.indCamBtn.addEventListener('click', callbacks.onToggleCamera);
+
     this.touchStepUpBtn.addEventListener('click', callbacks.onControllerStepUp);
     this.touchNeutralBtn.addEventListener('click', callbacks.onControllerNeutral);
     this.touchStepDownBtn.addEventListener('click', callbacks.onControllerStepDown);
@@ -1228,55 +1327,25 @@ export class TramHud {
     this.touchStopBtn.addEventListener('pointercancel', releaseStop);
     this.touchStopBtn.addEventListener('pointerleave', releaseStop);
 
+    this.setTouchMode(this.isTouchCapableDevice);
     this.setKeyBindings(this.keyBindings);
-
-    this.helpToggleBtn.addEventListener('click', () => {
-      this.helpOpen = !this.helpOpen;
-      this.helpPopoverEl.style.display = this.helpOpen ? 'flex' : 'none';
-    });
-    this.switchTopBtn.addEventListener('click', callbacks.onToggleSwitch);
-    this.doorsBtn.addEventListener('click', callbacks.onToggleDoors);
-    this.camBtn.addEventListener('click', callbacks.onToggleCamera);
-    this.doorsHelpBtn.addEventListener('click', callbacks.onToggleDoors);
-    this.switchBtn.addEventListener('click', callbacks.onToggleSwitch);
-    this.bellBtn.addEventListener('click', callbacks.onRingBell);
-    this.menuBtn.addEventListener('click', callbacks.onOpenMenu);
-    this.mapBtn.addEventListener('click', callbacks.onToggleMinimap);
-    this.timeBtn.addEventListener('click', callbacks.onCycleTimeOfDay);
-    this.lightsBtn.addEventListener('click', callbacks.onCycleHeadlights);
-    this.modeFreeBtn.addEventListener('click', () => callbacks.onDriveModeChange('free'));
-    this.modeNavBtn.addEventListener('click', () => callbacks.onDriveModeChange('navigation'));
-    this.destSelectEl.addEventListener('change', () => {
-      callbacks.onSelectDestination(this.destSelectEl.value);
-      this.destSelectEl.blur();
-    });
   }
 
   setKeyBindings(bindings: KeyBindingMap): void {
     this.keyBindings = { ...bindings };
     const k = (id: keyof KeyBindingMap): string => formatKeyCodeLabel(this.keyBindings[id]);
-    this.shortcutsEl.innerHTML = [
-      `<span><b>${k('controllerUp')}</b> krok +</span>`,
-      `<span><b>${k('controllerDown')}</b> krok −</span>`,
-      `<span><b>${k('controllerNeutral')}</b> výběh 0</span>`,
-      `<span><b>${k('emergencyBrake')}</b> mag. brzda</span>`,
-      `<span><b>${k('toggleDoors')}</b> dveře</span>`,
-      `<span><b>${k('toggleSwitch')}</b> výhybka</span>`,
-      `<span><b>${k('ringBell')} / Mez</b> zvonek</span>`,
-      `<span><b>${k('toggleCamera')}</b> 3× kamera</span>`,
-      `<span><b>${k('toggleMinimap')}</b> mapa</span>`,
-      `<span><b>${k('cycleTimeOfDay')}</b> počasí</span>`,
-      `<span><b>${k('cycleHeadlights')}</b> světla</span>`,
-      `<span><b>${k('toggleMute')}</b> ztlumit</span>`,
-      `<span><b>F3</b> FPS/Draw</span>`,
-    ].join('');
-
-    this.bellBtn.textContent = `Zvonek (${k('ringBell')})`;
-    this.switchBtn.textContent = `Výhybka (${k('toggleSwitch')})`;
-    this.doorsHelpBtn.textContent = `Dveře (${k('toggleDoors')})`;
-    this.camBtn.textContent = `Kamera (${k('toggleCamera')})`;
-    this.switchTopBtn.title = `Přehodit výhybku (${k('toggleSwitch')})`;
-    this.doorsBtn.title = `Otevřít/zavřít dveře (${k('toggleDoors')})`;
+    this.indDoorsBtn.textContent = `Dveře [${k('toggleDoors')}]`;
+    this.indBellBtn.textContent = `Zvonek [${k('ringBell')}]`;
+    this.indSwitchBtn.textContent = `Výhybka [${k('toggleSwitch')}]`;
+    this.indCruiseBtn.textContent = `Tempomat [${k('toggleCruiseControl')}]`;
+    this.indMirrorBtn.textContent = `Zrcátko [${k('toggleMirror')}]`;
+    const sandLabel = this.indSandBtn.querySelector('span');
+    if (sandLabel) sandLabel.textContent = `Písek [${k('activateSand')}]`;
+    this.indBlinkerLeftBtn.title = `Levý blinkr (${k('blinkerLeft')})`;
+    this.indBlinkerHazardBtn.title = `Výstražná světla (${k('blinkerHazard')})`;
+    this.indBlinkerRightBtn.title = `Pravý blinkr (${k('blinkerRight')})`;
+    this.indCamBtn.textContent = `Kamera [${k('toggleCamera')}]`;
+    this.cleanCabToastEl.textContent = `Režim čisté kabiny — stiskni ${k('toggleHud')} pro zobrazení HUD`;
   }
 
   setDestinations(stopNames: readonly string[], selectedName: string | null): void {
@@ -1292,70 +1361,75 @@ export class TramHud {
     }
   }
 
-  update(snapshot: HudSnapshot): void {
-    // 0. Dispečer 3D takeover indicator
-    if (snapshot.dispecerTakeover?.active) {
-      this.takeoverBarEl.style.display = 'inline-flex';
-      this.takeoverStatusTextEl.textContent = `Režim Dispečer • Výdělek: +${formatCzkAmount(snapshot.dispecerTakeover.earningsCzk)}`;
+  toggleCleanCabMode(): boolean {
+    this.cleanCabMode = !this.cleanCabMode;
+    this.hudLayerEl.classList.toggle('is-hidden-cab', this.cleanCabMode);
+    if (this.cleanCabToastTimer !== null) {
+      clearTimeout(this.cleanCabToastTimer);
+      this.cleanCabToastTimer = null;
+    }
+    if (this.cleanCabMode) {
+      this.cleanCabToastEl.classList.add('is-visible');
+      this.cleanCabToastTimer = setTimeout(() => {
+        this.cleanCabToastEl.classList.remove('is-visible');
+        this.cleanCabToastTimer = null;
+      }, 2000);
     } else {
-      this.takeoverBarEl.style.display = 'none';
+      this.cleanCabToastEl.classList.remove('is-visible');
     }
-    if (snapshot.tramDisplayName) {
-      this.tramFooterEl.textContent = `DPO OSTRAVA • ${snapshot.tramDisplayName}`;
-    }
+    return this.cleanCabMode;
+  }
 
-    // 1. Top BUSE strip
-    this.lineLabelEl.textContent =
-      snapshot.driveMode === 'free'
-        ? 'VOLNÁ JÍZDA'
-        : snapshot.lineLabel.replace(/\s*•\s*/g, ' → ').toUpperCase();
+  isCleanCabMode(): boolean {
+    return this.cleanCabMode;
+  }
+
+  toggleDevOverlay(): boolean {
+    this.devOverlayVisible = !this.devOverlayVisible;
+    this.devOverlayEl.style.display = this.devOverlayVisible ? 'block' : 'none';
+    this.f3ToggleBtn.classList.toggle('is-active', this.devOverlayVisible);
+    return this.devOverlayVisible;
+  }
+
+  isDevOverlayVisible(): boolean {
+    return this.devOverlayVisible;
+  }
+
+  setTouchMode(enabled: boolean): void {
+    this.touchMode = enabled;
+    this.touchToggleBtn.classList.toggle('is-active', enabled);
+    this.touchToggleBtn.style.display = this.isTouchCapableDevice || enabled ? 'inline-flex' : 'none';
+    this.touchDrivePadEl.style.display = enabled ? 'flex' : 'none';
+    this.touchActionPadEl.style.display = enabled ? 'flex' : 'none';
+  }
+
+  update(snapshot: HudSnapshot): void {
+    // 1. Unified Top-Right OIS / BUSE Terminal
+    if (snapshot.driveMode === 'free') {
+      this.oisLineNumEl.textContent = 'VOLNÁ';
+      this.oisDestEl.textContent = snapshot.navigationTarget ?? 'Ostrava DPO';
+    } else {
+      const parts = snapshot.lineLabel.split('•').map((p) => p.trim());
+      const badgeText = (parts[0] ?? 'DPO').replace(/^LINKA\s*/i, 'L');
+      this.oisLineNumEl.textContent = badgeText;
+      this.oisDestEl.textContent = parts.slice(1).join(' → ') || snapshot.stopName;
+    }
 
     const nextStop = snapshot.nextScheduledStopName ?? snapshot.stopName;
     const nextDist = snapshot.nextScheduledStopName
       ? snapshot.nextScheduledStopDistanceMeters
       : snapshot.stopDistanceMeters;
-    this.nextStopEl.textContent =
-      nextDist !== null && nextDist !== undefined ? `${nextStop} (${nextDist} m)` : nextStop;
+    this.nextStopEl.textContent = nextStop;
+    this.nextStopDistEl.textContent =
+      nextDist !== null && nextDist !== undefined ? `${Math.round(nextDist)} m` : '';
 
     const scheduleStatus = classifyScheduleDeviation(snapshot.scheduleDeviationSec);
-    this.deviationBadgeEl.textContent = scheduleStatus.displayText;
+    this.deviationBadgeEl.textContent = snapshot.formattedDeviation || scheduleStatus.displayText;
     this.deviationBadgeEl.style.color = scheduleStatus.color;
 
-    if (snapshot.upcomingSwitch) {
-      const sw = snapshot.upcomingSwitch;
-      const arrow = formatSwitchDirectionArrow(sw.direction);
-      const label = formatSwitchDirectionLabel(sw.direction).toUpperCase();
-      if (sw.locked) {
-        this.switchTopBtn.textContent = `Výhybka ${arrow} ${label} 🔒`;
-        this.switchTopBtn.style.borderColor = 'rgba(239, 68, 68, 0.7)';
-        this.switchTopBtn.style.color = '#fecaca';
-      } else {
-        this.switchTopBtn.textContent = `Výhybka ${arrow} ${label}`;
-        const straight = sw.direction === 'straight';
-        this.switchTopBtn.style.borderColor = straight
-          ? 'rgba(45, 212, 191, 0.45)'
-          : 'rgba(245, 158, 11, 0.65)';
-        this.switchTopBtn.style.color = straight ? '#e2e8f0' : '#fde68a';
-      }
-    } else {
-      this.switchTopBtn.textContent = 'Výhybka —';
-      this.switchTopBtn.style.borderColor = 'rgba(148, 163, 184, 0.28)';
-      this.switchTopBtn.style.color = '#94a3b8';
-    }
-
-    // Context strip directly below BUSE bar (only door/boarding states, warnings, and switch nav)
-    let hasContext = false;
-    const showStopCtx = snapshot.stopCyclePhase !== 'driving';
-    if (showStopCtx && snapshot.stopCycleMessage) {
-      hasContext = true;
-      this.ctxStopEl.style.display = 'inline-flex';
+    if (snapshot.stopCyclePhase !== 'driving' && snapshot.stopCycleMessage) {
+      this.boardingPanelEl.style.display = 'flex';
       this.stopCycleMsgEl.textContent = snapshot.stopCycleMessage;
-      this.stopCycleMsgEl.style.color =
-        snapshot.stopCyclePhase === 'ready_to_close'
-          ? '#86efac'
-          : snapshot.stopCyclePhase === 'boarding' || snapshot.stopCyclePhase === 'in_zone_ready'
-            ? '#fde68a'
-            : '#e2e8f0';
       if (snapshot.stopCyclePhase === 'boarding' && snapshot.boardingTotalSec > 0) {
         const progress = Math.max(
           0,
@@ -1367,90 +1441,169 @@ export class TramHud {
         this.boardingBarWrapEl.style.display = 'none';
       }
     } else {
-      this.ctxStopEl.style.display = 'none';
+      this.boardingPanelEl.style.display = 'none';
     }
 
-    if (snapshot.upcomingSpeedLimit) {
-      hasContext = true;
-      const u = snapshot.upcomingSpeedLimit;
-      const reasonTxt = u.reason === 'switch' ? 'výhybka' : 'oblouk';
-      this.ctxUpcomingEl.style.display = 'inline-block';
-      this.ctxUpcomingEl.textContent = `↓ ${u.limitKmh} km/h za ${u.distanceMeters} m (${reasonTxt})`;
+    if (snapshot.upcomingSwitch) {
+      const sw = snapshot.upcomingSwitch;
+      const arrow = formatSwitchDirectionArrow(sw.direction);
+      const dist = `${Math.round(sw.distanceMeters)} m`;
+      this.switchBtn.innerHTML = `<span>Výhybka ${arrow} ${sw.locked ? '🔒' : ''}</span><span style="color:#5eead4;">${dist}</span>`;
+      this.switchBtn.style.borderColor = sw.locked
+        ? 'rgba(239, 68, 68, 0.7)'
+        : sw.direction === 'straight'
+          ? 'rgba(45, 212, 191, 0.45)'
+          : 'rgba(245, 158, 11, 0.65)';
     } else {
-      this.ctxUpcomingEl.style.display = 'none';
+      this.switchBtn.innerHTML = '<span>Výhybka —</span>';
+      this.switchBtn.style.borderColor = 'rgba(148, 163, 184, 0.25)';
     }
 
-    if (snapshot.lastViolationText) {
-      hasContext = true;
-      this.ctxViolationEl.style.display = 'inline-block';
-      this.ctxViolationEl.textContent = `⚠ ${snapshot.lastViolationText}`;
-    } else if (snapshot.overspeed) {
-      hasContext = true;
-      this.ctxViolationEl.style.display = 'inline-block';
-      this.ctxViolationEl.textContent = `⚠ Překročení rychlosti (${Math.round(snapshot.speedKmh)} / ${snapshot.speedLimitKmh} km/h)`;
+    const setDot = (el: SVGCircleElement, on: boolean): void => {
+      el.setAttribute('fill', on ? '#fef9c3' : '#1e293b');
+      el.style.filter = on ? 'drop-shadow(0 0 3px #fde047)' : 'none';
+    };
+    if (snapshot.upcomingSignal) {
+      const sig = snapshot.upcomingSignal;
+      setDot(this.cockyTlEl, sig.dots.topLeft);
+      setDot(this.cockyTcEl, sig.dots.topCenter);
+      setDot(this.cockyTrEl, sig.dots.topRight);
+      setDot(this.cockyBcEl, sig.dots.bottomCenter);
+      this.signalLabelEl.textContent = `${formatTramSignalLabel(sig.aspect)} ${sig.distanceMeters}m`;
+      this.signalLabelEl.style.color = sig.aspect === 'stop' ? '#fca5a5' : '#e2e8f0';
     } else {
-      this.ctxViolationEl.style.display = 'none';
+      setDot(this.cockyTlEl, false);
+      setDot(this.cockyTcEl, false);
+      setDot(this.cockyTrEl, false);
+      setDot(this.cockyBcEl, false);
+      this.signalLabelEl.textContent = 'Volná';
+      this.signalLabelEl.style.color = '#94a3b8';
     }
 
-    if (snapshot.driveMode === 'navigation' && snapshot.navigationInstruction) {
-      hasContext = true;
-      this.ctxNavEl.style.display = 'inline-block';
-      this.ctxNavEl.textContent = snapshot.navigationInstruction;
-      this.ctxNavEl.style.color = snapshot.navigationAligned ? '#99f6e4' : '#fde68a';
+    const comfortInt = Math.round(snapshot.comfort);
+    this.comfortEl.textContent = `${comfortInt} %`;
+    this.comfortEl.style.color =
+      comfortInt >= 80 ? '#86efac' : comfortInt >= 50 ? '#fcd34d' : '#fca5a5';
+    this.passengersEl.textContent = String(snapshot.passengerCount);
+    this.scoreEl.textContent =
+      snapshot.violationsCount > 0
+        ? `${snapshot.driverScore} b. (${snapshot.violationsCount}×)`
+        : `${snapshot.driverScore} b.`;
+    this.scoreEl.style.color = snapshot.violationsCount > 0 ? '#fca5a5' : '#2dd4bf';
+
+    if (snapshot.dispecerTakeover?.active) {
+      this.takeoverFooterEl.style.display = 'flex';
+      this.takeoverStatusTextEl.textContent = `Dispečer: +${formatCzkAmount(snapshot.dispecerTakeover.earningsCzk)}`;
     } else {
-      this.ctxNavEl.style.display = 'none';
+      this.takeoverFooterEl.style.display = 'none';
     }
 
-    if (snapshot.isSlippery) {
-      hasContext = true;
-      this.ctxSlipperyEl.style.display = 'inline-block';
-    } else {
-      this.ctxSlipperyEl.style.display = 'none';
-    }
-
-    if (snapshot.hintText) {
-      hasContext = true;
-      this.ctxHintEl.style.display = 'inline-block';
-      this.ctxHintEl.textContent = snapshot.hintText;
-    } else {
-      this.ctxHintEl.style.display = 'none';
-    }
-    this.contextStripEl.style.display = hasContext ? 'flex' : 'none';
-
-    // 1b. Atmosphere switcher, Christmas & Mute buttons, and F3 dev overlay
+    // Corner popover state
     for (const [id, btn] of this.atmosphereButtons.entries()) {
       btn.classList.toggle('is-active', id === snapshot.atmosphere);
     }
+    this.dynamicTimeBtn.classList.toggle('is-active', Boolean(snapshot.dynamicTimeOfDay));
     this.christmasToggleBtn.classList.toggle('is-active', snapshot.christmasLights);
-    this.christmasToggleBtn.style.borderColor = snapshot.christmasLights
-      ? 'rgba(250, 204, 21, 0.85)'
-      : 'rgba(148, 163, 184, 0.25)';
-    this.christmasToggleBtn.style.color = snapshot.christmasLights ? '#fef08a' : '#cbd5e1';
-
+    this.lightsBtn.textContent = formatHeadlightLabel(snapshot.headlightMode);
     this.muteToggleBtn.textContent = snapshot.audioMuted ? '🔇 Ztlumeno' : '🔊 Zvuk';
-    this.muteToggleBtn.style.borderColor = snapshot.audioMuted
-      ? 'rgba(248, 113, 113, 0.65)'
-      : 'rgba(45, 212, 191, 0.35)';
-    this.muteToggleBtn.style.color = snapshot.audioMuted ? '#fecaca' : '#e2e8f0';
+    this.muteToggleBtn.classList.toggle('is-active', !snapshot.audioMuted);
+    this.mapBtn.classList.toggle('is-active', snapshot.minimapVisible);
 
+    const isNav = snapshot.driveMode === 'navigation';
+    this.modeNavBtn.classList.toggle('is-active', isNav);
+    this.modeFreeBtn.classList.toggle('is-active', !isNav);
+    this.navPanelEl.style.display = isNav ? 'block' : 'none';
+    if (isNav && snapshot.navigationTarget && this.destSelectEl.value !== snapshot.navigationTarget) {
+      this.destSelectEl.value = snapshot.navigationTarget;
+    }
+
+    for (const [gid, btn] of this.graphicsPresetButtons.entries()) {
+      btn.classList.toggle('is-active', gid === snapshot.graphicsPreset);
+    }
+
+    // F3 dev overlay
     if (this.devOverlayVisible) {
       const trisK = (snapshot.triangles / 1000).toFixed(1);
-      const dcColor = snapshot.drawCalls < 200 ? 'OK' : 'HIGH';
+      const dcColor = snapshot.drawCalls < 260 ? 'OK' : 'HIGH';
       this.devOverlayEl.textContent =
         `FPS:        ${Math.round(snapshot.fps)}\n` +
-        `Draw Calls: ${snapshot.drawCalls} / 200 (${dcColor})\n` +
+        `Draw Calls: ${snapshot.drawCalls} / 260 (${dcColor})\n` +
         `Triangles:  ${trisK}k\n` +
         `Preset:     ${GRAPHICS_PRESETS[snapshot.graphicsPreset].label}\n` +
         `Počasí:     ${ATMOSPHERE_PRESETS[snapshot.atmosphere].label}\n` +
         `Chunky:     ${snapshot.loadedChunks}`;
     }
 
-    // 2. Bottom-left driver desk
+    // 2. Contextual warnings above bottom-left speedometer (zero center clutter)
+    const setPill = (el: HTMLElement, visible: boolean, text?: string): void => {
+      el.style.display = visible ? 'block' : 'none';
+      if (visible && text !== undefined) {
+        el.textContent = text;
+      }
+    };
+
+    const overspeedWarn = Boolean(snapshot.lastViolationText || snapshot.overspeed);
+    setPill(
+      this.warnOverspeedEl,
+      overspeedWarn,
+      snapshot.lastViolationText
+        ? `⚠ ${snapshot.lastViolationText}`
+        : `⚠ Překročení rychlosti (${Math.round(snapshot.speedKmh)} / ${Math.round(snapshot.speedLimitKmh)} km/h)`
+    );
+
+    const stopSignalWarn =
+      snapshot.upcomingSignal?.aspect === 'stop' && snapshot.upcomingSignal.distanceMeters <= 45;
+    setPill(
+      this.warnSignalEl,
+      Boolean(stopSignalWarn),
+      stopSignalWarn
+        ? `⛔ Stůj! Čočky za ${snapshot.upcomingSignal!.distanceMeters} m`
+        : ''
+    );
+
+    setPill(
+      this.warnSlowZoneEl,
+      Boolean(snapshot.slowZoneActive),
+      '🚧 Pomalá jízda 15 km/h (oprava tratě)'
+    );
+
+    setPill(
+      this.warnSlipEl,
+      Boolean(snapshot.wheelSlipActive || (snapshot.isSlippery && Math.abs(snapshot.speedKmh) > 35)),
+      snapshot.wheelSlipActive
+        ? `⚠ SKLUZ KOL — použij písek [${formatKeyCodeLabel(this.keyBindings.activateSand)}]!`
+        : '⚠ Kluzké koleje (snížená adheze)'
+    );
+
+    setPill(
+      this.warnIzsEl,
+      Boolean(snapshot.izsWarningActive),
+      '🚨 Pozor IZS — dej přednost!'
+    );
+
+    setPill(
+      this.warnHazardEl,
+      Boolean(snapshot.hazardWarningActive),
+      `⚠ Překážka na trati — zpomal a zacinkej [${formatKeyCodeLabel(this.keyBindings.ringBell)}]`
+    );
+
+    setPill(
+      this.warnNavEl,
+      snapshot.driveMode === 'navigation' && Boolean(snapshot.navigationInstruction),
+      snapshot.navigationInstruction
+    );
+    if (this.warnNavEl.style.display === 'block') {
+      this.warnNavEl.style.color = snapshot.navigationAligned ? '#99f6e4' : '#fde68a';
+    }
+
+    setPill(this.warnHintEl, Boolean(snapshot.hintText), snapshot.hintText);
+
+    // 3. Slim Bottom-Left Driver Block
     const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);
     const activeIdx = snapshot.magneticBrakeActive ? -4 : notch.index;
     const thumbPct = ((4 - activeIdx) / 8) * 100;
-    this.leverThumbEl.style.top = `${thumbPct.toFixed(1)}%`;
-    this.leverThumbEl.style.background = snapshot.magneticBrakeActive
+    this.sliderThumbEl.style.top = `${thumbPct.toFixed(1)}%`;
+    this.sliderThumbEl.style.background = snapshot.magneticBrakeActive
       ? '#ef4444'
       : activeIdx > 0
         ? '#2dd4bf'
@@ -1458,43 +1611,18 @@ export class TramHud {
           ? '#fb923c'
           : '#f8fafc';
 
-    for (const [idx, rowEl] of this.notchRowEls.entries()) {
-      const isActive = idx === activeIdx;
-      if (!isActive) {
-        rowEl.style.background = 'transparent';
-        rowEl.style.color = '#64748b';
-        rowEl.style.fontWeight = '500';
-      } else if (snapshot.magneticBrakeActive) {
-        rowEl.style.background = 'rgba(239, 68, 68, 0.25)';
-        rowEl.style.color = '#fca5a5';
-        rowEl.style.fontWeight = '800';
-      } else if (idx > 0) {
-        rowEl.style.background = 'rgba(45, 212, 191, 0.22)';
-        rowEl.style.color = '#5eead4';
-        rowEl.style.fontWeight = '800';
-      } else if (idx < 0) {
-        rowEl.style.background = 'rgba(249, 115, 22, 0.22)';
-        rowEl.style.color = '#fdba74';
-        rowEl.style.fontWeight = '800';
-      } else {
-        rowEl.style.background = 'rgba(248, 250, 252, 0.16)';
-        rowEl.style.color = '#f8fafc';
-        rowEl.style.fontWeight = '800';
-      }
-    }
-
     if (snapshot.magneticBrakeActive) {
-      this.leverCaptionEl.textContent = 'MAG (-100 %)';
-      this.leverCaptionEl.style.color = '#fca5a5';
+      this.notchBadgeEl.textContent = 'MAG';
+      this.notchBadgeEl.style.color = '#fca5a5';
     } else if (notch.index > 0) {
-      this.leverCaptionEl.textContent = `${notch.code} (+${notch.percent} %)`;
-      this.leverCaptionEl.style.color = '#5eead4';
+      this.notchBadgeEl.textContent = notch.code;
+      this.notchBadgeEl.style.color = '#5eead4';
     } else if (notch.index < 0) {
-      this.leverCaptionEl.textContent = `${notch.code} (${notch.percent} %)`;
-      this.leverCaptionEl.style.color = '#fdba74';
+      this.notchBadgeEl.textContent = notch.code;
+      this.notchBadgeEl.style.color = '#fdba74';
     } else {
-      this.leverCaptionEl.textContent = '0 (Výběh)';
-      this.leverCaptionEl.style.color = '#f8fafc';
+      this.notchBadgeEl.textContent = 'N';
+      this.notchBadgeEl.style.color = '#f8fafc';
     }
 
     const speedInt = Math.round(snapshot.speedKmh);
@@ -1514,6 +1642,12 @@ export class TramHud {
       this.speedLimitEl.style.borderColor = '#fca5a5';
       this.speedLimitTagEl.textContent = 'PŘEKROČENO';
       this.speedLimitTagEl.style.color = '#fca5a5';
+    } else if (snapshot.slowZoneActive) {
+      this.speedLimitEl.style.background = '#fef08a';
+      this.speedLimitEl.style.color = '#0f172a';
+      this.speedLimitEl.style.borderColor = '#d97706';
+      this.speedLimitTagEl.textContent = 'Oprava 15';
+      this.speedLimitTagEl.style.color = '#fde047';
     } else if (snapshot.speedLimitGraceActive) {
       this.speedLimitEl.style.background = '#f8fafc';
       this.speedLimitEl.style.color = '#0f172a';
@@ -1539,174 +1673,77 @@ export class TramHud {
       this.upcomingLimitEl.style.display = 'none';
     }
 
-    if (snapshot.doorPhase === 'closing') {
-      this.doorsBtn.textContent = 'ZAVÍRÁNÍ DVEŘÍ';
-      this.doorsBtn.style.background = 'rgba(245, 158, 11, 0.28)';
-      this.doorsBtn.style.borderColor = 'rgba(251, 191, 36, 0.75)';
-      this.doorsBtn.style.color = '#fef3c7';
-    } else if (snapshot.doorsOpen) {
-      this.doorsBtn.textContent = 'DVEŘE OTEVŘENY';
-      this.doorsBtn.style.background = 'rgba(22, 163, 74, 0.3)';
-      this.doorsBtn.style.borderColor = 'rgba(74, 222, 128, 0.75)';
-      this.doorsBtn.style.color = '#bbf7d0';
-    } else {
-      this.doorsBtn.textContent = 'DVEŘE ZAVŘENY';
-      this.doorsBtn.style.background = 'rgba(148, 163, 184, 0.16)';
-      this.doorsBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
-      this.doorsBtn.style.color = '#cbd5e1';
+    if (snapshot.tramDisplayName) {
+      this.tramMetaEl.textContent = snapshot.tramDisplayName;
     }
 
-    // 3. Top-right signal & telemetry card
-    const setDot = (el: SVGCircleElement, on: boolean): void => {
-      el.setAttribute('fill', on ? '#fef9c3' : '#1e293b');
-      el.style.filter = on ? 'drop-shadow(0 0 3px #fde047)' : 'none';
-    };
-    if (snapshot.upcomingSignal) {
-      const sig = snapshot.upcomingSignal;
-      const isStop = sig.aspect === 'stop';
-      this.signalTextEl.textContent = `Čočky (${sig.distanceMeters} m)`;
-      this.signalTextEl.style.color = isStop ? '#fecaca' : '#e2e8f0';
-      this.signalSubEl.textContent = `${formatTramSignalLabel(sig.aspect)} • ${sig.intersectionName}`;
-      setDot(this.cockyTlEl, sig.dots.topLeft);
-      setDot(this.cockyTcEl, sig.dots.topCenter);
-      setDot(this.cockyTrEl, sig.dots.topRight);
-      setDot(this.cockyBcEl, sig.dots.bottomCenter);
-    } else {
-      this.signalTextEl.textContent = 'Čočky';
-      this.signalTextEl.style.color = '#cbd5e1';
-      this.signalSubEl.textContent = 'Volná trať';
-      setDot(this.cockyTlEl, false);
-      setDot(this.cockyTcEl, false);
-      setDot(this.cockyTrEl, false);
-      setDot(this.cockyBcEl, false);
-    }
+    // 4. Compact Indicator Row
+    this.indDoorsBtn.classList.toggle('is-on', snapshot.doorsOpen);
+    this.indDoorsBtn.classList.toggle('is-warn', snapshot.doorPhase === 'closing');
 
-    const comfortInt = Math.round(snapshot.comfort);
-    this.comfortEl.textContent = `${comfortInt} %`;
-    this.comfortEl.style.color =
-      comfortInt >= 80 ? '#86efac' : comfortInt >= 50 ? '#fcd34d' : '#fca5a5';
-    this.passengersEl.textContent = String(snapshot.passengerCount);
-    this.scoreEl.textContent =
-      snapshot.violationsCount > 0
-        ? `${snapshot.driverScore} b. (${snapshot.violationsCount}×)`
-        : `${snapshot.driverScore} b.`;
-    this.scoreEl.style.color = snapshot.violationsCount > 0 ? '#fca5a5' : '#2dd4bf';
+    this.indSwitchBtn.classList.toggle(
+      'is-on',
+      Boolean(snapshot.upcomingSwitch && snapshot.upcomingSwitch.distanceMeters < 65)
+    );
+    this.indSwitchBtn.classList.toggle('is-warn', Boolean(snapshot.upcomingSwitch?.locked));
 
-    // 4. Collapsible utility controls
-    const isNav = snapshot.driveMode === 'navigation';
-    this.modeFreeBtn.style.borderColor = !isNav ? 'rgba(45, 212, 191, 0.7)' : 'rgba(148, 163, 184, 0.28)';
-    this.modeFreeBtn.style.background = !isNav ? 'rgba(13, 148, 136, 0.35)' : 'rgba(15, 23, 42, 0.78)';
-    this.modeNavBtn.style.borderColor = isNav ? 'rgba(45, 212, 191, 0.7)' : 'rgba(148, 163, 184, 0.28)';
-    this.modeNavBtn.style.background = isNav ? 'rgba(13, 148, 136, 0.35)' : 'rgba(15, 23, 42, 0.78)';
-    this.navPanelEl.style.display = isNav ? 'inline-flex' : 'none';
-    if (isNav && snapshot.navigationTarget && this.destSelectEl.value !== snapshot.navigationTarget) {
-      this.destSelectEl.value = snapshot.navigationTarget;
-    }
+    const cruiseSupported = snapshot.cruiseSupported ?? true;
+    this.indCruiseBtn.classList.toggle('is-disabled', !cruiseSupported);
+    this.indCruiseBtn.classList.toggle('is-on', Boolean(snapshot.cruiseControlActive));
 
-    const keyMap = this.keyBindings;
-    this.mapBtn.textContent = snapshot.minimapVisible
-      ? `Mapa ON (${formatKeyCodeLabel(keyMap.toggleMinimap)})`
-      : `Mapa OFF (${formatKeyCodeLabel(keyMap.toggleMinimap)})`;
-    this.timeBtn.textContent = `${ATMOSPHERE_PRESETS[snapshot.atmosphere].label} (${formatKeyCodeLabel(keyMap.cycleTimeOfDay)})`;
-    this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (${formatKeyCodeLabel(keyMap.cycleHeadlights)})`;
-    const camLabel =
+    this.indMirrorBtn.classList.toggle('is-on', Boolean(snapshot.mirrorActive));
+
+    const sandPct = Math.max(0, Math.min(1, snapshot.sandLevel01 ?? 1)) * 100;
+    this.sandFillEl.style.width = `${sandPct.toFixed(0)}%`;
+    this.indSandBtn.classList.toggle('is-on', Boolean(snapshot.sandingActive));
+    this.indSandBtn.classList.toggle('is-warn', Boolean(snapshot.wheelSlipActive));
+
+    const blinker = snapshot.blinkerState ?? 'none';
+    this.indBlinkerLeftBtn.classList.toggle('is-warn', blinker === 'left' || blinker === 'hazard');
+    this.indBlinkerRightBtn.classList.toggle('is-warn', blinker === 'right' || blinker === 'hazard');
+    this.indBlinkerHazardBtn.classList.toggle('is-warn', blinker === 'hazard');
+
+    const camShort =
       snapshot.cameraMode === 'cab'
-        ? 'Kabina řidiče'
+        ? 'Kabina'
         : snapshot.cameraMode === 'chase'
-          ? 'Sledovací kamera'
-          : 'Volná kamera';
-    this.metaStatusEl.textContent = `${camLabel} • ${GRAPHICS_PRESETS[snapshot.graphicsPreset].shortLabel} • Chunky: ${snapshot.loadedChunks}`;
-
-    for (const [gid, btn] of this.graphicsPresetButtons.entries()) {
-      const active = gid === snapshot.graphicsPreset;
-      btn.style.borderColor = active ? 'rgba(56, 189, 248, 0.85)' : 'rgba(148, 163, 184, 0.28)';
-      btn.style.background = active ? 'rgba(14, 116, 144, 0.4)' : 'rgba(15, 23, 42, 0.78)';
-      btn.style.color = active ? '#ffffff' : '#cbd5e1';
-    }
+          ? 'Vnější'
+          : 'Volná';
+    this.indCamBtn.textContent = `${camShort} [${formatKeyCodeLabel(this.keyBindings.toggleCamera)}]`;
 
     // 5. Touch controls live state sync
     if (this.touchMode) {
-      const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);
-      this.touchNotchEl.textContent =
-        notch.index === 0 ? '0 (Výběh)' : notch.code;
-      this.touchNotchEl.style.color =
-        notch.index > 0 ? '#4ade80' : notch.index < 0 ? '#fbbf24' : '#2dd4bf';
-
+      this.touchNotchEl.textContent = notch.index === 0 ? '0 (Výběh)' : notch.code;
       this.touchStopBtn.classList.toggle('is-engaged', snapshot.emergencyBrake);
-
       const doorsSub = this.touchDoorsBtn.querySelector('[data-role="touch-doors-sub"]');
-      if (snapshot.doorPhase === 'closing') {
-        this.touchDoorsBtn.style.background = 'rgba(245, 158, 11, 0.34)';
-        this.touchDoorsBtn.style.borderColor = 'rgba(251, 191, 36, 0.8)';
-        if (doorsSub) doorsSub.textContent = 'Zavírání';
-      } else if (snapshot.doorsOpen) {
-        this.touchDoorsBtn.style.background = 'rgba(22, 163, 74, 0.38)';
-        this.touchDoorsBtn.style.borderColor = 'rgba(74, 222, 128, 0.85)';
-        if (doorsSub) doorsSub.textContent = 'Otevřeno';
-      } else if (snapshot.stopCyclePhase === 'in_zone_ready') {
-        this.touchDoorsBtn.style.background = 'rgba(14, 116, 144, 0.45)';
-        this.touchDoorsBtn.style.borderColor = 'rgba(34, 211, 238, 0.85)';
-        if (doorsSub) doorsSub.textContent = 'Otevřít!';
-      } else {
-        this.touchDoorsBtn.style.background = 'rgba(15, 28, 42, 0.82)';
-        this.touchDoorsBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
-        if (doorsSub) doorsSub.textContent = 'Zavřeno';
+      if (doorsSub) {
+        doorsSub.textContent =
+          snapshot.doorPhase === 'closing'
+            ? 'Zavírání'
+            : snapshot.doorsOpen
+              ? 'Otevřeno'
+              : 'Zavřeno';
       }
-
       const switchSub = this.touchSwitchBtn.querySelector('[data-role="touch-switch-sub"]');
-      if (snapshot.upcomingSwitch) {
-        const arrow = formatSwitchDirectionArrow(snapshot.upcomingSwitch.direction);
-        if (switchSub) {
-          switchSub.textContent = `${arrow} ${Math.round(snapshot.upcomingSwitch.distanceMeters)}m`;
-        }
-        this.touchSwitchBtn.style.borderColor = snapshot.upcomingSwitch.locked
-          ? 'rgba(245, 158, 11, 0.7)'
-          : 'rgba(45, 212, 191, 0.7)';
-      } else {
-        if (switchSub) switchSub.textContent = 'Žádná';
-        this.touchSwitchBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
+      if (switchSub) {
+        switchSub.textContent = snapshot.upcomingSwitch
+          ? `${formatSwitchDirectionArrow(snapshot.upcomingSwitch.direction)} ${Math.round(snapshot.upcomingSwitch.distanceMeters)}m`
+          : 'Žádná';
       }
-
       const camSub = this.touchCamBtn.querySelector('[data-role="touch-cam-sub"]');
-      if (camSub) {
-        camSub.textContent =
-          snapshot.cameraMode === 'cab'
-            ? 'Kabina'
-            : snapshot.cameraMode === 'chase'
-              ? 'Sledovací'
-              : 'Volná';
-      }
+      if (camSub) camSub.textContent = camShort;
     }
   }
 
-  toggleDevOverlay(): boolean {
-    this.devOverlayVisible = !this.devOverlayVisible;
-    this.devOverlayEl.style.display = this.devOverlayVisible ? 'block' : 'none';
-    return this.devOverlayVisible;
-  }
-
-  isDevOverlayVisible(): boolean {
-    return this.devOverlayVisible;
-  }
-
-  setTouchMode(enabled: boolean): void {
-    this.touchMode = enabled;
-    this.touchToggleBtn.classList.toggle('is-active', enabled);
-    this.touchToggleBtn.style.display = this.isTouchCapableDevice || enabled ? 'inline-flex' : 'none';
-    this.helpTouchToggleBtn.textContent = enabled ? 'Dotyk ON' : 'Dotyk OFF';
-    this.touchDrivePadEl.style.display = enabled ? 'flex' : 'none';
-    this.touchActionPadEl.style.display = enabled ? 'flex' : 'none';
-  }
-
-  isTouchModeEnabled(): boolean {
-    return this.touchMode;
-  }
-
-  setVisible(show: boolean): void {
-    this.root.style.display = show ? 'block' : 'none';
+  setVisible(visible: boolean): void {
+    this.root.style.display = visible ? 'block' : 'none';
   }
 
   dispose(): void {
+    if (this.cleanCabToastTimer !== null) {
+      clearTimeout(this.cleanCabToastTimer);
+      this.cleanCabToastTimer = null;
+    }
     this.root.remove();
   }
 }
