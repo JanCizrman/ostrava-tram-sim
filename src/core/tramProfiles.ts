@@ -10,6 +10,8 @@ export interface TramLiverySpec {
   readonly showAccentStripe: boolean;
 }
 
+export type TramCabStyle = 'retro' | 'modern' | 'digital';
+
 export interface TramDriveProfile {
   readonly modelId: TramModelId;
   readonly displayName: string;
@@ -17,9 +19,20 @@ export interface TramDriveProfile {
   readonly capacity: number;
   readonly totalLengthMeters: number;
   readonly frontNoseOffsetMeters: number;
+  readonly hasCruiseControl: boolean;
+  readonly boardingDurationMultiplier: number;
+  readonly cabStyle: TramCabStyle;
+  readonly audioPitchMultiplier: number;
+  readonly shortSummary: string;
   readonly physicsOverrides: Partial<TramConfig>;
   readonly livery: TramLiverySpec;
 }
+
+export const SELECTABLE_3D_TRAM_MODELS: readonly TramModelId[] = [
+  't3_solo',
+  'vario_lf',
+  'stadler_nova',
+];
 
 export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
   t3_solo: {
@@ -29,6 +42,11 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     capacity: 110,
     totalLengthMeters: 15.1,
     frontNoseOffsetMeters: 7.55,
+    hasCruiseControl: false,
+    boardingDurationMultiplier: 1.35,
+    cabStyle: 'retro',
+    audioPitchMultiplier: 0.72,
+    shortSummary: 'Klasika DPO • retro pult, hlubší zvuk, vyšší schody, bez tempomatu',
     physicsOverrides: {
       maxForwardSpeed: 16.67, // 60 km/h
       maxAccel: 1.15,
@@ -52,6 +70,11 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     capacity: 220,
     totalLengthMeters: 26.0,
     frontNoseOffsetMeters: 13.0,
+    hasCruiseControl: false,
+    boardingDurationMultiplier: 1.3,
+    cabStyle: 'retro',
+    audioPitchMultiplier: 0.72,
+    shortSummary: 'Dvojice T3 • klasický pult, bez tempomatu',
     physicsOverrides: {
       maxForwardSpeed: 16.11, // 58 km/h
       maxAccel: 1.05,
@@ -75,6 +98,11 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     capacity: 160,
     totalLengthMeters: 15.1,
     frontNoseOffsetMeters: 7.55,
+    hasCruiseControl: true,
+    boardingDurationMultiplier: 1.0,
+    cabStyle: 'modern',
+    audioPitchMultiplier: 0.92,
+    shortSummary: 'Modernizovaný vůz • vyvážený tah, tempomat [T]',
     physicsOverrides: {
       maxForwardSpeed: 18.06, // 65 km/h
       maxAccel: 1.25,
@@ -98,6 +126,11 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     capacity: 210,
     totalLengthMeters: 23.2,
     frontNoseOffsetMeters: 11.6,
+    hasCruiseControl: true,
+    boardingDurationMultiplier: 0.78,
+    cabStyle: 'digital',
+    audioPitchMultiplier: 1.0,
+    shortSummary: 'Nízkopodlažní kloubová • rychlý nástup, digitální kabina, tempomat [T]',
     physicsOverrides: {
       maxForwardSpeed: 19.44, // 70 km/h
       maxAccel: 1.35,

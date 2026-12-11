@@ -10,6 +10,7 @@ import type {
 } from './dispecer/types.ts';
 import type { GraphicsPresetId } from './graphicsPresets.ts';
 import type { AtmosphereId, TimeOfDay } from './lightingPresets.ts';
+import type { DriverReportGrade, SavedLineRecord } from './driverReport.ts';
 
 export const SAVE_STORAGE_KEY = 'ostrava_tram_sim_save_v1';
 export const SAVE_FORMAT_VERSION = 1 as const;
@@ -26,6 +27,9 @@ export interface SavedUserSettings {
   readonly masterVolume: number;
   readonly graphicsPreset?: GraphicsPresetId;
   readonly atmosphere?: AtmosphereId;
+  readonly selectedTramModel?: TramModelId;
+  readonly realismMode?: 'standard' | 'simulation';
+  readonly dynamicTimeOfDay?: boolean;
 }
 
 export interface OstravaSaveData {
@@ -33,6 +37,7 @@ export interface OstravaSaveData {
   readonly savedAtIso: string;
   readonly dispecer: DispecerSavedState | null;
   readonly best3DScore: number;
+  readonly lineRecords?: Record<string, SavedLineRecord>;
   readonly settings: SavedUserSettings;
 }
 
@@ -330,12 +335,53 @@ export function parseSaveData(raw: string | null): OstravaSaveData | null {
     ? (rawAtmosphere as AtmosphereId)
     : undefined;
 
+  const rawSelectedTram = parsed.settings.selectedTramModel;
+  const selectedTramModel = VALID_MODELS.has(rawSelectedTram as TramModelId)
+    ? (rawSelectedTram as TramModelId)
+    : undefined;
+
+  const rawRealism = parsed.settings.realismMode;
+  const realismMode =
+    rawRealism === 'standard' || rawRealism === 'simulation' ? rawRealism : undefined;
+
+  const rawDynamicTime = parsed.settings.dynamicTimeOfDay;
+  const dynamicTimeOfDay = typeof rawDynamicTime === 'boolean' ? rawDynamicTime : undefined;
+
+  const VALID_GRADES = new Set<DriverReportGrade>(['A', 'B', 'C', 'D', 'E', 'F']);
+  let lineRecords: Record<string, SavedLineRecord> | undefined;
+  if (isPlainRecord(parsed.lineRecords)) {
+    const out: Record<string, SavedLineRecord> = {};
+    for (const [lid, rec] of Object.entries(parsed.lineRecords)) {
+      if (
+        isPlainRecord(rec) &&
+        typeof rec.lineId === 'string' &&
+        VALID_GRADES.has(rec.bestGrade as DriverReportGrade) &&
+        isFiniteNumber(rec.bestScore) &&
+        VALID_MODELS.has(rec.tramModelId as TramModelId)
+      ) {
+        out[lid] = {
+          lineId: rec.lineId,
+          bestGrade: rec.bestGrade as DriverReportGrade,
+          bestScore: Math.max(0, Math.min(100, Math.round(rec.bestScore))),
+          tramModelId: rec.tramModelId as TramModelId,
+          updatedAtIso: typeof rec.updatedAtIso === 'string' ? rec.updatedAtIso : new Date(0).toISOString(),
+        };
+      }
+    }
+    if (Object.keys(out).length > 0) {
+      lineRecords = out;
+    }
+  }
+
   const settings: SavedUserSettings = {
     touchMode: rawTouch,
     timeOfDay: rawTimeOfDay as TimeOfDay,
     masterVolume: Math.max(0, Math.min(1, parsed.settings.masterVolume)),
     ...(graphicsPreset !== undefined ? { graphicsPreset } : {}),
     ...(atmosphere !== undefined ? { atmosphere } : {}),
+    ...(selectedTramModel !== undefined ? { selectedTramModel } : {}),
+    ...(realismMode !== undefined ? { realismMode } : {}),
+    ...(dynamicTimeOfDay !== undefined ? { dynamicTimeOfDay } : {}),
   };
 
   return {
@@ -343,6 +389,7 @@ export function parseSaveData(raw: string | null): OstravaSaveData | null {
     savedAtIso: typeof parsed.savedAtIso === 'string' ? parsed.savedAtIso : new Date(0).toISOString(),
     dispecer,
     best3DScore: Math.max(0, Math.round(parsed.best3DScore)),
+    ...(lineRecords !== undefined ? { lineRecords } : {}),
     settings,
   };
 }

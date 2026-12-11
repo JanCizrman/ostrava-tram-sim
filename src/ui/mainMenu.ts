@@ -4,6 +4,8 @@ import {
   GRAPHICS_PRESETS,
   KEY_ACTION_DEFINITIONS,
   LIGHTING_PRESETS,
+  SELECTABLE_3D_TRAM_MODELS,
+  TRAM_DRIVE_PROFILES,
   assignKeyBinding,
   formatCzkAmount,
   formatKeyCodeLabel,
@@ -13,8 +15,10 @@ import {
   type GraphicsPresetId,
   type KeyActionId,
   type KeyBindingMap,
+  type SavedLineRecord,
   type SavedProgressSummary,
   type TimeOfDay,
+  type TramModelId,
 } from '../core/index.ts';
 
 export type MainMenuTab = 'modes' | 'controls' | 'tutorial' | 'settings';
@@ -25,12 +29,14 @@ export interface MainMenuStartSelection {
   readonly direction: DpoLineDirection;
   readonly timeOfDay: TimeOfDay;
   readonly driveMode: MenuDriveMode;
+  readonly tramModelId: TramModelId;
 }
 
 export interface MainMenuCallbacks {
   readonly onStartShift: (selection: MainMenuStartSelection) => void;
   readonly onStartDispecer: () => void;
   readonly onResume: () => void;
+  readonly onFinishShift?: () => void;
   readonly onSelectTimeOfDay: (time: TimeOfDay) => void;
   readonly onSelectGraphicsPreset?: (preset: GraphicsPresetId) => void;
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
@@ -44,6 +50,8 @@ export interface MainMenuInitialState {
   readonly volume01: number;
   readonly timeOfDay?: TimeOfDay;
   readonly graphicsPreset?: GraphicsPresetId;
+  readonly selectedTramModel?: TramModelId;
+  readonly lineRecords?: Record<string, SavedLineRecord>;
   readonly savedProgress?: SavedProgressSummary;
 }
 
@@ -87,6 +95,8 @@ export class MainMenu {
   private readonly tabButtons = new Map<MainMenuTab, HTMLButtonElement>();
   private readonly tabPanels = new Map<MainMenuTab, HTMLElement>();
   private readonly lineCardsEl: HTMLElement;
+  private readonly tramCardsEl: HTMLElement;
+  private readonly lineRecordBadgeEl: HTMLElement;
   private readonly stopsListEl: HTMLElement;
   private readonly dirForwardBtn: HTMLButtonElement;
   private readonly dirReverseBtn: HTMLButtonElement;
@@ -100,6 +110,7 @@ export class MainMenu {
   private readonly bestScoreBadgeEl: HTMLElement;
   private readonly resetConfirmModalEl: HTMLElement;
   private readonly resumeBtn: HTMLButtonElement;
+  private readonly finishShiftBtn: HTMLButtonElement;
   private readonly keybindRowsEl: HTMLElement;
   private readonly keybindNoticeEl: HTMLElement;
   private readonly resetKeybindsBtn: HTMLButtonElement;
@@ -112,6 +123,8 @@ export class MainMenu {
   private readonly callbacks: MainMenuCallbacks;
   private activeTab: MainMenuTab = 'modes';
   private selectedLineId = '1';
+  private selectedTramModel: TramModelId;
+  private lineRecords: Record<string, SavedLineRecord>;
   private selectedDirection: DpoLineDirection = 'forward';
   private selectedDriveMode: MenuDriveMode = 'navigation';
   private selectedTime: TimeOfDay;
@@ -131,6 +144,8 @@ export class MainMenu {
     this.keyBindings = { ...initial.keyBindings };
     this.selectedTime = initial.timeOfDay ?? 'day';
     this.selectedGraphicsPreset = initial.graphicsPreset ?? 'high';
+    this.selectedTramModel = initial.selectedTramModel ?? 'stadler_nova';
+    this.lineRecords = initial.lineRecords ? { ...initial.lineRecords } : {};
     this.savedProgress = initial.savedProgress ?? {
       hasDispecerSave: false,
       budgetCzk: 0,
@@ -163,6 +178,7 @@ export class MainMenu {
             <h1 style="margin:2px 0 0;font-size:1.3rem;font-weight:800;color:#f8fafc;">Hlavní menu • Stadler Tango NF2 „nOVA“</h1>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" data-role="menu-finish-shift" style="display:none;cursor:pointer;padding:7px 12px;border-radius:9px;font-size:0.78rem;font-weight:700;border:1px solid rgba(250,204,21,0.55);background:rgba(161,98,7,0.32);color:#fef08a;">Ukončit směnu (Karta řidiče)</button>
             <button type="button" data-role="menu-resume" style="display:none;cursor:pointer;padding:7px 14px;border-radius:9px;font-size:0.82rem;font-weight:700;border:1px solid rgba(74,222,128,0.6);background:rgba(22,163,74,0.28);color:#dcfce7;">Pokračovat v jízdě (Esc)</button>
             <span style="padding:4px 10px;border-radius:999px;font-size:0.72rem;font-weight:700;background:rgba(0,153,184,0.22);border:1px solid rgba(56,189,248,0.45);color:#7dd3fc;">DPO Ostrava</span>
           </div>
@@ -192,6 +208,14 @@ export class MainMenu {
                 </div>
 
                 <div data-role="line-cards" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;"></div>
+
+                <div style="margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
+                    <span style="font-size:0.71rem;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;">Výběr vozu DPO</span>
+                    <span data-role="line-record-badge" style="display:none;padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:800;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.45);color:#6ee7b7;"></span>
+                  </div>
+                  <div data-role="tram-cards" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;"></div>
+                </div>
 
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:9px 11px;border-radius:9px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.2);margin-bottom:10px;">
                   <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
@@ -398,6 +422,8 @@ export class MainMenu {
     }
 
     this.lineCardsEl = this.backdrop.querySelector('[data-role="line-cards"]')!;
+    this.tramCardsEl = this.backdrop.querySelector('[data-role="tram-cards"]')!;
+    this.lineRecordBadgeEl = this.backdrop.querySelector('[data-role="line-record-badge"]')!;
     this.stopsListEl = this.backdrop.querySelector('[data-role="stops-list"]')!;
     this.dirForwardBtn = this.backdrop.querySelector('[data-role="dir-forward"]')!;
     this.dirReverseBtn = this.backdrop.querySelector('[data-role="dir-reverse"]')!;
@@ -410,6 +436,7 @@ export class MainMenu {
     this.bestScoreBadgeEl = this.backdrop.querySelector('[data-role="menu-best-score"]')!;
     this.resetConfirmModalEl = this.backdrop.querySelector('[data-role="menu-reset-confirm"]')!;
     this.resumeBtn = this.backdrop.querySelector('[data-role="menu-resume"]')!;
+    this.finishShiftBtn = this.backdrop.querySelector('[data-role="menu-finish-shift"]')!;
     this.keybindRowsEl = this.backdrop.querySelector('[data-role="keybind-rows"]')!;
     this.keybindNoticeEl = this.backdrop.querySelector('[data-role="keybind-notice"]')!;
     this.resetKeybindsBtn = this.backdrop.querySelector('[data-role="reset-keybinds"]')!;
@@ -465,6 +492,7 @@ export class MainMenu {
         direction: this.selectedDirection,
         timeOfDay: this.selectedTime,
         driveMode: this.selectedDriveMode,
+        tramModelId: this.selectedTramModel,
       });
     });
 
@@ -492,6 +520,10 @@ export class MainMenu {
     this.resumeBtn.addEventListener('click', () => {
       this.setVisible(false);
       this.callbacks.onResume();
+    });
+    this.finishShiftBtn.addEventListener('click', () => {
+      this.setVisible(false);
+      this.callbacks.onFinishShift?.();
     });
 
     this.resetKeybindsBtn.addEventListener('click', () => {
@@ -629,6 +661,12 @@ export class MainMenu {
   markStarted(): void {
     this.hasStartedOnce = true;
     this.resumeBtn.style.display = 'inline-block';
+    this.finishShiftBtn.style.display = 'inline-block';
+  }
+
+  setLineRecords(records: Record<string, SavedLineRecord>): void {
+    this.lineRecords = { ...records };
+    this.renderModesTab();
   }
 
   setSavedProgress(summary: SavedProgressSummary): void {
@@ -691,6 +729,56 @@ export class MainMenu {
         this.renderModesTab();
       });
       this.lineCardsEl.appendChild(btn);
+    }
+
+    // 3D Tram Model Selector
+    this.tramCardsEl.innerHTML = '';
+    for (const modelId of SELECTABLE_3D_TRAM_MODELS) {
+      const prof = TRAM_DRIVE_PROFILES[modelId];
+      const active = modelId === this.selectedTramModel;
+      const swatchHex = `#${prof.livery.bodyHex.toString(16).padStart(6, '0')}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-tram-model', modelId);
+      btn.style.cssText = [
+        'cursor:pointer',
+        'text-align:left',
+        'padding:8px 9px',
+        'border-radius:9px',
+        `border:1px solid ${active ? 'rgba(45,212,191,0.9)' : 'rgba(148,163,184,0.22)'}`,
+        `background:${active ? 'rgba(13,148,136,0.28)' : 'rgba(15,23,42,0.72)'}`,
+        'color:#f8fafc',
+        'display:flex',
+        'flex-direction:column',
+        'gap:4px',
+      ].join(';');
+      btn.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+          <span style="font-size:0.76rem;font-weight:800;color:#f8fafc;">${prof.displayName}</span>
+          <span style="width:11px;height:11px;border-radius:3px;background:${swatchHex};border:1px solid rgba(255,255,255,0.45);flex-shrink:0;"></span>
+        </div>
+        <div style="font-size:0.65rem;line-height:1.3;color:#cbd5e1;">${prof.shortSummary}</div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:auto;">
+          <span style="padding:1px 5px;border-radius:4px;font-size:0.62rem;font-weight:800;background:${
+            prof.hasCruiseControl ? 'rgba(56,189,248,0.22)' : 'rgba(148,163,184,0.18)'
+          };color:${prof.hasCruiseControl ? '#7dd3fc' : '#94a3b8'};">${
+            prof.hasCruiseControl ? 'Tempomat [T]' : 'Bez tempomatu'
+          }</span>
+        </div>
+      `;
+      btn.addEventListener('click', () => {
+        this.selectedTramModel = modelId;
+        this.renderModesTab();
+      });
+      this.tramCardsEl.appendChild(btn);
+    }
+
+    const rec = this.lineRecords[this.selectedLineId];
+    if (rec) {
+      this.lineRecordBadgeEl.style.display = 'inline-block';
+      this.lineRecordBadgeEl.textContent = `Rekord linky: ${rec.bestGrade} (${rec.bestScore}/100)`;
+    } else {
+      this.lineRecordBadgeEl.style.display = 'none';
     }
 
     const activeLine = DPO_LINES.find((l) => l.id === this.selectedLineId) ?? DPO_LINES[1];

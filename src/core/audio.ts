@@ -85,6 +85,7 @@ export class TramAudioEngine {
   private squealGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
+  private vehiclePitchMultiplier = 1.0;
   private lastAnnouncedStopKey = '';
   private speechTimerId: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
@@ -110,6 +111,10 @@ export class TramAudioEngine {
 
   getMasterVolume(): number {
     return this.masterVolume;
+  }
+
+  setVehiclePitchMultiplier(multiplier: number): void {
+    this.vehiclePitchMultiplier = Math.max(0.5, Math.min(1.4, multiplier));
   }
 
   setMasterVolume(volume01: number): void {
@@ -677,11 +682,19 @@ export class TramAudioEngine {
       const now = this.ctx.currentTime;
       const absSpeed = Math.abs(params.speedMs);
 
-      // Inverter tone modulated by speed + effort
+      // Inverter tone modulated by speed + effort + vehicle profile pitch
       if (this.tractionOscA && this.tractionOscB && this.tractionGain) {
         const tSpec = computeTractionFreqHz(params.speedMs, params.controller);
-        this.tractionOscA.frequency.setTargetAtTime(tSpec.freqA, now, 0.06);
-        this.tractionOscB.frequency.setTargetAtTime(tSpec.freqB, now, 0.06);
+        this.tractionOscA.frequency.setTargetAtTime(
+          tSpec.freqA * this.vehiclePitchMultiplier,
+          now,
+          0.06
+        );
+        this.tractionOscB.frequency.setTargetAtTime(
+          tSpec.freqB * this.vehiclePitchMultiplier,
+          now,
+          0.06
+        );
         const targetGain =
           tSpec.gain > 0 ? Math.min(0.16, tSpec.gain + (params.braking ? 0.03 : 0)) : 0;
         this.tractionGain.gain.setTargetAtTime(targetGain, now, 0.08);

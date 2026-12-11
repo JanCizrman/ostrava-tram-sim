@@ -6,6 +6,7 @@ import {
   type ArticulatedPose,
   type DoorPhase,
   type HeadlightMode,
+  type TramCabStyle,
   type TramModelId,
   type UpcomingTramSignal,
 } from '../core/index.ts';
@@ -129,6 +130,7 @@ export class StadlerTangoNF2 {
 
   private headlightMode: HeadlightMode = 'low';
   private nightFactor = 0;
+  private cabStyle: TramCabStyle = 'digital';
   private activeLineNumber = '1';
   private activeDestination = 'Dubina';
 
@@ -810,9 +812,11 @@ export class StadlerTangoNF2 {
     this.lastDashDrawMs = now;
 
     const ctx = this.cabDashCtx;
-    ctx.fillStyle = '#070b14';
+    const isRetro = this.cabStyle === 'retro';
+    const isModern = this.cabStyle === 'modern';
+    ctx.fillStyle = isRetro ? '#1a1917' : isModern ? '#0b1526' : '#070b14';
     ctx.fillRect(0, 0, 512, 192);
-    ctx.strokeStyle = '#1e293b';
+    ctx.strokeStyle = isRetro ? '#92400e' : isModern ? '#0284c7' : '#1e293b';
     ctx.lineWidth = 4;
     ctx.strokeRect(2, 2, 508, 188);
 
@@ -822,33 +826,45 @@ export class StadlerTangoNF2 {
     const startA = Math.PI * 0.75;
     const sweepA = Math.PI * 1.5;
 
-    ctx.beginPath();
-    ctx.arc(dialX, dialY, dialR, startA, startA + sweepA);
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 10;
-    ctx.stroke();
+    if (isRetro) {
+      ctx.beginPath();
+      ctx.arc(dialX, dialY, dialR + 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fef3c7';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#78716c';
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(dialX, dialY, dialR, startA, startA + sweepA);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+    }
 
     const frac = Math.max(0, Math.min(1, state.speedKmh / 80));
-    ctx.beginPath();
-    ctx.arc(dialX, dialY, dialR, startA, startA + sweepA * frac);
-    ctx.strokeStyle = state.overspeed ? '#ef4444' : '#38bdf8';
-    ctx.lineWidth = 10;
-    ctx.stroke();
+    if (!isRetro) {
+      ctx.beginPath();
+      ctx.arc(dialX, dialY, dialR, startA, startA + sweepA * frac);
+      ctx.strokeStyle = state.overspeed ? '#ef4444' : isModern ? '#38bdf8' : '#2dd4bf';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+    }
 
     const needleA = startA + sweepA * frac;
     ctx.beginPath();
     ctx.moveTo(dialX, dialY);
     ctx.lineTo(dialX + Math.cos(needleA) * (dialR - 8), dialY + Math.sin(needleA) * (dialR - 8));
-    ctx.strokeStyle = '#f97316';
+    ctx.strokeStyle = isRetro ? '#dc2626' : '#f97316';
     ctx.lineWidth = 3.5;
     ctx.stroke();
 
-    ctx.fillStyle = state.overspeed ? '#f87171' : '#f8fafc';
+    ctx.fillStyle = state.overspeed ? '#ef4444' : isRetro ? '#1c1917' : '#f8fafc';
     ctx.font = 'bold 34px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(Math.round(state.speedKmh)), dialX, dialY + 4);
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = isRetro ? '#57534e' : '#94a3b8';
     ctx.font = 'bold 12px system-ui, sans-serif';
     ctx.fillText('km/h', dialX, dialY + 30);
 
@@ -1053,6 +1069,7 @@ export class StadlerTangoNF2 {
 
   setTramProfile(modelId: TramModelId): void {
     const profile = getTramDriveProfile(modelId);
+    this.cabStyle = profile.cabStyle;
     const { livery } = profile;
     this.bodyMat.color.setHex(livery.bodyHex);
     this.upperBodyMat.color.setHex(livery.upperHex);

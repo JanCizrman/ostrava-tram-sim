@@ -30,4 +30,5 @@ export * from './platformSpawn.ts';
 export * from './saveManager.ts';
 export * from './audio.ts';
 export * from './hazards.ts';
+export * from './driverReport.ts';
 export * from './dispecer/index.ts';

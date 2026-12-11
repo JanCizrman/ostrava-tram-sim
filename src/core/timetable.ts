@@ -127,7 +127,7 @@ export function classifyScheduleDeviation(deviationSec: number): ScheduleStatusC
 
 export class ShiftTimetable {
   lineLabel: string;
-  private readonly boardingDurationSec: number;
+  private boardingDurationSec: number;
 
   private elapsedShiftSec = 0;
   private doorPhase: DoorPhase = 'closed';
@@ -164,6 +164,12 @@ export class ShiftTimetable {
     this.boardingDurationSec = options.boardingDurationSec ?? DEFAULT_BOARDING_DURATION_SEC;
     this.boardingTotalSec = this.boardingDurationSec;
     this.passengerCount = options.initialPassengers ?? 28;
+  }
+
+  setBoardingDurationMultiplier(multiplier: number): void {
+    const clamped = Math.max(0.5, Math.min(2.0, multiplier));
+    this.boardingDurationSec = DEFAULT_BOARDING_DURATION_SEC * clamped;
+    this.boardingTotalSec = this.boardingDurationSec;
   }
 
   resetShift(

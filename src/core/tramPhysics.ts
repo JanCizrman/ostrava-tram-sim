@@ -75,6 +75,7 @@ export interface TramState {
   readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
+  readonly cruiseActive?: boolean;
 }
 
 export interface TramControls {
@@ -82,6 +83,7 @@ export interface TramControls {
   readonly brakeOrReverse: boolean;
   readonly emergencyBrake: boolean;
   readonly targetController?: number;
+  readonly cruiseControlTargetMs?: number | null;
   readonly allowReverse?: boolean;
   readonly doorsOpen?: boolean;
   readonly passengerCount?: number;
@@ -193,6 +195,24 @@ export interface TramMotionStep {
   readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
+  readonly cruiseActive?: boolean;
+}
+
+export function computeCruiseControllerTarget(
+  currentSpeedMs: number,
+  targetSpeedMs: number
+): number {
+  if (targetSpeedMs <= 0.2) {
+    return 0;
+  }
+  const error = targetSpeedMs - currentSpeedMs;
+  if (error <= -0.35) {
+    return 0;
+  }
+  if (error <= 0.05) {
+    return 0.08;
+  }
+  return Math.max(0.08, Math.min(0.85, 0.14 + error * 0.42));
 }
 
 export function stepTramSpeed(
@@ -235,10 +255,31 @@ export function stepTramSpeed(
   const emergency = controls.emergencyBrake;
   let magneticBrakeActive = false;
 
-  const hasSteppedTarget = controls.targetController !== undefined;
-  const clampedTarget = hasSteppedTarget
+  const rawHasSteppedTarget = controls.targetController !== undefined;
+  const rawClampedTarget = rawHasSteppedTarget
     ? Math.max(-1, Math.min(1, controls.targetController!))
     : 0;
+  const userBraking =
+    emergency ||
+    controls.brakeOrReverse ||
+    (rawHasSteppedTarget && rawClampedTarget < -0.02);
+
+  let cruiseActive = false;
+  let hasSteppedTarget = rawHasSteppedTarget;
+  let clampedTarget = rawClampedTarget;
+
+  if (
+    controls.cruiseControlTargetMs !== undefined &&
+    controls.cruiseControlTargetMs !== null &&
+    Number.isFinite(controls.cruiseControlTargetMs) &&
+    !userBraking &&
+    !controls.doorsOpen
+  ) {
+    const cruiseTargetMs = Math.max(0, Math.min(cfg.maxForwardSpeed, controls.cruiseControlTargetMs));
+    clampedTarget = computeCruiseControllerTarget(currentSpeed, cruiseTargetMs);
+    hasSteppedTarget = true;
+    cruiseActive = true;
+  }
 
   // 1. Update tram controller lever (-1..+1)
   if (emergency) {
@@ -446,6 +487,7 @@ export function stepTramSpeed(
     magneticBrakeActive,
     braking,
     emergencyBrake: emergency,
+    cruiseActive,
   };
 }
 
