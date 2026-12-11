@@ -15,6 +15,8 @@ export interface TramDriveProfile {
   readonly displayName: string;
   readonly footerLabel: string;
   readonly capacity: number;
+  readonly totalLengthMeters: number;
+  readonly frontNoseOffsetMeters: number;
   readonly physicsOverrides: Partial<TramConfig>;
   readonly livery: TramLiverySpec;
 }
@@ -25,6 +27,8 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     displayName: 'Tatra T3',
     footerLabel: 'DPO OSTRAVA • Tatra T3',
     capacity: 110,
+    totalLengthMeters: 15.1,
+    frontNoseOffsetMeters: 7.55,
     physicsOverrides: {
       maxForwardSpeed: 16.67, // 60 km/h
       maxAccel: 1.15,
@@ -46,6 +50,8 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     displayName: 'Tatra T3 + T3',
     footerLabel: 'DPO OSTRAVA • Tatra T3 + T3',
     capacity: 220,
+    totalLengthMeters: 26.0,
+    frontNoseOffsetMeters: 13.0,
     physicsOverrides: {
       maxForwardSpeed: 16.11, // 58 km/h
       maxAccel: 1.05,
@@ -67,6 +73,8 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     displayName: 'VarioLF',
     footerLabel: 'DPO OSTRAVA • VarioLF',
     capacity: 160,
+    totalLengthMeters: 15.1,
+    frontNoseOffsetMeters: 7.55,
     physicsOverrides: {
       maxForwardSpeed: 18.06, // 65 km/h
       maxAccel: 1.25,
@@ -88,6 +96,8 @@ export const TRAM_DRIVE_PROFILES: Record<TramModelId, TramDriveProfile> = {
     displayName: 'Stadler Tango NF2',
     footerLabel: 'DPO OSTRAVA • Stadler Tango NF2',
     capacity: 210,
+    totalLengthMeters: 23.2,
+    frontNoseOffsetMeters: 11.6,
     physicsOverrides: {
       maxForwardSpeed: 19.44, // 70 km/h
       maxAccel: 1.35,

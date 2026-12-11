@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { OsmBuilding, OsmChunk, OsmRoad, OsmStop, OsmTrack } from '../world/osmTypes.ts';
 import {
   computeCatenaryPoles,
@@ -9,79 +10,118 @@ import {
   type PlacedCatenaryPole,
   type PlacedPlatform,
 } from '../world/stopPlacement.ts';
+import { getSharedTextureLibrary } from './textures.ts';
 
 const TRACK_GAUGE = 1.435;
 const HALF_GAUGE = TRACK_GAUGE * 0.5;
 const SLEEPER_SPACING = 0.68;
 
+const texLib = getSharedTextureLibrary();
+
 // Shared materials per renderer lifetime so chunk unload never breaks other chunks
 const sharedMaterials = {
   ballast: new THREE.MeshStandardMaterial({
-    color: 0x5d574f,
-    roughness: 0.96,
+    color: 0xffffff,
+    map: texLib.ballast.map,
+    normalMap: texLib.ballast.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: texLib.ballast.roughnessMap,
+    roughness: 0.94,
     metalness: 0.04,
   }),
   rail: new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.34,
-    metalness: 0.86,
+    color: 0xe2e8f0,
+    map: texLib.rail.map,
+    roughnessMap: texLib.rail.roughnessMap,
+    roughness: 0.3,
+    metalness: 0.9,
   }),
   sleeper: new THREE.MeshStandardMaterial({
     color: 0x7c7870,
-    roughness: 0.9,
-    metalness: 0.05,
+    roughness: 0.88,
+    metalness: 0.06,
   }),
   roadAsphalt: new THREE.MeshStandardMaterial({
-    color: 0x333a45,
-    roughness: 0.9,
-    metalness: 0.04,
+    color: 0xd0d5dd,
+    map: texLib.asphalt.map,
+    normalMap: texLib.asphalt.normalMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughnessMap: texLib.asphalt.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.05,
   }),
   roadSidewalk: new THREE.MeshStandardMaterial({
-    color: 0x878d96,
-    roughness: 0.94,
+    color: 0xe5e7eb,
+    map: texLib.sidewalk.map,
+    normalMap: texLib.sidewalk.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: texLib.sidewalk.roughnessMap,
+    roughness: 0.9,
     metalness: 0.02,
   }),
   roadPedestrian: new THREE.MeshStandardMaterial({
-    color: 0x767c85,
-    roughness: 0.92,
+    color: 0xcbd5e1,
+    map: texLib.sidewalk.map,
+    normalMap: texLib.sidewalk.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: texLib.sidewalk.roughnessMap,
+    roughness: 0.88,
     metalness: 0.03,
   }),
   laneMarking: new THREE.MeshStandardMaterial({
-    color: 0xdbe4ee,
-    roughness: 0.85,
+    color: 0xe2e8f0,
+    roughness: 0.78,
     metalness: 0.02,
   }),
-  building: new THREE.MeshStandardMaterial({
+  buildingWalls: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
     vertexColors: true,
-    roughness: 0.82,
+    map: texLib.buildingFacade.map,
+    normalMap: texLib.buildingFacade.normalMap,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: texLib.buildingFacade.roughnessMap,
+    roughness: 0.84,
     metalness: 0.08,
-    emissive: 0x1e1b14,
+    emissive: 0xffe4a0,
+    emissiveMap: texLib.buildingFacade.emissiveMap ?? null,
     emissiveIntensity: 0.0,
   }),
-  buildingEdge: new THREE.LineBasicMaterial({
-    color: 0x1e293b,
-    transparent: true,
-    opacity: 0.28,
+  buildingRoofs: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: texLib.buildingRoof.map,
+    normalMap: texLib.buildingRoof.normalMap,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughnessMap: texLib.buildingRoof.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.05,
   }),
   platform: new THREE.MeshStandardMaterial({
-    color: 0x9ca3af,
-    roughness: 0.85,
+    color: 0xe5e7eb,
+    map: texLib.platformTile.map,
+    normalMap: texLib.platformTile.normalMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughnessMap: texLib.platformTile.roughnessMap,
+    roughness: 0.84,
     metalness: 0.05,
   }),
   platformEdge: new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    roughness: 0.72,
-    metalness: 0.05,
+    color: 0xffffff,
+    map: texLib.platformYellow.map,
+    normalMap: texLib.platformYellow.normalMap,
+    roughnessMap: texLib.platformYellow.roughnessMap,
+    roughness: 0.68,
+    metalness: 0.06,
   }),
   shelterAccent: new THREE.MeshStandardMaterial({
     color: 0x0099b8,
-    roughness: 0.4,
-    metalness: 0.35,
+    roughness: 0.35,
+    metalness: 0.45,
   }),
   shelterGlass: new THREE.MeshStandardMaterial({
     color: 0x93c5fd,
-    roughness: 0.15,
-    metalness: 0.2,
+    roughness: 0.12,
+    metalness: 0.25,
     transparent: true,
     opacity: 0.45,
     emissive: 0xfef3c7,
@@ -89,28 +129,65 @@ const sharedMaterials = {
   }),
   catenaryPole: new THREE.MeshStandardMaterial({
     color: 0x475569,
-    roughness: 0.52,
-    metalness: 0.55,
+    roughness: 0.48,
+    metalness: 0.6,
   }),
   catenaryWire: new THREE.MeshStandardMaterial({
     color: 0x1e293b,
-    roughness: 0.4,
-    metalness: 0.7,
+    roughness: 0.38,
+    metalness: 0.75,
     side: THREE.DoubleSide,
   }),
   streetLampBulb: new THREE.MeshStandardMaterial({
     color: 0xfef3c7,
     emissive: 0xfde047,
-    emissiveIntensity: 0.1,
-    roughness: 0.25,
+    emissiveIntensity: 0.15,
+    roughness: 0.22,
+  }),
+  treeTrunk: new THREE.MeshStandardMaterial({
+    color: 0x5c4433,
+    roughness: 0.94,
+    metalness: 0.02,
+  }),
+  treeCrown: new THREE.MeshStandardMaterial({
+    color: 0x4d7c3f,
+    roughness: 0.88,
+    metalness: 0.02,
   }),
 };
 
 export function setChunkNightFactor(factor: number): void {
-  const n = Math.max(0, Math.min(1, factor));
-  sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 3.0;
-  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.42;
-  sharedMaterials.building.emissiveIntensity = n * 0.35;
+  setChunkAtmosphere(factor, 0, 0);
+}
+
+export function setChunkAtmosphere(
+  nightFactor: number,
+  wetness = 0,
+  snowCover = 0
+): void {
+  const n = Math.max(0, Math.min(1, nightFactor));
+  const w = Math.max(0, Math.min(1, wetness));
+  const s = Math.max(0, Math.min(1, snowCover));
+
+  sharedMaterials.streetLampBulb.emissiveIntensity = 0.15 + n * 2.85;
+  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.55;
+  sharedMaterials.buildingWalls.emissiveIntensity = n * 1.45;
+
+  // Wetness makes asphalt, sidewalks, and platforms glossy
+  sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.54;
+  sharedMaterials.roadSidewalk.roughness = 0.9 - w * 0.5;
+  sharedMaterials.roadPedestrian.roughness = 0.88 - w * 0.48;
+  sharedMaterials.platform.roughness = 0.84 - w * 0.46;
+
+  // Winter snow cover on roofs, ballast, sidewalks, and tree crowns
+  sharedMaterials.buildingRoofs.map = s > 0.5 ? texLib.snowRoof.map : texLib.buildingRoof.map;
+  sharedMaterials.buildingRoofs.roughness = s > 0.5 ? 0.72 : 0.88;
+  sharedMaterials.buildingRoofs.needsUpdate = true;
+
+  sharedMaterials.ballast.color.setHex(s > 0.5 ? 0xdbe5ef : 0xffffff);
+  sharedMaterials.roadSidewalk.color.setHex(s > 0.5 ? 0xf1f5f9 : 0xe5e7eb);
+  sharedMaterials.platform.color.setHex(s > 0.5 ? 0xf1f5f9 : 0xe5e7eb);
+  sharedMaterials.treeCrown.color.setHex(s > 0.5 ? 0xcfdce8 : 0x4d7c3f);
 }
 
 export interface RibbonSpec {
@@ -120,12 +197,15 @@ export interface RibbonSpec {
   readonly topY: number;
   readonly offsetLateral?: number;
   readonly includeBottom?: boolean;
+  readonly uvScaleU?: number;
+  readonly uvScaleV?: number;
 }
 
 export function appendBoxRibbon(
   positions: number[],
   normals: number[],
-  spec: RibbonSpec
+  spec: RibbonSpec,
+  uvs?: number[]
 ): void {
   const {
     points,
@@ -134,7 +214,12 @@ export function appendBoxRibbon(
     topY,
     offsetLateral = 0,
     includeBottom = false,
+    uvScaleU = 1 / (Math.max(0.1, halfWidth * 2)),
+    uvScaleV = 0.25,
   } = spec;
+
+  let accumV = 0;
+
   for (let i = 0; i < points.length - 1; i++) {
     const [ax, az] = points[i];
     const [bx, bz] = points[i + 1];
@@ -163,6 +248,12 @@ export function appendBoxRibbon(
     const brx = cxB + nx * halfWidth;
     const brz = czB + nz * halfWidth;
 
+    const v0 = accumV * uvScaleV;
+    const v1 = (accumV + len) * uvScaleV;
+    const uL = 0;
+    const uR = halfWidth * 2 * uvScaleU;
+    accumV += len;
+
     const pushTri = (
       x1: number,
       y1: number,
@@ -175,29 +266,37 @@ export function appendBoxRibbon(
       z3: number,
       unx: number,
       uny: number,
-      unz: number
+      unz: number,
+      uv1x: number,
+      uv1y: number,
+      uv2x: number,
+      uv2y: number,
+      uv3x: number,
+      uv3y: number
     ) => {
       positions.push(x1, y1, z1, x2, y2, z2, x3, y3, z3);
       normals.push(unx, uny, unz, unx, uny, unz, unx, uny, unz);
+      if (uvs) {
+        uvs.push(uv1x, uv1y, uv2x, uv2y, uv3x, uv3y);
+      }
     };
 
     // Top face (+Y, CCW viewed from above)
-    pushTri(alx, topY, alz, brx, topY, brz, blx, topY, blz, 0, 1, 0);
-    pushTri(alx, topY, alz, arx, topY, arz, brx, topY, brz, 0, 1, 0);
+    pushTri(alx, topY, alz, brx, topY, brz, blx, topY, blz, 0, 1, 0, uL, v0, uR, v1, uL, v1);
+    pushTri(alx, topY, alz, arx, topY, arz, brx, topY, brz, 0, 1, 0, uL, v0, uR, v0, uR, v1);
 
     if (includeBottom) {
-      // Bottom face (-Y, CCW viewed from below)
-      pushTri(alx, bottomY, alz, blx, bottomY, blz, brx, bottomY, brz, 0, -1, 0);
-      pushTri(alx, bottomY, alz, brx, bottomY, brz, arx, bottomY, arz, 0, -1, 0);
+      pushTri(alx, bottomY, alz, blx, bottomY, blz, brx, bottomY, brz, 0, -1, 0, uL, v0, uL, v1, uR, v1);
+      pushTri(alx, bottomY, alz, brx, bottomY, brz, arx, bottomY, arz, 0, -1, 0, uL, v0, uR, v1, uR, v0);
     }
 
     // Left side (-N)
-    pushTri(alx, bottomY, alz, blx, topY, blz, blx, bottomY, blz, -nx, 0, -nz);
-    pushTri(alx, bottomY, alz, alx, topY, alz, blx, topY, blz, -nx, 0, -nz);
+    pushTri(alx, bottomY, alz, blx, topY, blz, blx, bottomY, blz, -nx, 0, -nz, 0, v0, 0.15, v1, 0, v1);
+    pushTri(alx, bottomY, alz, alx, topY, alz, blx, topY, blz, -nx, 0, -nz, 0, v0, 0.15, v0, 0.15, v1);
 
     // Right side (+N)
-    pushTri(arx, bottomY, arz, brx, bottomY, brz, brx, topY, brz, nx, 0, nz);
-    pushTri(arx, bottomY, arz, brx, topY, brz, arx, topY, arz, nx, 0, nz);
+    pushTri(arx, bottomY, arz, brx, bottomY, brz, brx, topY, brz, nx, 0, nz, 0, v0, 0, v1, 0.15, v1);
+    pushTri(arx, bottomY, arz, brx, topY, brz, arx, topY, arz, nx, 0, nz, 0, v0, 0.15, v1, 0.15, v0);
   }
 }
 
@@ -208,7 +307,9 @@ function appendFlatDisc(
   cz: number,
   radius: number,
   y: number,
-  segments = 10
+  segments = 10,
+  uvs?: number[],
+  uvScale = 0.25
 ): void {
   for (let i = 0; i < segments; i++) {
     const a0 = (i / segments) * Math.PI * 2;
@@ -220,16 +321,33 @@ function appendFlatDisc(
     // CCW from +Y: (center, p1, p0)
     positions.push(cx, y, cz, x1, y, z1, x0, y, z0);
     normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+    if (uvs) {
+      uvs.push(
+        0.5,
+        0.5,
+        0.5 + Math.cos(a1) * radius * uvScale,
+        0.5 + Math.sin(a1) * radius * uvScale,
+        0.5 + Math.cos(a0) * radius * uvScale,
+        0.5 + Math.sin(a0) * radius * uvScale
+      );
+    }
   }
 }
 
-function makeGeometryFromBuffers(positions: number[], normals: number[]): THREE.BufferGeometry | null {
+function makeGeometryFromBuffers(
+  positions: number[],
+  normals: number[],
+  uvs?: number[]
+): THREE.BufferGeometry | null {
   if (positions.length === 0) {
     return null;
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  if (uvs && uvs.length === (positions.length / 3) * 2) {
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  }
   geom.computeBoundingSphere();
   return geom;
 }
@@ -241,31 +359,54 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
 
   const ballastPos: number[] = [];
   const ballastNorm: number[] = [];
+  const ballastUv: number[] = [];
   const railPos: number[] = [];
   const railNorm: number[] = [];
+  const railUv: number[] = [];
   const sleeperTransforms: { x: number; z: number; angle: number }[] = [];
 
   for (const track of tracks) {
-    appendBoxRibbon(ballastPos, ballastNorm, {
-      points: track.points,
-      halfWidth: 1.3,
-      bottomY: 0.0,
-      topY: 0.08,
-    });
-    appendBoxRibbon(railPos, railNorm, {
-      points: track.points,
-      halfWidth: 0.045,
-      bottomY: 0.08,
-      topY: 0.22,
-      offsetLateral: -HALF_GAUGE,
-    });
-    appendBoxRibbon(railPos, railNorm, {
-      points: track.points,
-      halfWidth: 0.045,
-      bottomY: 0.08,
-      topY: 0.22,
-      offsetLateral: HALF_GAUGE,
-    });
+    appendBoxRibbon(
+      ballastPos,
+      ballastNorm,
+      {
+        points: track.points,
+        halfWidth: 1.3,
+        bottomY: 0.0,
+        topY: 0.08,
+        uvScaleU: 0.38,
+        uvScaleV: 0.35,
+      },
+      ballastUv
+    );
+    appendBoxRibbon(
+      railPos,
+      railNorm,
+      {
+        points: track.points,
+        halfWidth: 0.045,
+        bottomY: 0.08,
+        topY: 0.22,
+        offsetLateral: -HALF_GAUGE,
+        uvScaleU: 1 / 0.09,
+        uvScaleV: 0.5,
+      },
+      railUv
+    );
+    appendBoxRibbon(
+      railPos,
+      railNorm,
+      {
+        points: track.points,
+        halfWidth: 0.045,
+        bottomY: 0.08,
+        topY: 0.22,
+        offsetLateral: HALF_GAUGE,
+        uvScaleU: 1 / 0.09,
+        uvScaleV: 0.5,
+      },
+      railUv
+    );
 
     for (let i = 0; i < track.points.length - 1; i++) {
       const [ax, az] = track.points[i];
@@ -289,7 +430,7 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
     }
   }
 
-  const ballastGeom = makeGeometryFromBuffers(ballastPos, ballastNorm);
+  const ballastGeom = makeGeometryFromBuffers(ballastPos, ballastNorm, ballastUv);
   if (ballastGeom) {
     const mesh = new THREE.Mesh(ballastGeom, sharedMaterials.ballast);
     mesh.receiveShadow = true;
@@ -297,10 +438,9 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
     group.add(mesh);
   }
 
-  const railGeom = makeGeometryFromBuffers(railPos, railNorm);
+  const railGeom = makeGeometryFromBuffers(railPos, railNorm, railUv);
   if (railGeom) {
     const mesh = new THREE.Mesh(railGeom, sharedMaterials.rail);
-    mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.name = 'chunk-rails';
     group.add(mesh);
@@ -315,6 +455,7 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
     );
     instanced.receiveShadow = true;
     instanced.name = 'chunk-sleepers';
+    instanced.userData.nearDetail = true;
     const dummy = new THREE.Object3D();
     for (let i = 0; i < sleeperTransforms.length; i++) {
       const tr = sleeperTransforms[i];
@@ -342,7 +483,6 @@ function buildCatenaryMeshes(
   const wireNorm: number[] = [];
 
   for (const track of chunkTracks) {
-    // Contact wire at pantograph bow height (bow top = 4.28 m)
     appendBoxRibbon(wirePos, wireNorm, {
       points: track.points,
       halfWidth: 0.025,
@@ -350,7 +490,6 @@ function buildCatenaryMeshes(
       topY: 4.35,
       includeBottom: true,
     });
-    // Upper messenger wire
     appendBoxRibbon(wirePos, wireNorm, {
       points: track.points,
       halfWidth: 0.018,
@@ -374,16 +513,17 @@ function buildCatenaryMeshes(
 
   const mastGeom = new THREE.CylinderGeometry(0.085, 0.11, 5.7, 8);
   const mastInst = new THREE.InstancedMesh(mastGeom, sharedMaterials.catenaryPole, poles.length);
-  mastInst.castShadow = true;
   mastInst.name = 'chunk-catenary-poles';
 
   const armGeom = new THREE.BoxGeometry(1, 0.06, 0.06);
   const armInst = new THREE.InstancedMesh(armGeom, sharedMaterials.catenaryPole, poles.length);
   armInst.name = 'chunk-catenary-arms';
+  armInst.userData.nearDetail = true;
 
   const strutGeom = new THREE.BoxGeometry(1, 0.04, 0.04);
   const strutInst = new THREE.InstancedMesh(strutGeom, sharedMaterials.catenaryPole, poles.length);
   strutInst.name = 'chunk-catenary-struts';
+  strutInst.userData.nearDetail = true;
 
   const dummy = new THREE.Object3D();
   const strutEuler = new THREE.Euler();
@@ -393,14 +533,12 @@ function buildCatenaryMeshes(
     const dirX = Math.cos(pole.angle);
     const dirZ = -Math.sin(pole.angle);
 
-    // Vertical pole mast anchored from y = -0.2 to y = +5.5
     dummy.position.set(pole.x, 2.65, pole.z);
     dummy.rotation.set(0, pole.angle, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     mastInst.setMatrixAt(i, dummy.matrix);
 
-    // Horizontal cantilever arm at y = 4.55 extending over track centerline
     dummy.position.set(
       pole.x + dirX * (pole.armLength * 0.5),
       4.55,
@@ -411,7 +549,6 @@ function buildCatenaryMeshes(
     dummy.updateMatrix();
     armInst.setMatrixAt(i, dummy.matrix);
 
-    // Diagonal tension strut from mast top (y = 5.25) to outer arm (y = 4.55)
     const span = Math.max(0.5, pole.armLength - 0.2);
     const drop = -0.7;
     const strutLen = Math.hypot(span, drop);
@@ -486,41 +623,65 @@ function buildRoadMesh(roads: readonly OsmRoad[], group: THREE.Group): void {
   }
   const asphaltPos: number[] = [];
   const asphaltNorm: number[] = [];
+  const asphaltUv: number[] = [];
   const sidewalkPos: number[] = [];
   const sidewalkNorm: number[] = [];
+  const sidewalkUv: number[] = [];
   const pedestrianPos: number[] = [];
   const pedestrianNorm: number[] = [];
+  const pedestrianUv: number[] = [];
   const markingPos: number[] = [];
   const markingNorm: number[] = [];
 
   for (const road of roads) {
     const halfWidth = getRoadHalfWidth(road.highway);
     if (road.highway === 'pedestrian') {
-      appendBoxRibbon(pedestrianPos, pedestrianNorm, {
-        points: road.points,
-        halfWidth,
-        bottomY: -0.02,
-        topY: 0.032,
-      });
+      appendBoxRibbon(
+        pedestrianPos,
+        pedestrianNorm,
+        {
+          points: road.points,
+          halfWidth,
+          bottomY: -0.02,
+          topY: 0.032,
+          uvScaleU: 0.45,
+          uvScaleV: 0.45,
+        },
+        pedestrianUv
+      );
       for (const [px, pz] of road.points) {
-        appendFlatDisc(pedestrianPos, pedestrianNorm, px, pz, halfWidth, 0.032, 8);
+        appendFlatDisc(pedestrianPos, pedestrianNorm, px, pz, halfWidth, 0.032, 8, pedestrianUv, 0.45);
       }
     } else {
-      appendBoxRibbon(sidewalkPos, sidewalkNorm, {
-        points: road.points,
-        halfWidth: halfWidth + 1.3,
-        bottomY: -0.02,
-        topY: 0.022,
-      });
-      appendBoxRibbon(asphaltPos, asphaltNorm, {
-        points: road.points,
-        halfWidth,
-        bottomY: -0.02,
-        topY: 0.045,
-      });
+      appendBoxRibbon(
+        sidewalkPos,
+        sidewalkNorm,
+        {
+          points: road.points,
+          halfWidth: halfWidth + 1.3,
+          bottomY: -0.02,
+          topY: 0.022,
+          uvScaleU: 0.45,
+          uvScaleV: 0.45,
+        },
+        sidewalkUv
+      );
+      appendBoxRibbon(
+        asphaltPos,
+        asphaltNorm,
+        {
+          points: road.points,
+          halfWidth,
+          bottomY: -0.02,
+          topY: 0.045,
+          uvScaleU: 1 / (halfWidth * 2),
+          uvScaleV: 0.14,
+        },
+        asphaltUv
+      );
       for (const [px, pz] of road.points) {
-        appendFlatDisc(sidewalkPos, sidewalkNorm, px, pz, halfWidth + 1.3, 0.022, 8);
-        appendFlatDisc(asphaltPos, asphaltNorm, px, pz, halfWidth, 0.045, 10);
+        appendFlatDisc(sidewalkPos, sidewalkNorm, px, pz, halfWidth + 1.3, 0.022, 8, sidewalkUv, 0.45);
+        appendFlatDisc(asphaltPos, asphaltNorm, px, pz, halfWidth, 0.045, 10, asphaltUv, 0.14);
       }
       if (road.highway === 'primary' || road.highway === 'secondary') {
         appendDashedCenterline(markingPos, markingNorm, road.points);
@@ -532,9 +693,10 @@ function buildRoadMesh(roads: readonly OsmRoad[], group: THREE.Group): void {
     pos: number[],
     norm: number[],
     mat: THREE.Material,
-    name: string
+    name: string,
+    uvs?: number[]
   ): void => {
-    const geom = makeGeometryFromBuffers(pos, norm);
+    const geom = makeGeometryFromBuffers(pos, norm, uvs);
     if (geom) {
       const mesh = new THREE.Mesh(geom, mat);
       mesh.receiveShadow = true;
@@ -543,9 +705,9 @@ function buildRoadMesh(roads: readonly OsmRoad[], group: THREE.Group): void {
     }
   };
 
-  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks');
-  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian');
-  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads');
+  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks', sidewalkUv);
+  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian', pedestrianUv);
+  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads', asphaltUv);
   addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings');
 }
 
@@ -553,22 +715,19 @@ function pickBuildingColor(building: OsmBuilding): THREE.Color {
   const btype = building.buildingType;
   const h = building.heightMeters;
   if (h < 6) {
-    // Low garages, kiosks, sheds
-    return new THREE.Color().setHSL(0.08, 0.1, 0.44 + (building.id % 3) * 0.03);
+    return new THREE.Color().setHSL(0.08, 0.1, 0.48 + (building.id % 3) * 0.03);
   }
   if (btype === 'industrial' || btype === 'warehouse' || btype === 'manufacture') {
-    return new THREE.Color().setHSL(0.05, 0.16, 0.34 + (building.id % 4) * 0.03);
+    return new THREE.Color().setHSL(0.05, 0.22, 0.4 + (building.id % 4) * 0.03);
   }
   if (btype === 'commercial' || btype === 'retail' || btype === 'office' || btype === 'mall' || h > 22) {
-    // Modern Karolina glass & steel tone
-    return new THREE.Color().setHSL(0.57, 0.22, 0.56 + (building.id % 3) * 0.04);
+    return new THREE.Color().setHSL(0.57, 0.2, 0.62 + (building.id % 3) * 0.04);
   }
   if (h > 18) {
-    // Taller urban residential / civic Ostrava blocks
-    return new THREE.Color().setHSL(0.08, 0.14, 0.62 + (building.id % 4) * 0.03);
+    return new THREE.Color().setHSL(0.08, 0.16, 0.68 + (building.id % 4) * 0.03);
   }
-  // Historic / urban Ostrava facades
-  const palette = [0xd6c7b2, 0xcab8a2, 0xb8ab9b, 0xd4b698, 0xa8b3bd];
+  // Historic / urban Ostrava brick, ochre, and panel facades
+  const palette = [0xd8c3aa, 0xcba88b, 0xb89680, 0xd4b698, 0xa8b5c0];
   return new THREE.Color(palette[building.id % palette.length]);
 }
 
@@ -586,16 +745,20 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
   if (buildings.length === 0) {
     return;
   }
-  const posList: number[] = [];
-  const normList: number[] = [];
-  const colorList: number[] = [];
-  const edgeList: number[] = [];
+  const wallPos: number[] = [];
+  const wallNorm: number[] = [];
+  const wallCol: number[] = [];
+  const wallUv: number[] = [];
+
+  const roofPos: number[] = [];
+  const roofNorm: number[] = [];
+  const roofCol: number[] = [];
+  const roofUv: number[] = [];
 
   for (const b of buildings) {
     if (b.points.length < 3) {
       continue;
     }
-    // Remove closing duplicate if present
     const ring =
       b.points.length > 3 &&
       Math.hypot(
@@ -623,42 +786,40 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
       bevelEnabled: false,
       steps: 1,
     });
-    // Map Shape (x, -z) + Extrude (0..depth) -> World (x, -0.6..height, z)
     geom.rotateX(-Math.PI / 2);
     geom.translate(0, -0.6, 0);
-
-    const edgesGeom = new THREE.EdgesGeometry(geom, 24);
-    const edgePosAttr = edgesGeom.getAttribute('position');
-    if (edgePosAttr) {
-      for (let i = 0; i < edgePosAttr.count; i++) {
-        edgeList.push(edgePosAttr.getX(i), edgePosAttr.getY(i), edgePosAttr.getZ(i));
-      }
-    }
-    edgesGeom.dispose();
 
     const nonIdx = geom.index ? geom.toNonIndexed() : geom;
     const posAttr = nonIdx.getAttribute('position');
     const normAttr = nonIdx.getAttribute('normal');
     if (posAttr && normAttr) {
       const baseCol = pickBuildingColor(b);
-      const roofCol = baseCol.clone().multiplyScalar(0.68);
+      const roofColVal = baseCol.clone().multiplyScalar(0.72);
       for (let i = 0; i < posAttr.count; i++) {
+        const px = posAttr.getX(i);
         const py = posAttr.getY(i);
+        const pz = posAttr.getZ(i);
         const nx = normAttr.getX(i);
         const ny = normAttr.getY(i);
         const nz = normAttr.getZ(i);
-        posList.push(posAttr.getX(i), py, posAttr.getZ(i));
-        normList.push(nx, ny, nz);
 
         if (ny > 0.7) {
-          colorList.push(roofCol.r, roofCol.g, roofCol.b);
+          roofPos.push(px, py, pz);
+          roofNorm.push(nx, ny, nz);
+          roofCol.push(roofColVal.r, roofColVal.g, roofColVal.b);
+          roofUv.push(px * 0.12, pz * 0.12);
         } else {
-          // Subtle ground AO and directional wall contrast
+          wallPos.push(px, py, pz);
+          wallNorm.push(nx, ny, nz);
+          // Metric facade projection: 1 tile = 10m wide x 12m tall (4x4 windows = ~3m floor height)
+          const horiz = Math.abs(nx) > Math.abs(nz) ? pz : px;
+          wallUv.push(horiz / 10.0, (py + 0.6) / 12.0);
+
           const hFactor = Math.max(0, Math.min(1, py / buildingHeight));
           const ao = 0.84 + 0.2 * hFactor;
-          const dirShade = 0.96 + 0.05 * (nx * 0.6 + nz * 0.8);
+          const dirShade = 0.95 + 0.05 * (nx * 0.6 + nz * 0.8);
           const shade = ao * dirShade;
-          colorList.push(
+          wallCol.push(
             Math.min(1, baseCol.r * shade),
             Math.min(1, baseCol.g * shade),
             Math.min(1, baseCol.b * shade)
@@ -672,28 +833,33 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
     }
   }
 
-  if (posList.length === 0) {
-    return;
+  if (wallPos.length > 0) {
+    const mergedWalls = new THREE.BufferGeometry();
+    mergedWalls.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    mergedWalls.setAttribute('normal', new THREE.Float32BufferAttribute(wallNorm, 3));
+    mergedWalls.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
+    mergedWalls.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
+    mergedWalls.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(mergedWalls, sharedMaterials.buildingWalls);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.name = 'chunk-buildings-walls';
+    group.add(mesh);
   }
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.Float32BufferAttribute(posList, 3));
-  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normList, 3));
-  merged.setAttribute('color', new THREE.Float32BufferAttribute(colorList, 3));
-  merged.computeBoundingSphere();
 
-  const mesh = new THREE.Mesh(merged, sharedMaterials.building);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  mesh.name = 'chunk-buildings';
-  group.add(mesh);
+  if (roofPos.length > 0) {
+    const mergedRoofs = new THREE.BufferGeometry();
+    mergedRoofs.setAttribute('position', new THREE.Float32BufferAttribute(roofPos, 3));
+    mergedRoofs.setAttribute('normal', new THREE.Float32BufferAttribute(roofNorm, 3));
+    mergedRoofs.setAttribute('color', new THREE.Float32BufferAttribute(roofCol, 3));
+    mergedRoofs.setAttribute('uv', new THREE.Float32BufferAttribute(roofUv, 2));
+    mergedRoofs.computeBoundingSphere();
 
-  if (edgeList.length > 0) {
-    const edgeBuf = new THREE.BufferGeometry();
-    edgeBuf.setAttribute('position', new THREE.Float32BufferAttribute(edgeList, 3));
-    edgeBuf.computeBoundingSphere();
-    const lines = new THREE.LineSegments(edgeBuf, sharedMaterials.buildingEdge);
-    lines.name = 'chunk-building-edges';
-    group.add(lines);
+    const mesh = new THREE.Mesh(mergedRoofs, sharedMaterials.buildingRoofs);
+    mesh.receiveShadow = true;
+    mesh.name = 'chunk-buildings-roofs';
+    group.add(mesh);
   }
 }
 
@@ -701,74 +867,251 @@ function buildStopMeshes(
   stops: readonly OsmStop[],
   allTracks: readonly OsmTrack[],
   group: THREE.Group
-): void {
+): PlacedPlatform[] {
   const platforms: PlacedPlatform[] = computeStopPlatforms(stops, allTracks);
-  for (const p of platforms) {
-    const stopGroup = new THREE.Group();
-    stopGroup.name = `stop-${p.stopId}`;
-    stopGroup.position.set(p.x, 0, p.z);
-    stopGroup.rotation.y = p.angle;
+  if (platforms.length === 0) {
+    return platforms;
+  }
 
-    // Platform anchored below ground (y = -0.15..+0.28), local -X faces the track
-    const platform = new THREE.Mesh(
-      new THREE.BoxGeometry(p.width, 0.43, p.length),
-      sharedMaterials.platform
+  const n = platforms.length;
+  const platInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 0.43, 1),
+    sharedMaterials.platform,
+    n
+  );
+  platInst.receiveShadow = true;
+  platInst.name = 'chunk-stop-platforms';
+
+  const edgeInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.14, 0.02, 1),
+    sharedMaterials.platformEdge,
+    n
+  );
+  edgeInst.name = 'chunk-stop-edges';
+
+  const roofInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1.25, 0.1, 4.2),
+    sharedMaterials.shelterAccent,
+    n
+  );
+  roofInst.castShadow = true;
+  roofInst.name = 'chunk-stop-shelter-roofs';
+
+  const glassInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.07, 2.25, 4.0),
+    sharedMaterials.shelterGlass,
+    n
+  );
+  glassInst.name = 'chunk-stop-shelter-glass';
+
+  const shelterPostInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.08, 2.5, 0.08),
+    sharedMaterials.catenaryPole,
+    n * 2
+  );
+  shelterPostInst.name = 'chunk-stop-shelter-posts';
+  shelterPostInst.userData.nearDetail = true;
+
+  const totemPostInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.14, 2.8, 0.14),
+    sharedMaterials.shelterAccent,
+    n
+  );
+  totemPostInst.name = 'chunk-stop-totem-posts';
+
+  const totemSignInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.12, 0.55, 0.48),
+    sharedMaterials.platformEdge,
+    n
+  );
+  totemSignInst.name = 'chunk-stop-totem-signs';
+
+  const parentMat = new THREE.Matrix4();
+  const localMat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const euler = new THREE.Euler();
+
+  for (let i = 0; i < n; i++) {
+    const p = platforms[i];
+    euler.set(0, p.angle, 0);
+    quat.setFromEuler(euler);
+    pos.set(p.x, 0, p.z);
+    scale.set(1, 1, 1);
+    parentMat.compose(pos, quat, scale);
+
+    // 1. Platform slab
+    localMat.compose(
+      new THREE.Vector3(0, 0.065, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(p.width, 1, p.length)
     );
-    platform.position.set(0, 0.065, 0);
-    platform.receiveShadow = true;
-    stopGroup.add(platform);
+    platInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    // Tactile yellow safety edge along track-facing rim
-    const safetyEdge = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.02, p.length - 0.2),
-      sharedMaterials.platformEdge
+    // 2. Yellow safety rim
+    localMat.compose(
+      new THREE.Vector3(-p.width * 0.5 + 0.16, 0.285, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(1, 1, Math.max(1, p.length - 0.2))
     );
-    safetyEdge.position.set(-p.width * 0.5 + 0.16, 0.285, 0);
-    stopGroup.add(safetyEdge);
+    edgeInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    // DPO shelter roof + back glass + support posts (shifted toward outward +X edge)
-    const shelterRoof = new THREE.Mesh(
-      new THREE.BoxGeometry(1.25, 0.1, 4.2),
-      sharedMaterials.shelterAccent
-    );
-    shelterRoof.position.set(0.18, 2.55, 0);
-    shelterRoof.castShadow = true;
-    stopGroup.add(shelterRoof);
+    // 3. Shelter roof
+    localMat.compose(new THREE.Vector3(0.18, 2.55, 0), new THREE.Quaternion(), scale);
+    roofInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    const shelterGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(0.07, 2.25, 4.0),
-      sharedMaterials.shelterGlass
-    );
-    shelterGlass.position.set(0.72, 1.4, 0);
-    stopGroup.add(shelterGlass);
+    // 4. Shelter glass
+    localMat.compose(new THREE.Vector3(0.72, 1.4, 0), new THREE.Quaternion(), scale);
+    glassInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    for (const pz of [-1.9, 1.9]) {
-      const shelterPost = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 2.5, 0.08),
-        sharedMaterials.catenaryPole
-      );
-      shelterPost.position.set(0.72, 1.35, pz);
-      stopGroup.add(shelterPost);
+    // 5. Shelter posts (2x)
+    for (let j = 0; j < 2; j++) {
+      const pz = j === 0 ? -1.9 : 1.9;
+      localMat.compose(new THREE.Vector3(0.72, 1.35, pz), new THREE.Quaternion(), scale);
+      shelterPostInst.setMatrixAt(i * 2 + j, parentMat.clone().multiply(localMat));
     }
 
-    // Stop totem post + DPO sign plate
-    const totemZ = Math.min(8.5, p.length * 0.42);
-    const post = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 2.8, 0.14),
-      sharedMaterials.shelterAccent
-    );
-    post.position.set(0.45, 1.4, totemZ);
-    stopGroup.add(post);
+    // 6-7. Stop totem post + DPO sign plate near front end of platform
+    const totemZ = Math.max(2.5, p.length * 0.5 - 0.85);
+    localMat.compose(new THREE.Vector3(0.45, 1.4, totemZ), new THREE.Quaternion(), scale);
+    totemPostInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    const signPlate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 0.55, 0.48),
-      sharedMaterials.platformEdge
-    );
-    signPlate.position.set(0.45, 2.45, totemZ);
-    stopGroup.add(signPlate);
-
-    group.add(stopGroup);
+    localMat.compose(new THREE.Vector3(0.45, 2.45, totemZ), new THREE.Quaternion(), scale);
+    totemSignInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
   }
+
+  for (const inst of [
+    platInst,
+    edgeInst,
+    roofInst,
+    glassInst,
+    shelterPostInst,
+    totemPostInst,
+    totemSignInst,
+  ]) {
+    inst.instanceMatrix.needsUpdate = true;
+    group.add(inst);
+  }
+
+  return platforms;
+}
+
+function isInsideAnyBuilding(x: number, z: number, buildings: readonly OsmBuilding[]): boolean {
+  for (const b of buildings) {
+    const pts = b.points;
+    if (pts.length < 3) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const [px, pz] of pts) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+    if (x >= minX - 1.5 && x <= maxX + 1.5 && z >= minZ - 1.5 && z <= maxZ + 1.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildTreeMeshes(
+  chunk: OsmChunk,
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
+  group: THREE.Group,
+  treesEnabled: boolean
+): void {
+  if (!treesEnabled || chunk.roads.length === 0) {
+    return;
+  }
+
+  const trees: { x: number; z: number; scale: number; tint: number }[] = [];
+  const maxTreesPerChunk = 120;
+
+  for (const road of chunk.roads) {
+    if (trees.length >= maxTreesPerChunk) break;
+    if (road.points.length < 2) continue;
+    const roadHalf = getRoadHalfWidth(road.highway);
+    const offset = roadHalf + 3.4;
+
+    for (let i = 0; i < road.points.length - 1; i++) {
+      if (trees.length >= maxTreesPerChunk) break;
+      const [ax, az] = road.points[i];
+      const [bx, bz] = road.points[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 18) continue;
+
+      const nx = -dz / segLen;
+      const nz = dx / segLen;
+      const steps = Math.min(4, Math.floor(segLen / 34));
+      for (let k = 0; k < steps; k++) {
+        if (trees.length >= maxTreesPerChunk) break;
+        const t = (k + 0.5) / Math.max(1, steps);
+        const side = (i + k) % 2 === 0 ? 1 : -1;
+        const px = ax + dx * t + nx * offset * side;
+        const pz = az + dz * t + nz * offset * side;
+
+        if (minDistancePointToTracks(px, pz, allTracks) < 4.8) continue;
+        if (minRoadClearance(px, pz, allRoads) < 2.1) continue;
+        if (platforms.some((p) => Math.hypot(p.x - px, p.z - pz) < p.length * 0.5 + 3.0)) continue;
+        if (isInsideAnyBuilding(px, pz, chunk.buildings)) continue;
+        if (trees.some((tr) => Math.hypot(tr.x - px, tr.z - pz) < 13)) continue;
+
+        const hash = Math.abs(Math.sin(px * 12.9898 + pz * 78.233)) % 1;
+        trees.push({
+          x: px,
+          z: pz,
+          scale: 0.78 + hash * 0.55,
+          tint: hash,
+        });
+      }
+    }
+  }
+
+  if (trees.length === 0) return;
+
+  const trunkGeom = new THREE.CylinderGeometry(0.14, 0.22, 2.4, 6);
+  const crownGeom = new THREE.DodecahedronGeometry(1.65, 1);
+
+  const trunks = new THREE.InstancedMesh(trunkGeom, sharedMaterials.treeTrunk, trees.length);
+  const crowns = new THREE.InstancedMesh(crownGeom, sharedMaterials.treeCrown, trees.length);
+  crowns.castShadow = true;
+  crowns.receiveShadow = true;
+  trunks.name = 'chunk-tree-trunks';
+  trunks.userData.nearDetail = true;
+  crowns.name = 'chunk-tree-crowns';
+
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  for (let i = 0; i < trees.length; i++) {
+    const tr = trees[i];
+    dummy.position.set(tr.x, 1.15 * tr.scale, tr.z);
+    dummy.rotation.set(0, tr.tint * Math.PI * 2, 0);
+    dummy.scale.set(tr.scale, tr.scale, tr.scale);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
+    dummy.scale.set(tr.scale * 1.05, tr.scale * 1.15, tr.scale * 1.05);
+    dummy.updateMatrix();
+    crowns.setMatrixAt(i, dummy.matrix);
+
+    color.setHSL(0.27 + (tr.tint - 0.5) * 0.06, 0.34, 0.34 + tr.tint * 0.12);
+    crowns.setColorAt(i, color);
+  }
+
+  trunks.instanceMatrix.needsUpdate = true;
+  crowns.instanceMatrix.needsUpdate = true;
+  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+
+  group.add(trunks, crowns);
 }
 
 function buildStreetLampMeshes(
@@ -829,55 +1172,65 @@ function buildStreetLampMeshes(
   if (lamps.length === 0) return;
 
   const mastGeom = new THREE.CylinderGeometry(0.055, 0.085, 6.2, 6);
+  mastGeom.translate(0, 3.0, 0);
   const armGeom = new THREE.BoxGeometry(0.07, 0.07, 1.35);
+  armGeom.translate(0, 6.08, 0.55);
+  const poleArmGeom = mergeGeometries([mastGeom, armGeom], false) ?? mastGeom;
+  mastGeom.dispose();
+  armGeom.dispose();
   const bulbGeom = new THREE.BoxGeometry(0.24, 0.1, 0.45);
 
-  const masts = new THREE.InstancedMesh(mastGeom, sharedMaterials.catenaryPole, lamps.length);
-  const arms = new THREE.InstancedMesh(armGeom, sharedMaterials.catenaryPole, lamps.length);
+  const polesAndArms = new THREE.InstancedMesh(
+    poleArmGeom,
+    sharedMaterials.catenaryPole,
+    lamps.length
+  );
   const bulbs = new THREE.InstancedMesh(bulbGeom, sharedMaterials.streetLampBulb, lamps.length);
-  masts.name = 'chunk-streetlamp-masts';
-  arms.name = 'chunk-streetlamp-arms';
+  polesAndArms.name = 'chunk-streetlamp-masts';
+  polesAndArms.userData.nearDetail = true;
   bulbs.name = 'chunk-streetlamp-bulbs';
+  bulbs.userData.nearDetail = true;
 
   const dummy = new THREE.Object3D();
   lamps.forEach((lamp, i) => {
-    dummy.position.set(lamp.x, 3.0, lamp.z);
+    dummy.position.set(lamp.x, 0, lamp.z);
     dummy.rotation.set(0, lamp.angle, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
-    masts.setMatrixAt(i, dummy.matrix);
+    polesAndArms.setMatrixAt(i, dummy.matrix);
 
     const sinA = Math.sin(lamp.angle);
     const cosA = Math.cos(lamp.angle);
-    dummy.position.set(lamp.x + sinA * 0.55, 6.08, lamp.z + cosA * 0.55);
-    dummy.updateMatrix();
-    arms.setMatrixAt(i, dummy.matrix);
-
     dummy.position.set(lamp.x + sinA * 1.1, 5.98, lamp.z + cosA * 1.1);
     dummy.updateMatrix();
     bulbs.setMatrixAt(i, dummy.matrix);
   });
 
-  masts.instanceMatrix.needsUpdate = true;
-  arms.instanceMatrix.needsUpdate = true;
+  polesAndArms.instanceMatrix.needsUpdate = true;
   bulbs.instanceMatrix.needsUpdate = true;
-  group.add(masts, arms, bulbs);
+  group.add(polesAndArms, bulbs);
 }
 
 export function buildChunkGroup(
   key: string,
   chunk: OsmChunk,
   allTracks: readonly OsmTrack[] = chunk.tracks,
-  allRoads: readonly OsmRoad[] = chunk.roads
+  allRoads: readonly OsmRoad[] = chunk.roads,
+  treesEnabled = true
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = `chunk-${key}`;
+  group.userData.chunkCenter = {
+    x: (chunk.cx + 0.5) * chunk.chunkSize,
+    z: (chunk.cz + 0.5) * chunk.chunkSize,
+  };
   buildRoadMesh(chunk.roads, group);
   buildTrackMeshes(chunk.tracks, group);
   buildCatenaryMeshes(chunk.tracks, allTracks, allRoads, group);
   buildStreetLampMeshes(chunk.roads, allTracks, allRoads, group);
-  buildStopMeshes(chunk.stops, allTracks, group);
+  const platforms = buildStopMeshes(chunk.stops, allTracks, group);
   buildBuildingsMesh(chunk.buildings, group);
+  buildTreeMeshes(chunk, allTracks, allRoads, platforms, group, treesEnabled);
   return group;
 }
 

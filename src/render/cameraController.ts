@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ArticulatedPose } from '../core/index.ts';
 
-export type CameraMode = 'free' | 'cab';
+export type CameraMode = 'cab' | 'chase' | 'free';
+
+export interface CabMotionParams {
+  readonly dt: number;
+  readonly speedMs: number;
+  readonly accelMs2: number;
+  readonly inSwitchZone: boolean;
+}
 
 export class TramCameraController {
   readonly camera: THREE.PerspectiveCamera;
@@ -17,6 +24,13 @@ export class TramCameraController {
   private cabDragging = false;
   private dragLastX = 0;
   private dragLastY = 0;
+
+  private smoothedPitch = 0;
+  private smoothedRoll = 0;
+  private smoothedBounceY = 0;
+  private railJointAccum = 0;
+  private chaseDirX = 0;
+  private chaseDirZ = 1;
 
   constructor(domElement: HTMLElement, aspect: number) {
     this.domElement = domElement;
@@ -66,12 +80,38 @@ export class TramCameraController {
     return this.mode;
   }
 
+  getModeLabel(): string {
+    switch (this.mode) {
+      case 'cab':
+        return 'Kabina řidiče';
+      case 'chase':
+        return 'Sledovací';
+      case 'free':
+      default:
+        return 'Volná kamera';
+    }
+  }
+
   toggleMode(): CameraMode {
-    this.mode = this.mode === 'free' ? 'cab' : 'free';
+    // Cycle order: cab -> chase -> free -> cab
+    if (this.mode === 'free') {
+      this.mode = 'cab';
+    } else if (this.mode === 'cab') {
+      this.mode = 'chase';
+    } else {
+      this.mode = 'free';
+    }
+
     this.orbit.enabled = this.mode === 'free';
     this.cabYawOffset = 0;
     this.cabPitchOffset = 0;
     this.cabDragging = false;
+
+    const targetFov = this.mode === 'cab' ? 74 : 62;
+    if (this.camera.fov !== targetFov) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     if (this.mode === 'free') {
       const dir = new THREE.Vector3();
@@ -97,16 +137,19 @@ export class TramCameraController {
     this.camera.updateProjectionMatrix();
   }
 
-  update(pose: ArticulatedPose): void {
+  update(pose: ArticulatedPose, motion?: CabMotionParams): void {
     const anchorX = pose.joint.x;
     const anchorY = 1.8;
     const anchorZ = pose.joint.z;
 
+    const fwdX = Math.sin(pose.frontSection.heading);
+    const fwdZ = Math.cos(pose.frontSection.heading);
+
     if (!this.initialized) {
       this.initialized = true;
       this.lastAnchor.set(anchorX, anchorY, anchorZ);
-      const fwdX = Math.sin(pose.frontSection.heading);
-      const fwdZ = Math.cos(pose.frontSection.heading);
+      this.chaseDirX = fwdX;
+      this.chaseDirZ = fwdZ;
       this.camera.position.set(
         anchorX - fwdX * 22 + 12,
         13,
@@ -116,6 +159,42 @@ export class TramCameraController {
       this.orbit.update();
     }
 
+    const dt = Math.max(0.001, Math.min(0.1, motion?.dt ?? 0.016));
+    const speedMs = motion?.speedMs ?? 0;
+    const accelMs2 = motion?.accelMs2 ?? 0;
+    const inSwitch = motion?.inSwitchZone ?? false;
+
+    // Smoothly track tram direction for chase camera
+    const chaseLerp = Math.min(1, dt * 4.5);
+    this.chaseDirX += (fwdX - this.chaseDirX) * chaseLerp;
+    this.chaseDirZ += (fwdZ - this.chaseDirZ) * chaseLerp;
+    const dirLen = Math.hypot(this.chaseDirX, this.chaseDirZ) || 1;
+    this.chaseDirX /= dirLen;
+    this.chaseDirZ /= dirLen;
+
+    // Physical suspension pitch/bounce in cab
+    this.railJointAccum += Math.abs(speedMs) * dt;
+    const jointPulse =
+      Math.abs(speedMs) > 0.5
+        ? Math.sin((this.railJointAccum / 12.5) * Math.PI * 2) * 0.004 * Math.min(1, Math.abs(speedMs) / 8)
+        : 0;
+    const switchJolt =
+      inSwitch && Math.abs(speedMs) > 0.6
+        ? Math.sin(this.railJointAccum * 5.5) * 0.014
+        : 0;
+    const targetPitch = Math.max(-0.025, Math.min(0.025, -accelMs2 * 0.009));
+    const headingDiff = Math.atan2(
+      Math.sin(pose.frontSection.heading - pose.rearSection.heading),
+      Math.cos(pose.frontSection.heading - pose.rearSection.heading)
+    );
+    const targetRoll = Math.max(-0.018, Math.min(0.018, headingDiff * 0.08));
+    const targetBounce = jointPulse + switchJolt;
+
+    const damp = Math.min(1, dt * 8.5);
+    this.smoothedPitch += (targetPitch - this.smoothedPitch) * damp;
+    this.smoothedRoll += (targetRoll - this.smoothedRoll) * damp;
+    this.smoothedBounceY += (targetBounce - this.smoothedBounceY) * damp;
+
     if (this.mode === 'free') {
       const dx = anchorX - this.lastAnchor.x;
       const dz = anchorZ - this.lastAnchor.z;
@@ -123,18 +202,45 @@ export class TramCameraController {
       this.camera.position.z += dz;
       this.orbit.target.set(anchorX, anchorY, anchorZ);
       this.orbit.update();
+    } else if (this.mode === 'chase') {
+      const targetCamX = anchorX - this.chaseDirX * 16.5;
+      const targetCamZ = anchorZ - this.chaseDirZ * 16.5;
+      const camLerp = Math.min(1, dt * 6.5);
+      this.camera.position.x += (targetCamX - this.camera.position.x) * camLerp;
+      this.camera.position.y += (5.8 - this.camera.position.y) * camLerp;
+      this.camera.position.z += (targetCamZ - this.camera.position.z) * camLerp;
+      this.camera.lookAt(
+        anchorX + this.chaseDirX * 7.5,
+        2.1,
+        anchorZ + this.chaseDirZ * 7.5
+      );
     } else {
       const yaw = pose.cabEye.heading + this.cabYawOffset;
-      const cosPitch = Math.cos(this.cabPitchOffset);
-      const fwdX = Math.sin(yaw) * cosPitch;
-      const fwdY = Math.sin(this.cabPitchOffset);
-      const fwdZ = Math.cos(yaw) * cosPitch;
-      this.camera.position.set(pose.cabEye.x, 2.34, pose.cabEye.z);
-      this.camera.lookAt(
-        pose.cabEye.x + fwdX * 35,
-        2.06 + fwdY * 35,
-        pose.cabEye.z + fwdZ * 35
+      const pitch = this.cabPitchOffset + this.smoothedPitch;
+      const cosPitch = Math.cos(pitch);
+      const lookX = Math.sin(yaw) * cosPitch;
+      const lookY = Math.sin(pitch);
+      const lookZ = Math.cos(yaw) * cosPitch;
+      const eyeY = 2.34 + this.smoothedBounceY;
+      // Step 0.42m back from windshield plane so desk, lever, lamps, mirrors & overhead panel are framed
+      const eyeX = pose.cabEye.x - Math.sin(pose.cabEye.heading) * 0.42;
+      const eyeZ = pose.cabEye.z - Math.cos(pose.cabEye.heading) * 0.42;
+
+      this.camera.position.set(eyeX, eyeY, eyeZ);
+      this.camera.up.set(
+        -Math.cos(yaw) * Math.sin(this.smoothedRoll),
+        Math.cos(this.smoothedRoll),
+        Math.sin(yaw) * Math.sin(this.smoothedRoll)
       );
+      this.camera.lookAt(
+        eyeX + lookX * 35,
+        2.00 + lookY * 35,
+        eyeZ + lookZ * 35
+      );
+    }
+
+    if (this.mode !== 'cab') {
+      this.camera.up.set(0, 1, 0);
     }
 
     this.lastAnchor.set(anchorX, anchorY, anchorZ);

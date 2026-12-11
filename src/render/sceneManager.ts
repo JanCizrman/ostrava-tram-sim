@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { TramAudioEngine } from '../audio/tramAudio.ts';
 import {
-  AiTrafficManager,
-  LIGHTING_PRESETS,
+  ATMOSPHERE_PRESETS,
+  GRAPHICS_PRESETS,
   PedestrianSimulation,
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
+  TramAudioEngine,
   calculateTakeoverRewardCzk,
   createInitialNetworkTramState,
   extractSavedProgressSummary,
@@ -15,19 +15,23 @@ import {
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  getAtmospherePreset,
   getControllerNotchSpec,
+  getGraphicsPreset,
   getTramDriveProfile,
   loadKeyBindings,
   loadSaveData,
+  nextAtmosphere,
   nextHeadlightMode,
-  nextTimeOfDay,
   resetSaveData,
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
   saveGameData,
   stepControllerNotch,
   type ArticulatedPose,
+  type AtmosphereId,
   type DpoLineDirection,
+  type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
   type NetworkTramState,
@@ -42,18 +46,27 @@ import {
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
-import { computeStopPlatforms } from '../world/stopPlacement.ts';
+import { computeStopPlatforms, type PlacedPlatform } from '../world/stopPlacement.ts';
+import { WorldRoadTrafficController } from '../world/traffic.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
-import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
+import {
+  buildChunkGroup,
+  disposeChunkGroup,
+  setChunkAtmosphere,
+} from './chunkMeshBuilder.ts';
+import { ProceduralEnvironmentManager } from './environment.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
+import { PostProcessingPipeline } from './postProcessing.ts';
+import { SwitchVisualManager } from './switchVisuals.ts';
+import { getSharedTextureLibrary } from './textures.ts';
+import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
+import { StadlerTangoNF2 } from './tramModel.ts';
+import { WeatherParticleSystem } from './weatherParticles.ts';
 import { TramHud, type DriveMode } from '../ui/hud.ts';
 import { DispecerScreen, type DispecerTakeoverRequest } from '../ui/dispecer/dispecerScreen.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
-import { SwitchVisualManager } from './switchVisuals.ts';
-import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
-import { StadlerTangoNF2 } from './tramModel.ts';
 
 declare global {
   interface Window {
@@ -97,6 +110,13 @@ declare global {
       activeLine: string;
       buseText: string;
       timeOfDay: TimeOfDay;
+      atmosphere: AtmosphereId;
+      graphicsPreset: GraphicsPresetId;
+      christmasLights: boolean;
+      audioMuted: boolean;
+      drawCalls: number;
+      triangles: number;
+      fps: number;
       headlightMode: HeadlightMode;
       minimapVisible: boolean;
       menuOpen: boolean;
@@ -110,11 +130,15 @@ export class OstravaSceneManager {
   private readonly worldGroup = new THREE.Group();
   private readonly chunkGroups = new Map<string, THREE.Group>();
   private readonly groundMesh: THREE.Mesh;
+  private readonly groundMat: THREE.MeshStandardMaterial;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly streetPointLights: THREE.PointLight[] = [];
   private readonly tram: StadlerTangoNF2;
   private readonly cameraController: TramCameraController;
+  private readonly envManager: ProceduralEnvironmentManager;
+  private readonly postProcessing: PostProcessingPipeline;
+  private readonly weatherParticles = new WeatherParticleSystem();
   private readonly hud: TramHud;
   private readonly mainMenu: MainMenu;
   private readonly dispecerScreen: DispecerScreen;
@@ -127,7 +151,7 @@ export class OstravaSceneManager {
   private switchVisuals: SwitchVisualManager | null = null;
   private signalManager: TrafficSignalManager | null = null;
   private signalVisuals: TrafficSignalVisualManager | null = null;
-  private aiTraffic: AiTrafficManager | null = null;
+  private aiTraffic: WorldRoadTrafficController | null = null;
   private aiTrafficVisuals: AiTrafficVisualManager | null = null;
   private readonly pedestrianSim = new PedestrianSimulation();
   private pedestrianVisuals: PedestrianVisualManager | null = null;
@@ -135,13 +159,21 @@ export class OstravaSceneManager {
   private allTracks: OsmTrack[] = [];
   private allRoads: OsmRoad[] = [];
   private stops: readonly StopPoint[] = [];
+  private placedPlatforms: PlacedPlatform[] = [];
   private reachableStops: StopPoint[] = [];
   private driveMode: DriveMode = 'free';
   private selectedDestinationName: string | null = null;
-  private activeLineNumber = '2';
-  private activeBuseDestination = 'Výškovice';
+  private activeLineNumber = '1';
+  private activeBuseDestination = 'Dubina';
   private timeOfDay: TimeOfDay = 'day';
+  private atmosphere: AtmosphereId = 'day';
+  private graphicsPreset: GraphicsPresetId = 'high';
+  private christmasLights = false;
   private headlightMode: HeadlightMode = 'low';
+  private lastAnnouncedDepartureStop = '';
+  private smoothedFps = 60;
+  private lastDrawCalls = 0;
+  private lastTriangles = 0;
 
   private tramState!: NetworkTramState;
   private lastPose: ArticulatedPose | null = null;
@@ -182,29 +214,31 @@ export class OstravaSceneManager {
   private disposed = false;
 
   constructor(container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    this.renderer.info.autoReset = false;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x9bc4e2);
-    this.scene.fog = new THREE.Fog(0x9bc4e2, 280, 1150);
+    this.scene.background = new THREE.Color(0xbad6ec);
+    this.scene.fog = new THREE.FogExp2(0xbad6ec, 0.00055);
 
-    this.hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x475569, 0.95);
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x475569, 1.05);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff7e8, 1.55);
-    this.sunLight.position.set(160, 240, 120);
+    this.sunLight = new THREE.DirectionalLight(0xfff7e6, 2.35);
+    this.sunLight.position.set(120, 185, 95);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 700;
-    const d = 180;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.camera.near = 15;
+    this.sunLight.shadow.camera.far = 480;
+    const d = 45;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -218,13 +252,19 @@ export class OstravaSceneManager {
       this.streetPointLights.push(pl);
     }
 
+    const texLib = getSharedTextureLibrary();
+    this.groundMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: texLib.grass.map,
+      normalMap: texLib.grass.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: texLib.grass.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
     this.groundMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(5000, 5000),
-      new THREE.MeshStandardMaterial({
-        color: 0x52604b,
-        roughness: 0.98,
-        metalness: 0.0,
-      })
+      this.groundMat
     );
     this.groundMesh.rotation.x = -Math.PI / 2;
     this.groundMesh.position.y = -0.02;
@@ -232,6 +272,7 @@ export class OstravaSceneManager {
     this.scene.add(this.groundMesh);
 
     this.scene.add(this.worldGroup);
+    this.scene.add(this.weatherParticles.points);
 
     this.tram = new StadlerTangoNF2();
     this.scene.add(this.tram.root);
@@ -240,12 +281,21 @@ export class OstravaSceneManager {
       this.renderer.domElement,
       window.innerWidth / Math.max(1, window.innerHeight)
     );
+    this.envManager = new ProceduralEnvironmentManager(this.renderer);
+    this.scene.add(this.envManager.skyDome);
+    this.postProcessing = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      this.cameraController.camera
+    );
 
     const storage = this.getSafeLocalStorage();
     const savedProgress = loadSaveData(storage);
     if (savedProgress) {
       this.best3DScore = savedProgress.best3DScore;
       this.timeOfDay = savedProgress.settings.timeOfDay;
+      this.atmosphere = savedProgress.settings.atmosphere ?? savedProgress.settings.timeOfDay;
+      this.graphicsPreset = savedProgress.settings.graphicsPreset ?? 'high';
       this.audio.setMasterVolume(savedProgress.settings.masterVolume);
       this.savedTouchMode = savedProgress.settings.touchMode;
     }
@@ -261,6 +311,20 @@ export class OstravaSceneManager {
       onOpenMenu: () => this.toggleMenu(),
       onToggleMinimap: () => this.toggleMinimap(),
       onCycleTimeOfDay: () => this.cycleTimeOfDay(),
+      onSelectAtmosphere: (atm) => {
+        this.audio.unlock();
+        this.applyAtmosphere(atm);
+        this.persistSave();
+        this.setTemporaryHint(`Počasí: ${ATMOSPHERE_PRESETS[atm].label}`, 1500);
+      },
+      onToggleChristmasLights: () => this.toggleChristmasLights(),
+      onToggleMute: () => this.toggleMute(),
+      onSelectGraphicsPreset: (presetId) => {
+        this.audio.unlock();
+        this.applyGraphicsPreset(presetId);
+        this.persistSave();
+        this.setTemporaryHint(`Grafika: ${GRAPHICS_PRESETS[presetId].label}`, 1600);
+      },
       onCycleHeadlights: () => this.cycleHeadlights(),
       onControllerStepUp: () => {
         this.audio.unlock();
@@ -310,6 +374,7 @@ export class OstravaSceneManager {
         keyBindings: this.keyBindings,
         volume01: this.audio.getMasterVolume(),
         timeOfDay: this.timeOfDay,
+        graphicsPreset: this.graphicsPreset,
         savedProgress: extractSavedProgressSummary(savedProgress),
       },
       {
@@ -326,7 +391,11 @@ export class OstravaSceneManager {
         },
         onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
         onSelectTimeOfDay: (time) => {
-          this.applyTimeOfDay(time);
+          this.applyAtmosphere(time);
+          this.persistSave();
+        },
+        onSelectGraphicsPreset: (presetId) => {
+          this.applyGraphicsPreset(presetId);
           this.persistSave();
         },
         onKeyBindingsChange: (bindings) => {
@@ -344,6 +413,9 @@ export class OstravaSceneManager {
         onResetProgress: () => this.handleResetProgress(),
       }
     );
+
+    this.applyGraphicsPreset(this.graphicsPreset);
+    this.applyAtmosphere(this.atmosphere);
 
     this.chunkManager = new WorldChunkManager(
       './data/osm',
@@ -399,11 +471,24 @@ export class OstravaSceneManager {
 
     this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
     this.networkReadyResolve?.();
-    const startPos = this.trackNetwork.findInitialSpawnPosition({ x: 205, z: -222 }, 48);
+    this.placedPlatforms = computeStopPlatforms(this.stops, this.allTracks);
+
+    const initialShift = resolveDpoLineShift(
+      '1',
+      'forward',
+      this.trackNetwork,
+      this.stops,
+      this.placedPlatforms,
+      this.activeTramProfile.totalLengthMeters
+    );
+    const startPos = initialShift.spawnPosition;
+    this.activeLineNumber = initialShift.lineNumber;
+    this.activeBuseDestination = initialShift.buseDestination;
     this.tramState = createInitialNetworkTramState(startPos, 28);
 
-    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(startPos, this.stops);
-    this.timetable.initializeSchedule(orderedStops);
+    const trackOrdered = this.trackNetwork.getOrderedActiveRouteStops(startPos, this.stops, 4500);
+    const orderedStops = trackOrdered.length > 0 ? trackOrdered : initialShift.orderedRouteStops;
+    this.timetable.resetShift(initialShift.lineLabel, orderedStops, 28);
 
     this.switchVisuals = new SwitchVisualManager(this.trackNetwork, this.allTracks);
     this.scene.add(this.switchVisuals.group);
@@ -421,16 +506,20 @@ export class OstravaSceneManager {
     this.lastPose = initialPose;
     this.prevNosePos = { x: initialPose.cabEye.x, z: initialPose.cabEye.z };
 
-    this.aiTraffic = new AiTrafficManager(this.trackNetwork, this.allRoads, initialPose.joint, {
-      targetCarCount: 28,
-      targetTramCount: 4,
-    });
+    this.aiTraffic = new WorldRoadTrafficController(
+      this.trackNetwork,
+      this.allRoads,
+      initialPose.joint,
+      {
+        targetCarCount: 28,
+        targetTramCount: 4,
+      }
+    );
     this.aiTrafficVisuals = new AiTrafficVisualManager();
     this.scene.add(this.aiTrafficVisuals.group);
-    this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams());
+    this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams(), initialPose.joint);
 
-    const platforms = computeStopPlatforms(this.stops, this.allTracks);
-    this.pedestrianSim.registerPlatforms(platforms);
+    this.pedestrianSim.registerPlatforms(this.placedPlatforms);
     this.pedestrianVisuals = new PedestrianVisualManager();
     this.scene.add(this.pedestrianVisuals.group);
     const initPedRes = this.pedestrianSim.step(0.016, {
@@ -458,10 +547,11 @@ export class OstravaSceneManager {
 
     this.tram.setBuseDisplay(this.activeLineNumber, this.activeBuseDestination);
     this.tram.setHeadlightMode(this.headlightMode);
-    this.applyTimeOfDay(this.timeOfDay);
+    this.applyAtmosphere(this.atmosphere);
 
     this.tram.updateFromPose(initialPose);
     this.cameraController.update(initialPose);
+    this.envManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
 
     await this.chunkManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
 
@@ -488,7 +578,9 @@ export class OstravaSceneManager {
       selection.lineId,
       selection.direction,
       this.trackNetwork,
-      this.stops
+      this.stops,
+      this.placedPlatforms,
+      this.activeTramProfile.totalLengthMeters
     );
 
     this.activeLineNumber = shift.lineNumber;
@@ -528,7 +620,9 @@ export class OstravaSceneManager {
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
 
-    this.applyTimeOfDay(selection.timeOfDay);
+    this.applyAtmosphere(selection.timeOfDay);
+    this.lastAnnouncedDepartureStop = '';
+    this.audio.resetAnnouncementHistory();
     this.hasStartedShift = true;
     this.mainMenu.markStarted();
 
@@ -623,6 +717,8 @@ export class OstravaSceneManager {
         touchMode: this.savedTouchMode,
         timeOfDay: this.timeOfDay,
         masterVolume: this.audio.getMasterVolume(),
+        graphicsPreset: this.graphicsPreset,
+        atmosphere: this.atmosphere,
       },
     };
     saveGameData(this.getSafeLocalStorage(), data);
@@ -676,24 +772,29 @@ export class OstravaSceneManager {
   private toggleMinimap(): void {
     this.audio.unlock();
     const visible = this.minimap.toggle();
-    this.setTemporaryHint(visible ? 'Minimapa zapnuta (M)' : 'Minimapa skryta (M)', 1200);
+    this.setTemporaryHint(
+      visible
+        ? `Minimapa zapnuta (${formatKeyCodeLabel(this.keyBindings.toggleMinimap)})`
+        : `Minimapa skryta (${formatKeyCodeLabel(this.keyBindings.toggleMinimap)})`,
+      1200
+    );
   }
 
   private cycleTimeOfDay(): void {
     this.audio.unlock();
-    const next = nextTimeOfDay(this.timeOfDay);
-    this.applyTimeOfDay(next);
+    const next = nextAtmosphere(this.atmosphere);
+    this.applyAtmosphere(next);
     this.persistSave();
-    this.setTemporaryHint(`Denní doba: ${LIGHTING_PRESETS[next].label}`, 1500);
+    this.setTemporaryHint(`Atmosféra: ${ATMOSPHERE_PRESETS[next].label}`, 1500);
   }
 
-  private applyTimeOfDay(time: TimeOfDay): void {
-    this.timeOfDay = time;
-    this.mainMenu.setTimeOfDay(time);
-    const preset = LIGHTING_PRESETS[time];
+  private applyAtmosphere(atm: AtmosphereId): void {
+    this.atmosphere = atm;
+    const preset = getAtmospherePreset(atm);
+    this.timeOfDay = preset.timeOfDayEquivalent;
+    this.mainMenu.setTimeOfDay(this.timeOfDay);
 
-    this.scene.background = new THREE.Color(preset.skyHex);
-    this.scene.fog = new THREE.Fog(preset.fogHex, preset.fogNear, preset.fogFar);
+    this.scene.fog = new THREE.FogExp2(preset.fogHex, preset.fogDensity);
     this.hemiLight.color.setHex(preset.hemiSkyHex);
     this.hemiLight.groundColor.setHex(preset.hemiGroundHex);
     this.hemiLight.intensity = preset.hemiIntensity;
@@ -701,8 +802,86 @@ export class OstravaSceneManager {
     this.sunLight.intensity = preset.sunIntensity;
     this.renderer.toneMappingExposure = preset.exposure;
 
-    setChunkNightFactor(preset.nightFactor);
+    const gfx = getGraphicsPreset(this.graphicsPreset);
+    this.envManager.applyAtmosphere(this.scene, preset, gfx.envMapEnabled);
+
+    const texLib = getSharedTextureLibrary();
+    const groundSet = preset.snowCover > 0.5 ? texLib.snowGround : texLib.grass;
+    this.groundMat.map = groundSet.map;
+    this.groundMat.normalMap = groundSet.normalMap;
+    this.groundMat.roughnessMap = groundSet.roughnessMap;
+    this.groundMat.roughness = preset.snowCover > 0.5 ? 0.72 : 0.94 - preset.wetness * 0.45;
+    this.groundMat.needsUpdate = true;
+
+    setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
     this.tram.setNightLightingFactor(preset.nightFactor);
+    this.tram.setWipersActive(preset.wipersActive);
+    this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
+    this.weatherParticles.configure(preset.precipitation, gfx.particleMultiplier);
+
+    if (preset.nightFactor >= 0.65 && this.headlightMode === 'off') {
+      this.headlightMode = preset.autoHeadlights;
+      this.tram.setHeadlightMode(this.headlightMode);
+    }
+    if (atm === 'winter' && !this.christmasLights) {
+      this.christmasLights = true;
+      this.tram.setChristmasLightsEnabled(true);
+    }
+  }
+
+  private applyGraphicsPreset(presetId: GraphicsPresetId): void {
+    this.graphicsPreset = presetId;
+    const gfx = getGraphicsPreset(presetId);
+    this.mainMenu.setGraphicsPreset(presetId);
+
+    const texLib = getSharedTextureLibrary();
+    texLib.setMaxAnisotropy(gfx.maxAnisotropy);
+
+    if (this.sunLight.shadow.mapSize.x !== gfx.shadowMapSize) {
+      this.sunLight.shadow.mapSize.set(gfx.shadowMapSize, gfx.shadowMapSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    const half = gfx.shadowFrustumHalf;
+    this.sunLight.shadow.camera.left = -half;
+    this.sunLight.shadow.camera.right = half;
+    this.sunLight.shadow.camera.top = half;
+    this.sunLight.shadow.camera.bottom = -half;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+
+    this.postProcessing.applyPreset(
+      gfx,
+      window.innerWidth,
+      Math.max(1, window.innerHeight),
+      window.devicePixelRatio || 1
+    );
+
+    const atmPreset = getAtmospherePreset(this.atmosphere);
+    this.envManager.applyAtmosphere(this.scene, atmPreset, gfx.envMapEnabled);
+    this.weatherParticles.configure(atmPreset.precipitation, gfx.particleMultiplier);
+  }
+
+  private toggleChristmasLights(): void {
+    this.audio.unlock();
+    this.christmasLights = !this.christmasLights;
+    this.tram.setChristmasLightsEnabled(this.christmasLights);
+    this.setTemporaryHint(
+      this.christmasLights ? '🎄 Vánoční osvětlení tramvaje ZAPNUTO' : 'Vánoční osvětlení VYPNUTO',
+      1500
+    );
+  }
+
+  private toggleMute(): void {
+    const muted = this.audio.toggleMute();
+    if (!muted) {
+      this.audio.unlock();
+    }
+    this.setTemporaryHint(muted ? '🔇 Zvuk ztlumen (M)' : '🔊 Zvuk zapnut (M)', 1300);
+  }
+
+  private toggleDevOverlay(): void {
+    const visible = this.hud.toggleDevOverlay();
+    this.setTemporaryHint(visible ? 'Výkonový overlay ZAPNUT (F3)' : 'Výkonový overlay SKRYT (F3)', 1200);
   }
 
   private cycleHeadlights(): void {
@@ -776,7 +955,8 @@ export class OstravaSceneManager {
       chunk,
       160
     );
-    const group = buildChunkGroup(key, chunk, localTracks, localRoads);
+    const gfx = getGraphicsPreset(this.graphicsPreset);
+    const group = buildChunkGroup(key, chunk, localTracks, localRoads, gfx.treesEnabled);
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
     this.syncAiRoads();
@@ -818,6 +998,7 @@ export class OstravaSceneManager {
     }
     if (res.event === 'opened') {
       this.tram.setDoorsOpen(true);
+      this.audio.playDoorOpen();
       this.setTemporaryHint(res.message, 2200);
     } else if (res.event === 'closing_started') {
       this.audio.playDoorWarning();
@@ -934,7 +1115,9 @@ export class OstravaSceneManager {
   private readonly onResize = (): void => {
     const width = window.innerWidth;
     const height = Math.max(1, window.innerHeight);
-    this.renderer.setSize(width, height);
+    const gfx = getGraphicsPreset(this.graphicsPreset);
+    const pr = Math.min(window.devicePixelRatio || 1, gfx.pixelRatioCap);
+    this.postProcessing.resize(width, height, pr);
     this.cameraController.setAspect(width / height);
     this.dispecerScreen.resize();
   };
@@ -974,6 +1157,12 @@ export class OstravaSceneManager {
       return;
     }
 
+    if (ev.code === 'F3' && !ev.repeat) {
+      ev.preventDefault();
+      this.toggleDevOverlay();
+      return;
+    }
+
     const kb = this.keyBindings;
     const isUp = ev.code === kb.controllerUp || (ev.code === 'ArrowUp' && this.isFallbackCodeUnbound('ArrowUp'));
     const isDown =
@@ -1004,7 +1193,10 @@ export class OstravaSceneManager {
       return;
     }
 
-    if (ev.code === kb.emergencyBrake) {
+    if (
+      ev.code === kb.emergencyBrake ||
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
+    ) {
       ev.preventDefault();
       this.setEmergencyBrake(true);
       return;
@@ -1023,7 +1215,10 @@ export class OstravaSceneManager {
     } else if (ev.code === kb.toggleSwitch) {
       ev.preventDefault();
       this.toggleNextSwitch();
-    } else if (ev.code === kb.ringBell) {
+    } else if (
+      ev.code === kb.ringBell ||
+      (ev.code === 'Space' && this.isFallbackCodeUnbound('Space'))
+    ) {
       ev.preventDefault();
       this.ringBell();
     } else if (ev.code === kb.toggleMinimap) {
@@ -1035,11 +1230,17 @@ export class OstravaSceneManager {
     } else if (ev.code === kb.cycleHeadlights) {
       ev.preventDefault();
       this.cycleHeadlights();
+    } else if (ev.code === kb.toggleMute) {
+      ev.preventDefault();
+      this.toggleMute();
     }
   };
 
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
-    if (ev.code === this.keyBindings.emergencyBrake) {
+    if (
+      ev.code === this.keyBindings.emergencyBrake ||
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
+    ) {
       this.controls.emergencyBrake = false;
     }
   };
@@ -1071,7 +1272,12 @@ export class OstravaSceneManager {
     }
 
     const dt = menuOpen ? 0 : rawDt;
+    if (rawDt > 0.001 && rawDt < 0.5) {
+      const instantFps = 1 / rawDt;
+      this.smoothedFps = this.smoothedFps * 0.9 + instantFps * 0.1;
+    }
 
+    const atmPreset = getAtmospherePreset(this.atmosphere);
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
     if (doorsOpenNow) {
       if (this.controllerNotchIndex > 0) {
@@ -1092,6 +1298,8 @@ export class OstravaSceneManager {
       allowReverse: this.reverseArmed,
       doorsOpen: doorsOpenNow,
       passengerCount: this.tramState.passengerCount,
+      adhesionMultiplier:
+        notchSpec.value > 0 ? atmPreset.accelAdhesion : atmPreset.brakingAdhesion,
     };
 
     if (nowMs > this.statusHintUntilMs) {
@@ -1107,7 +1315,16 @@ export class OstravaSceneManager {
     const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
     this.lastPose = pose;
     this.tram.updateFromPose(pose);
-    this.cameraController.update(pose);
+    this.tram.updateEffects(
+      dt,
+      this.tramState.braking || this.tramState.magneticBrakeActive || this.tramState.controller < -0.05
+    );
+    this.cameraController.update(pose, {
+      dt: rawDt,
+      speedMs: this.tramState.speed,
+      accelMs2: this.tramState.acceleration,
+      inSwitchZone: this.tramState.inSwitchOrCurveZone,
+    });
 
     if (this.takeoverSession && dt > 0) {
       if (this.takeoverSession.lastPos) {
@@ -1143,7 +1360,11 @@ export class OstravaSceneManager {
 
     if (this.aiTraffic && this.signalManager) {
       this.aiTraffic.step(dt, pose, this.signalManager);
-      this.aiTrafficVisuals?.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams());
+      this.aiTrafficVisuals?.sync(
+        this.aiTraffic.getCars(),
+        this.aiTraffic.getTrams(),
+        pose.joint
+      );
     }
 
     const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
@@ -1172,9 +1393,18 @@ export class OstravaSceneManager {
       activeStopId: tt.activeStopId,
       pose,
     });
-    const pedNetDelta = pedRes.boardedDelta - pedRes.alightedDelta;
-    if (pedRes.boardedDelta > 0) {
-      this.timetable.recordBoardedPassengers(pedRes.boardedDelta);
+    const totalBoarded = pedRes.boardedDelta + pedRes.runnerBoardedDelta;
+    const pedNetDelta = totalBoarded - pedRes.alightedDelta;
+    if (totalBoarded > 0) {
+      this.timetable.recordBoardedPassengers(totalBoarded);
+    }
+    if (pedRes.runnerBoardedDelta > 0) {
+      const bonus = pedRes.runnerBoardedDelta * 15;
+      this.timetable.awardBonusPoints(bonus);
+      this.setTemporaryHint(
+        `Dobíhající cestující stihl nastoupit (+${bonus} b.)`,
+        2400
+      );
     }
     const livePassengerCount =
       pedNetDelta !== 0
@@ -1188,8 +1418,9 @@ export class OstravaSceneManager {
     };
 
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
-    this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null);
+    this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null, pose.joint);
 
+    const curveRadiusMeters = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
     if (menuOpen) {
       this.audio.update({
         dt: 0.016,
@@ -1198,6 +1429,7 @@ export class OstravaSceneManager {
         braking: false,
         magneticBrake: false,
         inSwitchZone: false,
+        curveRadiusMeters: Infinity,
       });
     } else {
       this.audio.update({
@@ -1207,22 +1439,48 @@ export class OstravaSceneManager {
         braking: this.tramState.braking,
         magneticBrake: this.tramState.magneticBrakeActive,
         inSwitchZone: this.tramState.inSwitchOrCurveZone,
+        curveRadiusMeters,
       });
     }
 
-    // Keep ground, dynamic street lights, and shadow frustum centered near the tram
-    const preset = LIGHTING_PRESETS[this.timeOfDay];
+    // DPO Ostrava next-stop audio announcement after departure from stop
+    if (
+      !menuOpen &&
+      !tt.doorsOpen &&
+      this.tramState.speed > 2.2 &&
+      tt.nextScheduledStopName &&
+      tt.nextScheduledStopName !== this.lastAnnouncedDepartureStop
+    ) {
+      this.lastAnnouncedDepartureStop = tt.nextScheduledStopName;
+      this.audio.announceNextStop(tt.nextScheduledStopName);
+    }
+
+    // Keep ground, sky dome, weather particles, dynamic lights, and tight shadow frustum centered near tram
     this.groundMesh.position.set(pose.joint.x, -0.02, pose.joint.z);
+    this.envManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.weatherParticles.update(rawDt, pose.joint.x, pose.joint.z);
     this.sunLight.position.set(
-      pose.joint.x + preset.sunOffset[0],
-      preset.sunOffset[1],
-      pose.joint.z + preset.sunOffset[2]
+      pose.joint.x + atmPreset.sunOffset[0],
+      atmPreset.sunOffset[1],
+      pose.joint.z + atmPreset.sunOffset[2]
     );
     this.sunLight.target.position.set(pose.joint.x, 0, pose.joint.z);
     this.sunLight.target.updateMatrixWorld();
-    this.updateStreetPointLights(pose.joint.x, pose.joint.z, preset.nightFactor);
+    this.updateStreetPointLights(pose.joint.x, pose.joint.z, atmPreset.nightFactor);
 
     void this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    for (const chunkGrp of this.chunkGroups.values()) {
+      const center = chunkGrp.userData.chunkCenter as Vec2 | undefined;
+      if (!center) continue;
+      const dx = center.x - pose.joint.x;
+      const dz = center.z - pose.joint.z;
+      const isNear = dx * dx + dz * dz <= 420 * 420;
+      for (const child of chunkGrp.children) {
+        if (child.userData.nearDetail) {
+          child.visible = isNear;
+        }
+      }
+    }
 
     const speedKmh = Math.abs(this.tramState.speed) * 3.6;
     const nearest = findNearestStop(pose.joint.x, pose.joint.z, this.stops);
@@ -1261,6 +1519,10 @@ export class OstravaSceneManager {
       doorPhase: tt.doorPhase,
       controller: this.tramState.controller,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
+      braking: this.tramState.braking,
+      switchAhead: Boolean(upcomingSwitch && upcomingSwitch.distanceMeters < 65),
+      slipperyRails: atmPreset.isSlippery,
+      nextStopName: tt.nextScheduledStopName ?? stopName,
       upcomingSignal,
     });
 
@@ -1337,6 +1599,14 @@ export class OstravaSceneManager {
       navigationInstruction,
       navigationAligned,
       timeOfDay: this.timeOfDay,
+      atmosphere: this.atmosphere,
+      isSlippery: atmPreset.isSlippery,
+      christmasLights: this.christmasLights,
+      audioMuted: this.audio.isMuted(),
+      graphicsPreset: this.graphicsPreset,
+      fps: this.smoothedFps,
+      drawCalls: this.lastDrawCalls,
+      triangles: this.lastTriangles,
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
       tramDisplayName: this.activeTramProfile.displayName,
@@ -1348,6 +1618,11 @@ export class OstravaSceneManager {
           }
         : null,
     });
+
+    this.renderer.info.reset();
+    this.postProcessing.render();
+    this.lastDrawCalls = this.renderer.info.render.calls;
+    this.lastTriangles = this.renderer.info.render.triangles;
 
     const totalTrackLen = this.trackNetwork
       .getEdges()
@@ -1395,12 +1670,17 @@ export class OstravaSceneManager {
       activeLine: this.activeLineNumber,
       buseText: `${this.activeLineNumber} ${this.activeBuseDestination}`,
       timeOfDay: this.timeOfDay,
+      atmosphere: this.atmosphere,
+      graphicsPreset: this.graphicsPreset,
+      christmasLights: this.christmasLights,
+      audioMuted: this.audio.isMuted(),
+      drawCalls: this.lastDrawCalls,
+      triangles: this.lastTriangles,
+      fps: Math.round(this.smoothedFps),
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
       menuOpen,
     };
-
-    this.renderer.render(this.scene, this.cameraController.camera);
   };
 
   dispose(): void {
@@ -1422,6 +1702,9 @@ export class OstravaSceneManager {
     this.signalVisuals?.dispose();
     this.aiTrafficVisuals?.dispose();
     this.pedestrianVisuals?.dispose();
+    this.weatherParticles.dispose();
+    this.envManager.dispose();
+    this.postProcessing.dispose();
     for (const group of this.chunkGroups.values()) {
       disposeChunkGroup(group);
     }

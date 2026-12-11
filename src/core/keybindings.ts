@@ -9,7 +9,8 @@ export type KeyActionId =
   | 'toggleCamera'
   | 'toggleMinimap'
   | 'cycleTimeOfDay'
-  | 'cycleHeadlights';
+  | 'cycleHeadlights'
+  | 'toggleMute';
 
 export type KeyBindingMap = Record<KeyActionId, string>;
 
@@ -55,7 +56,7 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     label: 'Nouzová brzda',
     shortLabel: 'mag. brzda',
     description: 'Držení aktivuje elektromagnetickou kolejnicovou brzdu',
-    defaultCode: 'Space',
+    defaultCode: 'KeyB',
   },
   {
     id: 'toggleDoors',
@@ -75,14 +76,14 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     id: 'ringBell',
     label: 'Zvonek',
     shortLabel: 'Zvonek',
-    description: 'Zazvoní výstražným zvonkem tramvaje',
+    description: 'Zazvoní výstražným zvonkem tramvaje (také Mezerník)',
     defaultCode: 'KeyH',
   },
   {
     id: 'toggleCamera',
     label: 'Kamera',
     shortLabel: 'Kamera',
-    description: 'Přepne mezi volnou kamerou a kabinou řidiče',
+    description: 'Přepíná Kabina řidiče → Sledovací → Volná kamera',
     defaultCode: 'KeyC',
   },
   {
@@ -90,13 +91,13 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     label: 'Minimapa',
     shortLabel: 'Mapa',
     description: 'Zobrazí nebo skryje minimapu sítě DPO',
-    defaultCode: 'KeyM',
+    defaultCode: 'KeyV',
   },
   {
     id: 'cycleTimeOfDay',
-    label: 'Denní doba',
-    shortLabel: 'Den/noc',
-    description: 'Přepíná Den → Soumrak → Noc',
+    label: 'Atmosféra / počasí',
+    shortLabel: 'Počasí',
+    description: 'Přepíná Den → Podvečer → Noc → Déšť → Zima',
     defaultCode: 'KeyN',
   },
   {
@@ -106,20 +107,28 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     description: 'Přepíná potkávací / dálková / vypnutá světla',
     defaultCode: 'KeyL',
   },
+  {
+    id: 'toggleMute',
+    label: 'Ztlumit zvuk',
+    shortLabel: 'Zvuk',
+    description: 'Zapne nebo ztlumí zvukový engine a hlášení DPO',
+    defaultCode: 'KeyM',
+  },
 ];
 
 export const DEFAULT_KEY_BINDINGS: KeyBindingMap = {
   controllerUp: 'KeyW',
   controllerDown: 'KeyS',
   controllerNeutral: 'KeyQ',
-  emergencyBrake: 'Space',
+  emergencyBrake: 'KeyB',
   toggleDoors: 'KeyE',
   toggleSwitch: 'KeyG',
   ringBell: 'KeyH',
   toggleCamera: 'KeyC',
-  toggleMinimap: 'KeyM',
+  toggleMinimap: 'KeyV',
   cycleTimeOfDay: 'KeyN',
   cycleHeadlights: 'KeyL',
+  toggleMute: 'KeyM',
 };
 
 export function createDefaultKeyBindings(): KeyBindingMap {

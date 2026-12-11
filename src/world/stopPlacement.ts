@@ -512,7 +512,7 @@ export function computeStopPlatforms(
   allTracks: readonly OsmTrack[]
 ): PlacedPlatform[] {
   const placed: PlacedPlatform[] = [];
-  const candidateLengths = [22, 16, 12];
+  const candidateLengths = [28, 25, 22, 16, 12];
   const candidateOffsets = [DEFAULT_PLATFORM_OFFSET, 2.55, 2.35, 2.75, 3.0];
 
   for (const stop of stops) {

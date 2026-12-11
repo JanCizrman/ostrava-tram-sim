@@ -88,6 +88,7 @@ export interface TramControls {
   readonly speedLimitKmh?: number;
   readonly inSwitchOrCurveZone?: boolean;
   readonly suppressOverspeedPenalty?: boolean;
+  readonly adhesionMultiplier?: number;
 }
 
 export interface TramConfig {
@@ -295,14 +296,18 @@ export function stepTramSpeed(
     }
   }
 
-  // 2. Compute longitudinal forces & mass inertia (F = m * a)
+  // 2. Compute longitudinal forces & mass inertia (F = m * a), modulated by rail adhesion
+  const adhesion = Math.max(0.35, Math.min(1.0, controls.adhesionMultiplier ?? 1.0));
+  const effectiveTractionForceN = cfg.maxTractionForceN * (0.25 + 0.75 * adhesion);
+  const effectiveServiceBrakeForceN = cfg.maxServiceBrakeForceN * adhesion;
+  const effectiveMagBrakeForceN = cfg.magneticTrackBrakeForceN * (0.85 + 0.15 * adhesion);
   const rollingForce = totalMassKg * 9.81 * cfg.rollingResistanceCoeff;
   const aeroForce = cfg.aeroDragFactor * speed * speed;
   const resistanceForce = rollingForce + aeroForce;
 
   if (emergency) {
     const totalBrakeForce =
-      cfg.maxServiceBrakeForceN + cfg.magneticTrackBrakeForceN + resistanceForce;
+      effectiveServiceBrakeForceN + effectiveMagBrakeForceN + resistanceForce;
     const decel = totalBrakeForce / totalMassKg;
     if (Math.abs(speed) <= decel * clampedDt) {
       speed = 0;
@@ -311,7 +316,7 @@ export function stepTramSpeed(
     }
   } else if (controls.doorsOpen) {
     if (Math.abs(speed) > 0.01) {
-      const decel = (cfg.maxServiceBrakeForceN * 0.8 + resistanceForce) / totalMassKg;
+      const decel = (effectiveServiceBrakeForceN * 0.8 + resistanceForce) / totalMassKg;
       if (Math.abs(speed) <= decel * clampedDt) {
         speed = 0;
       } else {
@@ -323,24 +328,26 @@ export function stepTramSpeed(
   } else if (hasSteppedTarget) {
     if (controller > 0.001) {
       if (speed < -0.05) {
-        const decel = (cfg.maxServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
+        const decel =
+          (effectiveServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) /
+          totalMassKg;
         speed = Math.min(0, speed + decel * clampedDt);
       } else {
-        const netForce = controller * cfg.maxTractionForceN - resistanceForce;
+        const netForce = controller * effectiveTractionForceN - resistanceForce;
         const accel = netForce / totalMassKg;
         speed = Math.max(0, Math.min(cfg.maxForwardSpeed, speed + accel * clampedDt));
       }
     } else if (controller < -0.001) {
       if (speed > 0.005) {
         const brakeLevel = Math.abs(controller);
-        const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+        const decel = (brakeLevel * effectiveServiceBrakeForceN + resistanceForce) / totalMassKg;
         const step = decel * clampedDt;
         speed = speed <= step ? 0 : speed - step;
       } else if (controls.allowReverse) {
         const revEffort = Math.max(0.2, Math.abs(controller));
         const targetRevSpeed = -cfg.maxReverseSpeed * revEffort;
         if (speed > targetRevSpeed) {
-          const revForce = revEffort * cfg.maxTractionForceN * 0.55 - resistanceForce;
+          const revForce = revEffort * effectiveTractionForceN * 0.55 - resistanceForce;
           const revAccel = Math.max(0.1, revForce / totalMassKg);
           speed = Math.max(targetRevSpeed, speed - revAccel * clampedDt);
         } else {
@@ -348,7 +355,7 @@ export function stepTramSpeed(
         }
       } else if (speed < -0.005) {
         const brakeLevel = Math.max(0.25, Math.abs(controller));
-        const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+        const decel = (brakeLevel * effectiveServiceBrakeForceN + resistanceForce) / totalMassKg;
         const step = decel * clampedDt;
         speed = Math.abs(speed) <= step ? 0 : speed + step;
       } else {
@@ -369,21 +376,22 @@ export function stepTramSpeed(
     }
   } else if (controls.accelerate && !controls.brakeOrReverse) {
     if (speed < -0.05) {
-      const decel = (cfg.maxServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
+      const decel =
+        (effectiveServiceBrakeForceN * Math.max(0.3, controller) + resistanceForce) / totalMassKg;
       speed = Math.min(0, speed + decel * clampedDt);
     } else {
-      const netForce = controller * cfg.maxTractionForceN - resistanceForce;
+      const netForce = controller * effectiveTractionForceN - resistanceForce;
       const accel = netForce / totalMassKg;
       speed = Math.max(0, Math.min(cfg.maxForwardSpeed, speed + accel * clampedDt));
     }
   } else if (controls.brakeOrReverse && !controls.accelerate) {
     if (speed > 0.005) {
       const brakeLevel = Math.max(0.15, Math.abs(controller));
-      const decel = (brakeLevel * cfg.maxServiceBrakeForceN + resistanceForce) / totalMassKg;
+      const decel = (brakeLevel * effectiveServiceBrakeForceN + resistanceForce) / totalMassKg;
       speed = Math.max(0, speed - decel * clampedDt);
     } else {
       const revEffort = Math.max(0.15, Math.abs(controller));
-      const revForce = revEffort * cfg.maxTractionForceN * 0.55 - resistanceForce;
+      const revForce = revEffort * effectiveTractionForceN * 0.55 - resistanceForce;
       const revAccel = Math.max(0.1, revForce / totalMassKg);
       speed = Math.max(-cfg.maxReverseSpeed, speed - revAccel * clampedDt);
     }

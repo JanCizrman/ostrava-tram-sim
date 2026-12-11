@@ -1,5 +1,181 @@
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 export type HeadlightMode = 'off' | 'low' | 'high';
+export type AtmosphereId = 'day' | 'dusk' | 'night' | 'rain' | 'winter';
+export type PrecipitationType = 'none' | 'rain' | 'snow';
+
+export interface AtmospherePreset {
+  readonly id: AtmosphereId;
+  readonly label: string;
+  readonly timeOfDayEquivalent: TimeOfDay;
+  readonly skyZenithHex: number;
+  readonly skyHorizonHex: number;
+  readonly fogHex: number;
+  readonly fogDensity: number;
+  readonly sunHex: number;
+  readonly sunIntensity: number;
+  readonly sunOffset: readonly [number, number, number];
+  readonly hemiSkyHex: number;
+  readonly hemiGroundHex: number;
+  readonly hemiIntensity: number;
+  readonly exposure: number;
+  readonly nightFactor: number;
+  readonly precipitation: PrecipitationType;
+  readonly brakingAdhesion: number;
+  readonly accelAdhesion: number;
+  readonly isSlippery: boolean;
+  readonly wipersActive: boolean;
+  readonly wetness: number;
+  readonly snowCover: number;
+  readonly autoHeadlights: HeadlightMode;
+}
+
+export const ATMOSPHERE_ORDER: readonly AtmosphereId[] = [
+  'day',
+  'dusk',
+  'night',
+  'rain',
+  'winter',
+];
+
+export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
+  day: {
+    id: 'day',
+    label: 'Den',
+    timeOfDayEquivalent: 'day',
+    skyZenithHex: 0x3b82c4,
+    skyHorizonHex: 0xc2ddf2,
+    fogHex: 0xbad6ec,
+    fogDensity: 0.00055,
+    sunHex: 0xfff7e6,
+    sunIntensity: 2.35,
+    sunOffset: [120, 185, 95],
+    hemiSkyHex: 0xdbeafe,
+    hemiGroundHex: 0x475569,
+    hemiIntensity: 1.05,
+    exposure: 1.05,
+    nightFactor: 0.0,
+    precipitation: 'none',
+    brakingAdhesion: 1.0,
+    accelAdhesion: 1.0,
+    isSlippery: false,
+    wipersActive: false,
+    wetness: 0.0,
+    snowCover: 0.0,
+    autoHeadlights: 'low',
+  },
+  dusk: {
+    id: 'dusk',
+    label: 'Podvečer',
+    timeOfDayEquivalent: 'dusk',
+    skyZenithHex: 0x1e2442,
+    skyHorizonHex: 0xd97757,
+    fogHex: 0x4c3f5c,
+    fogDensity: 0.00125,
+    sunHex: 0xff9a52,
+    sunIntensity: 1.15,
+    sunOffset: [-170, 48, 125],
+    hemiSkyHex: 0x9d7db0,
+    hemiGroundHex: 0x262938,
+    hemiIntensity: 0.62,
+    exposure: 0.94,
+    nightFactor: 0.68,
+    precipitation: 'none',
+    brakingAdhesion: 1.0,
+    accelAdhesion: 1.0,
+    isSlippery: false,
+    wipersActive: false,
+    wetness: 0.0,
+    snowCover: 0.0,
+    autoHeadlights: 'low',
+  },
+  night: {
+    id: 'night',
+    label: 'Noc',
+    timeOfDayEquivalent: 'night',
+    skyZenithHex: 0x040914,
+    skyHorizonHex: 0x13223b,
+    fogHex: 0x091020,
+    fogDensity: 0.00175,
+    sunHex: 0x93b8f0,
+    sunIntensity: 0.32,
+    sunOffset: [-100, 150, -85],
+    hemiSkyHex: 0x1e3358,
+    hemiGroundHex: 0x0b1120,
+    hemiIntensity: 0.34,
+    exposure: 0.9,
+    nightFactor: 1.0,
+    precipitation: 'none',
+    brakingAdhesion: 1.0,
+    accelAdhesion: 1.0,
+    isSlippery: false,
+    wipersActive: false,
+    wetness: 0.0,
+    snowCover: 0.0,
+    autoHeadlights: 'high',
+  },
+  rain: {
+    id: 'rain',
+    label: 'Déšť',
+    timeOfDayEquivalent: 'dusk',
+    skyZenithHex: 0x2d3a4b,
+    skyHorizonHex: 0x64748b,
+    fogHex: 0x526071,
+    fogDensity: 0.0021,
+    sunHex: 0xcbd5e1,
+    sunIntensity: 0.85,
+    sunOffset: [80, 140, 60],
+    hemiSkyHex: 0x94a3b8,
+    hemiGroundHex: 0x27303d,
+    hemiIntensity: 0.78,
+    exposure: 0.92,
+    nightFactor: 0.35,
+    precipitation: 'rain',
+    brakingAdhesion: 0.68,
+    accelAdhesion: 0.78,
+    isSlippery: true,
+    wipersActive: true,
+    wetness: 0.9,
+    snowCover: 0.0,
+    autoHeadlights: 'low',
+  },
+  winter: {
+    id: 'winter',
+    label: 'Zima',
+    timeOfDayEquivalent: 'day',
+    skyZenithHex: 0x647d99,
+    skyHorizonHex: 0xd8e2ec,
+    fogHex: 0xcbd5e1,
+    fogDensity: 0.00155,
+    sunHex: 0xeaf4ff,
+    sunIntensity: 1.45,
+    sunOffset: [105, 130, 80],
+    hemiSkyHex: 0xe2e8f0,
+    hemiGroundHex: 0x94a3b8,
+    hemiIntensity: 0.98,
+    exposure: 1.0,
+    nightFactor: 0.28,
+    precipitation: 'snow',
+    brakingAdhesion: 0.74,
+    accelAdhesion: 0.8,
+    isSlippery: true,
+    wipersActive: true,
+    wetness: 0.25,
+    snowCover: 1.0,
+    autoHeadlights: 'low',
+  },
+};
+
+export function getAtmospherePreset(id: AtmosphereId): AtmospherePreset {
+  return ATMOSPHERE_PRESETS[id] ?? ATMOSPHERE_PRESETS.day;
+}
+
+export function nextAtmosphere(current: AtmosphereId): AtmosphereId {
+  const idx = ATMOSPHERE_ORDER.indexOf(current);
+  if (idx < 0 || idx === ATMOSPHERE_ORDER.length - 1) {
+    return ATMOSPHERE_ORDER[0];
+  }
+  return ATMOSPHERE_ORDER[idx + 1];
+}
 
 export interface LightingPreset {
   readonly id: TimeOfDay;

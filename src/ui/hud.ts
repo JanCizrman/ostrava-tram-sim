@@ -1,7 +1,10 @@
 import {
+  ATMOSPHERE_ORDER,
+  ATMOSPHERE_PRESETS,
   CONTROLLER_NOTCHES,
   DEFAULT_KEY_BINDINGS,
-  LIGHTING_PRESETS,
+  GRAPHICS_PRESET_ORDER,
+  GRAPHICS_PRESETS,
   classifyScheduleDeviation,
   formatCzkAmount,
   formatHeadlightLabel,
@@ -10,7 +13,9 @@ import {
   formatSwitchDirectionLabel,
   formatTramSignalLabel,
   getControllerNotchSpec,
+  type AtmosphereId,
   type DoorPhase,
+  type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
   type StopCyclePhase,
@@ -66,6 +71,14 @@ export interface HudSnapshot {
   readonly navigationInstruction: string;
   readonly navigationAligned: boolean;
   readonly timeOfDay: TimeOfDay;
+  readonly atmosphere: AtmosphereId;
+  readonly isSlippery: boolean;
+  readonly christmasLights: boolean;
+  readonly audioMuted: boolean;
+  readonly graphicsPreset: GraphicsPresetId;
+  readonly fps: number;
+  readonly drawCalls: number;
+  readonly triangles: number;
   readonly headlightMode: HeadlightMode;
   readonly minimapVisible: boolean;
   readonly tramDisplayName?: string;
@@ -86,6 +99,10 @@ export interface TramHudCallbacks {
   readonly onOpenMenu: () => void;
   readonly onToggleMinimap: () => void;
   readonly onCycleTimeOfDay: () => void;
+  readonly onSelectAtmosphere: (atmosphere: AtmosphereId) => void;
+  readonly onToggleChristmasLights: () => void;
+  readonly onToggleMute: () => void;
+  readonly onSelectGraphicsPreset: (preset: GraphicsPresetId) => void;
   readonly onCycleHeadlights: () => void;
   readonly onControllerStepUp: () => void;
   readonly onControllerStepDown: () => void;
@@ -242,6 +259,53 @@ function ensureHudStyles(): void {
       border-radius: 6px;
       font-size: 11.5px;
       font-weight: 700;
+    }
+    .tsw-atmo-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      pointer-events: auto;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .tsw-atmo-btn {
+      cursor: pointer;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.65);
+      color: #cbd5e1;
+      font-size: 11.5px;
+      font-weight: 700;
+      font-family: inherit;
+      transition: all 120ms ease;
+    }
+    .tsw-atmo-btn:hover {
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #f8fafc;
+    }
+    .tsw-atmo-btn.is-active {
+      background: rgba(14, 116, 144, 0.45);
+      border-color: rgba(45, 212, 191, 0.85);
+      color: #ffffff;
+    }
+    .tsw-dev-overlay {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #e2e8f0;
+      background: rgba(8, 13, 24, 0.84);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      display: none;
+      pointer-events: none;
+      white-space: pre;
     }
 
     /* 2. Bottom-left driver desk */
@@ -705,6 +769,15 @@ export class TramHud {
   private readonly ctxViolationEl: HTMLElement;
   private readonly ctxNavEl: HTMLElement;
   private readonly ctxHintEl: HTMLElement;
+  private readonly ctxSlipperyEl: HTMLElement;
+  private readonly atmosphereButtons = new Map<AtmosphereId, HTMLButtonElement>();
+  private readonly christmasToggleBtn: HTMLButtonElement;
+  private readonly muteToggleBtn: HTMLButtonElement;
+  private readonly devOverlayEl: HTMLElement;
+  private devOverlayVisible = false;
+  private readonly isTouchCapableDevice: boolean;
+  private readonly helpTouchToggleBtn: HTMLButtonElement;
+  private readonly graphicsPresetButtons = new Map<GraphicsPresetId, HTMLButtonElement>();
 
   // Bottom-left driver desk
   private readonly leverThumbEl: HTMLElement;
@@ -779,8 +852,25 @@ export class TramHud {
       return `<div class="tsw-notch-row" data-notch="${n.index}"><span>${code}</span><span style="opacity:0.78;font-size:9.5px;">${pct}</span></div>`;
     }).join('');
 
+    this.isTouchCapableDevice =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+
+    const atmosphereButtonsHtml = ATMOSPHERE_ORDER.map((id) => {
+      const preset = ATMOSPHERE_PRESETS[id];
+      return `<button type="button" class="tsw-atmo-btn" data-atmosphere="${id}">${preset.label}</button>`;
+    }).join('');
+
+    const graphicsButtonsHtml = GRAPHICS_PRESET_ORDER.map((id) => {
+      const g = GRAPHICS_PRESETS[id];
+      return `<button type="button" class="tsw-btn" data-graphics-preset="${id}">${g.shortLabel}</button>`;
+    }).join('');
+
     this.root.innerHTML = `
-      <!-- 1. TOP CENTER BUSE STRIP + CONTEXT -->
+      <!-- 0. DEV PERFORMANCE OVERLAY (F3) -->
+      <div class="tsw-dev-overlay" data-role="dev-overlay"></div>
+
+      <!-- 1. TOP CENTER BUSE STRIP + ATMOSPHERE + CONTEXT -->
       <div class="tsw-top-wrap">
         <div class="tsw-glass" data-role="dispecer-takeover-bar" style="display:none;align-items:center;gap:10px;padding:6px 12px;border-radius:999px;border:1px solid rgba(56,189,248,0.55);background:rgba(12,24,42,0.88);pointer-events:auto;">
           <span data-role="takeover-status-text" style="font-size:12px;font-weight:800;color:#e0f2fe;letter-spacing:0.01em;white-space:nowrap;">Režim Dispečer • Výdělek: +0 Kč</span>
@@ -794,7 +884,7 @@ export class TramHud {
               <circle cx="8.5" cy="14.5" r="1" fill="#2dd4bf"/>
               <circle cx="15.5" cy="14.5" r="1" fill="#2dd4bf"/>
             </svg>
-            <span class="tsw-line-title" data-role="line-label">LINKA 2 → CENTRUM</span>
+            <span class="tsw-line-title" data-role="line-label">LINKA 1 → DUBINA</span>
           </span>
           <span class="tsw-buse-sep"></span>
           <span class="tsw-buse-item" style="color:#cbd5e1;">
@@ -813,9 +903,18 @@ export class TramHud {
             Výhybka —
           </button>
           <span class="tsw-buse-sep"></span>
-          <button type="button" class="tsw-switch-pill tsw-touch-toggle" data-role="touch-toggle-btn" title="Zapnout/vypnout dotykové ovládání">
+          <button type="button" class="tsw-switch-pill" data-role="mute-toggle-btn" title="Ztlumit/zapnout zvuk (M)">
+            🔊 Zvuk
+          </button>
+          <button type="button" class="tsw-switch-pill tsw-touch-toggle" data-role="touch-toggle-btn" title="Zapnout/vypnout dotykové ovládání" style="${this.isTouchCapableDevice ? '' : 'display:none;'}">
             Dotyk
           </button>
+        </div>
+
+        <div class="tsw-glass tsw-atmo-bar" data-role="atmosphere-bar">
+          ${atmosphereButtonsHtml}
+          <span class="tsw-buse-sep"></span>
+          <button type="button" class="tsw-atmo-btn" data-role="christmas-toggle-btn" title="Zapnout/vypnout vánoční osvětlení tramvaje">🎄 Vánoční</button>
         </div>
 
         <div class="tsw-glass tsw-context-strip" data-role="context-strip">
@@ -825,6 +924,7 @@ export class TramHud {
               <div class="tsw-ctx-fill" data-role="boarding-fill"></div>
             </div>
           </div>
+          <span class="tsw-ctx-pill" data-role="ctx-slippery" style="background:rgba(234,179,8,0.22);border:1px solid rgba(250,204,21,0.65);color:#fef08a;">⚠ Kluzké koleje (delší brzdná dráha)</span>
           <span class="tsw-ctx-pill" data-role="ctx-upcoming" style="background:rgba(245,158,11,0.2);border:1px solid rgba(251,191,36,0.55);color:#fde68a;"></span>
           <span class="tsw-ctx-pill" data-role="ctx-violation" style="background:rgba(153,27,27,0.55);border:1px solid rgba(248,113,113,0.7);color:#fecaca;"></span>
           <span class="tsw-ctx-pill" data-role="ctx-nav" style="background:rgba(13,148,136,0.22);border:1px solid rgba(45,212,191,0.45);color:#99f6e4;"></span>
@@ -956,8 +1056,13 @@ export class TramHud {
             <button type="button" class="tsw-btn" data-role="map-btn">Mapa</button>
             <button type="button" class="tsw-btn" data-role="time-btn">Den</button>
             <button type="button" class="tsw-btn" data-role="lights-btn">Světla</button>
+            <button type="button" class="tsw-btn" data-role="help-touch-toggle">Dotyk</button>
           </div>
-          <div class="tsw-muted-meta" data-role="meta-status">Volná kamera • Chunky: 0</div>
+          <div class="tsw-actions-row">
+            <span style="font-size:11px;color:#94a3b8;font-weight:700;">Grafika:</span>
+            ${graphicsButtonsHtml}
+          </div>
+          <div class="tsw-muted-meta" data-role="meta-status">Volná kamera • Chunky: 0 • F3 výkon</div>
         </div>
 
         <div class="tsw-pill-row">
@@ -1011,6 +1116,32 @@ export class TramHud {
     this.ctxViolationEl = this.root.querySelector('[data-role="ctx-violation"]')!;
     this.ctxNavEl = this.root.querySelector('[data-role="ctx-nav"]')!;
     this.ctxHintEl = this.root.querySelector('[data-role="ctx-hint"]')!;
+    this.ctxSlipperyEl = this.root.querySelector('[data-role="ctx-slippery"]')!;
+    this.christmasToggleBtn = this.root.querySelector('[data-role="christmas-toggle-btn"]')!;
+    this.muteToggleBtn = this.root.querySelector('[data-role="mute-toggle-btn"]')!;
+    this.devOverlayEl = this.root.querySelector('[data-role="dev-overlay"]')!;
+    this.helpTouchToggleBtn = this.root.querySelector('[data-role="help-touch-toggle"]')!;
+
+    for (const id of ATMOSPHERE_ORDER) {
+      const btn = this.root.querySelector<HTMLButtonElement>(`[data-atmosphere="${id}"]`);
+      if (btn) {
+        this.atmosphereButtons.set(id, btn);
+        btn.addEventListener('click', () => callbacks.onSelectAtmosphere(id));
+      }
+    }
+    for (const id of GRAPHICS_PRESET_ORDER) {
+      const btn = this.root.querySelector<HTMLButtonElement>(`[data-graphics-preset="${id}"]`);
+      if (btn) {
+        this.graphicsPresetButtons.set(id, btn);
+        btn.addEventListener('click', () => callbacks.onSelectGraphicsPreset(id));
+      }
+    }
+    this.christmasToggleBtn.addEventListener('click', () => callbacks.onToggleChristmasLights());
+    this.muteToggleBtn.addEventListener('click', () => callbacks.onToggleMute());
+    this.helpTouchToggleBtn.addEventListener('click', () => {
+      this.setTouchMode(!this.touchMode);
+      this.callbacks.onTouchModeChange?.(this.touchMode);
+    });
 
     this.leverThumbEl = this.root.querySelector('[data-role="lever-thumb"]')!;
     this.leverCaptionEl = this.root.querySelector('[data-role="lever-caption"]')!;
@@ -1066,9 +1197,7 @@ export class TramHud {
     this.touchBellBtn = this.root.querySelector('[data-touch-btn="bell"]')!;
     this.touchCamBtn = this.root.querySelector('[data-touch-btn="camera"]')!;
 
-    const autoTouch =
-      typeof window !== 'undefined' &&
-      ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+    const autoTouch = this.isTouchCapableDevice;
     this.setTouchMode(autoTouch);
 
     this.returnToDispecerBtn.addEventListener('click', () => {
@@ -1133,11 +1262,13 @@ export class TramHud {
       `<span><b>${k('emergencyBrake')}</b> mag. brzda</span>`,
       `<span><b>${k('toggleDoors')}</b> dveře</span>`,
       `<span><b>${k('toggleSwitch')}</b> výhybka</span>`,
-      `<span><b>${k('ringBell')}</b> zvonek</span>`,
-      `<span><b>${k('toggleCamera')}</b> kamera</span>`,
+      `<span><b>${k('ringBell')} / Mez</b> zvonek</span>`,
+      `<span><b>${k('toggleCamera')}</b> 3× kamera</span>`,
       `<span><b>${k('toggleMinimap')}</b> mapa</span>`,
-      `<span><b>${k('cycleTimeOfDay')}</b> den/noc</span>`,
+      `<span><b>${k('cycleTimeOfDay')}</b> počasí</span>`,
       `<span><b>${k('cycleHeadlights')}</b> světla</span>`,
+      `<span><b>${k('toggleMute')}</b> ztlumit</span>`,
+      `<span><b>F3</b> FPS/Draw</span>`,
     ].join('');
 
     this.bellBtn.textContent = `Zvonek (${k('ringBell')})`;
@@ -1270,6 +1401,13 @@ export class TramHud {
       this.ctxNavEl.style.display = 'none';
     }
 
+    if (snapshot.isSlippery) {
+      hasContext = true;
+      this.ctxSlipperyEl.style.display = 'inline-block';
+    } else {
+      this.ctxSlipperyEl.style.display = 'none';
+    }
+
     if (snapshot.hintText) {
       hasContext = true;
       this.ctxHintEl.style.display = 'inline-block';
@@ -1278,6 +1416,34 @@ export class TramHud {
       this.ctxHintEl.style.display = 'none';
     }
     this.contextStripEl.style.display = hasContext ? 'flex' : 'none';
+
+    // 1b. Atmosphere switcher, Christmas & Mute buttons, and F3 dev overlay
+    for (const [id, btn] of this.atmosphereButtons.entries()) {
+      btn.classList.toggle('is-active', id === snapshot.atmosphere);
+    }
+    this.christmasToggleBtn.classList.toggle('is-active', snapshot.christmasLights);
+    this.christmasToggleBtn.style.borderColor = snapshot.christmasLights
+      ? 'rgba(250, 204, 21, 0.85)'
+      : 'rgba(148, 163, 184, 0.25)';
+    this.christmasToggleBtn.style.color = snapshot.christmasLights ? '#fef08a' : '#cbd5e1';
+
+    this.muteToggleBtn.textContent = snapshot.audioMuted ? '🔇 Ztlumeno' : '🔊 Zvuk';
+    this.muteToggleBtn.style.borderColor = snapshot.audioMuted
+      ? 'rgba(248, 113, 113, 0.65)'
+      : 'rgba(45, 212, 191, 0.35)';
+    this.muteToggleBtn.style.color = snapshot.audioMuted ? '#fecaca' : '#e2e8f0';
+
+    if (this.devOverlayVisible) {
+      const trisK = (snapshot.triangles / 1000).toFixed(1);
+      const dcColor = snapshot.drawCalls < 200 ? 'OK' : 'HIGH';
+      this.devOverlayEl.textContent =
+        `FPS:        ${Math.round(snapshot.fps)}\n` +
+        `Draw Calls: ${snapshot.drawCalls} / 200 (${dcColor})\n` +
+        `Triangles:  ${trisK}k\n` +
+        `Preset:     ${GRAPHICS_PRESETS[snapshot.graphicsPreset].label}\n` +
+        `Počasí:     ${ATMOSPHERE_PRESETS[snapshot.atmosphere].label}\n` +
+        `Chunky:     ${snapshot.loadedChunks}`;
+    }
 
     // 2. Bottom-left driver desk
     const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);
@@ -1441,10 +1607,22 @@ export class TramHud {
     this.mapBtn.textContent = snapshot.minimapVisible
       ? `Mapa ON (${formatKeyCodeLabel(keyMap.toggleMinimap)})`
       : `Mapa OFF (${formatKeyCodeLabel(keyMap.toggleMinimap)})`;
-    this.timeBtn.textContent = `${LIGHTING_PRESETS[snapshot.timeOfDay].label} (${formatKeyCodeLabel(keyMap.cycleTimeOfDay)})`;
+    this.timeBtn.textContent = `${ATMOSPHERE_PRESETS[snapshot.atmosphere].label} (${formatKeyCodeLabel(keyMap.cycleTimeOfDay)})`;
     this.lightsBtn.textContent = `${formatHeadlightLabel(snapshot.headlightMode)} (${formatKeyCodeLabel(keyMap.cycleHeadlights)})`;
-    const camLabel = snapshot.cameraMode === 'cab' ? 'Kabina řidiče' : 'Volná kamera';
-    this.metaStatusEl.textContent = `${camLabel} • Chunky: ${snapshot.loadedChunks}`;
+    const camLabel =
+      snapshot.cameraMode === 'cab'
+        ? 'Kabina řidiče'
+        : snapshot.cameraMode === 'chase'
+          ? 'Sledovací kamera'
+          : 'Volná kamera';
+    this.metaStatusEl.textContent = `${camLabel} • ${GRAPHICS_PRESETS[snapshot.graphicsPreset].shortLabel} • Chunky: ${snapshot.loadedChunks}`;
+
+    for (const [gid, btn] of this.graphicsPresetButtons.entries()) {
+      const active = gid === snapshot.graphicsPreset;
+      btn.style.borderColor = active ? 'rgba(56, 189, 248, 0.85)' : 'rgba(148, 163, 184, 0.28)';
+      btn.style.background = active ? 'rgba(14, 116, 144, 0.4)' : 'rgba(15, 23, 42, 0.78)';
+      btn.style.color = active ? '#ffffff' : '#cbd5e1';
+    }
 
     // 5. Touch controls live state sync
     if (this.touchMode) {
@@ -1491,14 +1669,31 @@ export class TramHud {
 
       const camSub = this.touchCamBtn.querySelector('[data-role="touch-cam-sub"]');
       if (camSub) {
-        camSub.textContent = snapshot.cameraMode === 'cab' ? 'Kabina' : 'Vnější';
+        camSub.textContent =
+          snapshot.cameraMode === 'cab'
+            ? 'Kabina'
+            : snapshot.cameraMode === 'chase'
+              ? 'Sledovací'
+              : 'Volná';
       }
     }
+  }
+
+  toggleDevOverlay(): boolean {
+    this.devOverlayVisible = !this.devOverlayVisible;
+    this.devOverlayEl.style.display = this.devOverlayVisible ? 'block' : 'none';
+    return this.devOverlayVisible;
+  }
+
+  isDevOverlayVisible(): boolean {
+    return this.devOverlayVisible;
   }
 
   setTouchMode(enabled: boolean): void {
     this.touchMode = enabled;
     this.touchToggleBtn.classList.toggle('is-active', enabled);
+    this.touchToggleBtn.style.display = this.isTouchCapableDevice || enabled ? 'inline-flex' : 'none';
+    this.helpTouchToggleBtn.textContent = enabled ? 'Dotyk ON' : 'Dotyk OFF';
     this.touchDrivePadEl.style.display = enabled ? 'flex' : 'none';
     this.touchActionPadEl.style.display = enabled ? 'flex' : 'none';
   }

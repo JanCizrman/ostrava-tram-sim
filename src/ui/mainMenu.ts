@@ -1,5 +1,7 @@
 import {
   DPO_LINES,
+  GRAPHICS_PRESET_ORDER,
+  GRAPHICS_PRESETS,
   KEY_ACTION_DEFINITIONS,
   LIGHTING_PRESETS,
   assignKeyBinding,
@@ -8,6 +10,7 @@ import {
   resetKeyBindings,
   saveKeyBindings,
   type DpoLineDirection,
+  type GraphicsPresetId,
   type KeyActionId,
   type KeyBindingMap,
   type SavedProgressSummary,
@@ -29,6 +32,7 @@ export interface MainMenuCallbacks {
   readonly onStartDispecer: () => void;
   readonly onResume: () => void;
   readonly onSelectTimeOfDay: (time: TimeOfDay) => void;
+  readonly onSelectGraphicsPreset?: (preset: GraphicsPresetId) => void;
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
   readonly onVolumeChange: (volume01: number) => void;
   readonly onTestBell: () => void;
@@ -39,6 +43,7 @@ export interface MainMenuInitialState {
   readonly keyBindings: KeyBindingMap;
   readonly volume01: number;
   readonly timeOfDay?: TimeOfDay;
+  readonly graphicsPreset?: GraphicsPresetId;
   readonly savedProgress?: SavedProgressSummary;
 }
 
@@ -101,13 +106,16 @@ export class MainMenu {
   private readonly volumeSliderEl: HTMLInputElement;
   private readonly volumePctEl: HTMLElement;
   private readonly testBellBtn: HTMLButtonElement;
+  private readonly graphicsButtons = new Map<GraphicsPresetId, HTMLButtonElement>();
+  private readonly graphicsDescEl: HTMLElement;
 
   private readonly callbacks: MainMenuCallbacks;
   private activeTab: MainMenuTab = 'modes';
-  private selectedLineId = '2';
+  private selectedLineId = '1';
   private selectedDirection: DpoLineDirection = 'forward';
   private selectedDriveMode: MenuDriveMode = 'navigation';
   private selectedTime: TimeOfDay;
+  private selectedGraphicsPreset: GraphicsPresetId;
   private keyBindings: KeyBindingMap;
   private listeningAction: KeyActionId | null = null;
   private visible = true;
@@ -122,6 +130,7 @@ export class MainMenu {
     this.callbacks = callbacks;
     this.keyBindings = { ...initial.keyBindings };
     this.selectedTime = initial.timeOfDay ?? 'day';
+    this.selectedGraphicsPreset = initial.graphicsPreset ?? 'high';
     this.savedProgress = initial.savedProgress ?? {
       hasDispecerSave: false,
       budgetCzk: 0,
@@ -313,7 +322,7 @@ export class MainMenu {
                   <span style="color:#38bdf8;">J1..J4</span>
                 </div>
                 <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
-                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>Mezerník</b> je kolejnicová brzda. V zastávce zastavte u označníku a otevřete dveře (<b>E</b>).
+                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>B</b> je kolejnicová brzda, <b>Mezerník / H</b> zvonek, <b>M</b> ztlumí zvuk, <b>C</b> přepíná 3 kamery, <b>F3</b> zobrazí FPS a Draw Calls.
                 </p>
               </div>
             </div>
@@ -335,22 +344,28 @@ export class MainMenu {
                 </button>
               </div>
 
-              <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.48);border:1px dashed rgba(148,163,184,0.35);">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-                  <div style="font-size:0.86rem;font-weight:800;color:#e2e8f0;">Nastavení grafiky a rozlišení</div>
-                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(148,163,184,0.18);color:#cbd5e1;">Připravujeme</span>
+              <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.35);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                  <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;">Grafický preset (PC PBR + Bloom)</div>
+                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);color:#6ee7b7;">60 FPS Cíl</span>
                 </div>
-                <p style="margin:0 0 10px;font-size:0.76rem;line-height:1.45;color:#cbd5e1;">
-                  <b>Nastavení grafiky a rozlišení — doplníme v dalším kroku.</b>
+                <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px;">
+                  ${GRAPHICS_PRESET_ORDER.map(
+                    (id) =>
+                      `<button type="button" data-menu-graphics="${id}" style="cursor:pointer;padding:6px 11px;border-radius:8px;font-size:0.76rem;font-weight:700;border:1px solid rgba(148,163,184,0.3);background:rgba(15,23,42,0.8);color:#cbd5e1;">${GRAPHICS_PRESETS[id].label}</button>`
+                  ).join('')}
+                </div>
+                <p data-role="menu-graphics-desc" style="margin:0 0 10px;font-size:0.74rem;line-height:1.4;color:#cbd5e1;">
+                  ${GRAPHICS_PRESETS[this.selectedGraphicsPreset].description}
                 </p>
-                <div style="display:flex;flex-direction:column;gap:6px;font-size:0.74rem;color:#94a3b8;">
-                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
-                    <span>Rozlišení / Pixel Ratio</span><span>Auto (max 2×)</span>
+                <div style="display:flex;flex-direction:column;gap:5px;font-size:0.73rem;color:#94a3b8;">
+                  <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                    <span>Tone Mapping</span><span>ACESFilmic • sRGB</span>
                   </div>
-                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
-                    <span>Dynamické stíny</span><span>PCF Soft (2048 px)</span>
+                  <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                    <span>Stínová mapa</span><span>PCFSoft + pohyb s vozem</span>
                   </div>
-                  <div style="display:flex;justify-content:space-between;padding:6px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
+                  <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
                     <span>Streamování mapy</span><span>3×3 chunky (512 m)</span>
                   </div>
                 </div>
@@ -401,6 +416,19 @@ export class MainMenu {
     this.volumeSliderEl = this.backdrop.querySelector('[data-role="volume-slider"]')!;
     this.volumePctEl = this.backdrop.querySelector('[data-role="volume-pct"]')!;
     this.testBellBtn = this.backdrop.querySelector('[data-role="test-bell-btn"]')!;
+    this.graphicsDescEl = this.backdrop.querySelector('[data-role="menu-graphics-desc"]')!;
+
+    for (const id of GRAPHICS_PRESET_ORDER) {
+      const btn = this.backdrop.querySelector<HTMLButtonElement>(`[data-menu-graphics="${id}"]`);
+      if (btn) {
+        this.graphicsButtons.set(id, btn);
+        btn.addEventListener('click', () => {
+          this.setGraphicsPreset(id);
+          this.callbacks.onSelectGraphicsPreset?.(id);
+        });
+      }
+    }
+    this.renderGraphicsSetting();
 
     for (const t of ['day', 'dusk', 'night'] as TimeOfDay[]) {
       const btn = this.backdrop.querySelector<HTMLButtonElement>(`[data-time="${t}"]`)!;
@@ -581,6 +609,21 @@ export class MainMenu {
   setTimeOfDay(time: TimeOfDay): void {
     this.selectedTime = time;
     this.renderModesTab();
+  }
+
+  setGraphicsPreset(preset: GraphicsPresetId): void {
+    this.selectedGraphicsPreset = preset;
+    this.renderGraphicsSetting();
+  }
+
+  private renderGraphicsSetting(): void {
+    for (const [id, btn] of this.graphicsButtons.entries()) {
+      const active = id === this.selectedGraphicsPreset;
+      btn.style.border = `1px solid ${active ? 'rgba(56,189,248,0.88)' : 'rgba(148,163,184,0.3)'}`;
+      btn.style.background = active ? 'rgba(14,116,144,0.45)' : 'rgba(15,23,42,0.8)';
+      btn.style.color = active ? '#ffffff' : '#cbd5e1';
+    }
+    this.graphicsDescEl.textContent = GRAPHICS_PRESETS[this.selectedGraphicsPreset].description;
   }
 
   markStarted(): void {

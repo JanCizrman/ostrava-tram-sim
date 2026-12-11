@@ -1,3 +1,9 @@
+import {
+  DEFAULT_TRAM_TOTAL_LENGTH_M,
+  findPlatformAlignedSpawnForCandidates,
+  type PlatformGeometryLike,
+  type PlatformSpawnCandidate,
+} from './platformSpawn.ts';
 import type { StopPoint } from './trackGraph.ts';
 import type { NetworkTramPosition, RouteStopDistance, TrackNetwork } from './trackNetwork.ts';
 
@@ -143,19 +149,60 @@ function matchStopByName(targetName: string, stops: readonly StopPoint[]): StopP
   return exact ?? partial;
 }
 
+function matchAllStopsByName(targetName: string, stops: readonly StopPoint[]): StopPoint[] {
+  const normTarget = normalizeStopName(targetName);
+  if (!normTarget) return [];
+  const exact: StopPoint[] = [];
+  const partial: StopPoint[] = [];
+  for (const s of stops) {
+    const normStop = normalizeStopName(s.name);
+    if (normStop === normTarget) {
+      exact.push(s);
+    } else if (normStop.includes(normTarget) || normTarget.includes(normStop)) {
+      partial.push(s);
+    }
+  }
+  return exact.length > 0 ? exact : partial;
+}
+
+function matchPlatformForStop(
+  stop: StopPoint,
+  platforms?: readonly PlatformGeometryLike[]
+): PlatformGeometryLike | null {
+  if (!platforms || platforms.length === 0) return null;
+  const byId = platforms.find((p) => p.stopId === stop.id);
+  if (byId) return byId;
+
+  const normStop = normalizeStopName(stop.name);
+  let best: PlatformGeometryLike | null = null;
+  let bestDist = 35;
+  for (const p of platforms) {
+    if (normalizeStopName(p.name) !== normStop) continue;
+    const d = Math.hypot(p.x - stop.x, p.z - stop.z);
+    if (d < bestDist) {
+      bestDist = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
 export function getDpoLineById(lineId: string): DpoLineDefinition {
   return DPO_LINES.find((l) => l.id === lineId) ?? DPO_LINES[1]; // Default Linka 2
 }
 
 /**
  * Resolves a DPO line + direction against the live Ostrava TrackNetwork and OSM stops,
- * picking the best starting track edge pointing toward the second stop on the line.
+ * picking the best starting track edge aligned alongside the starting platform and
+ * pointing toward the second stop on the line.
  */
 export function resolveDpoLineShift(
   lineId: string,
   direction: DpoLineDirection,
   network: TrackNetwork,
-  stops: readonly StopPoint[]
+  stops: readonly StopPoint[],
+  platforms?: readonly PlatformGeometryLike[],
+  tramTotalLength = DEFAULT_TRAM_TOTAL_LENGTH_M
 ): ResolvedDpoShift {
   const def = getDpoLineById(lineId);
   const rawNames = direction === 'forward' ? def.stopNames : [...def.stopNames].reverse();
@@ -180,49 +227,21 @@ export function resolveDpoLineShift(
   const originName =
     direction === 'forward' ? def.reverseDestination : def.forwardDestination;
 
-  // Find best spawn edge near originStop (or fallback to network default)
+  // Find best platform-aligned spawn edge near originStop (including all platforms at terminal loops)
   let spawnPosition: NetworkTramPosition;
   if (originStop) {
-    const edges = network.getEdges();
-    let bestScore = Infinity;
-    let bestPos: NetworkTramPosition | null = null;
-
-    const desiredDx = nextStop ? nextStop.x - originStop.x : 0;
-    const desiredDz = nextStop ? nextStop.z - originStop.z : -1;
-    const desiredLen = Math.hypot(desiredDx, desiredDz) || 1;
-    const ux = desiredDx / desiredLen;
-    const uz = desiredDz / desiredLen;
-
-    for (const edge of edges) {
-      if (edge.length < 18) continue;
-      for (const forward of [1, -1] as const) {
-        if (edge.oneway && forward === -1) continue;
-        // Sample start, mid, end of edge for distance to originStop
-        for (const frac of [0.25, 0.5, 0.75]) {
-          const offset = Math.max(12, Math.min(edge.length - 12, edge.length * frac));
-          const sample = network.sampleEdge(edge.id, forward, offset);
-          const dist = Math.hypot(sample.x - originStop.x, sample.z - originStop.z);
-          if (dist > 140) continue;
-
-          const alignDot = sample.tangentX * ux + sample.tangentZ * uz;
-          const hasNext = network.getNextDirectedEdge(edge.id, forward) !== null;
-          const penalty = (hasNext ? 0 : 120) + (1 - alignDot) * 25;
-          const score = dist + penalty;
-          if (score < bestScore) {
-            bestScore = score;
-            bestPos = {
-              edgeId: edge.id,
-              forward,
-              offsetOnEdge: offset,
-              passedEdges: [],
-            };
-          }
-        }
-      }
-    }
-
-    spawnPosition =
-      bestPos ?? network.findInitialSpawnPosition({ x: originStop.x, z: originStop.z }, 48);
+    const allOriginMatches = rawNames[0] ? matchAllStopsByName(rawNames[0], stops) : [];
+    const originPool = allOriginMatches.length > 0 ? allOriginMatches : [originStop];
+    const candidates: PlatformSpawnCandidate[] = originPool.map((s) => ({
+      stop: s,
+      platform: matchPlatformForStop(s, platforms),
+    }));
+    spawnPosition = findPlatformAlignedSpawnForCandidates(
+      network,
+      candidates,
+      nextStop,
+      tramTotalLength
+    );
   } else {
     spawnPosition = network.findInitialSpawnPosition();
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   getCockyDots,
   getTramDriveProfile,
@@ -16,21 +17,56 @@ export interface CabInstrumentState {
   readonly doorPhase: DoorPhase;
   readonly controller: number;
   readonly magneticBrakeActive: boolean;
+  readonly braking?: boolean;
+  readonly switchAhead?: boolean;
+  readonly slipperyRails?: boolean;
+  readonly nextStopName?: string | null;
   readonly upcomingSignal: UpcomingTramSignal | null;
 }
 
-interface SlidingDoorLeaf {
-  readonly group: THREE.Group;
+interface DoorInstanceSpec {
+  readonly instIndex: number;
   readonly baseX: number;
   readonly baseZ: number;
   readonly side: number;
   readonly leafDir: -1 | 1;
 }
 
+interface SectionDoorBatch {
+  readonly frameInst: THREE.InstancedMesh;
+  readonly glassInst: THREE.InstancedMesh;
+  readonly leaves: DoorInstanceSpec[];
+}
+
+function makeTransformedBox(
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0
+): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx !== 0) g.rotateX(rx);
+  if (ry !== 0) g.rotateY(ry);
+  g.translate(x, y, z);
+  return g;
+}
+
+function mergeBatch(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(geoms, false);
+  for (const g of geoms) g.dispose();
+  if (!merged) {
+    return new THREE.BoxGeometry(0.01, 0.01, 0.01);
+  }
+  return merged;
+}
+
 /**
- * Stylized 2-section articulated Stadler Tango NF2 ("nOVA") tram in Ostrava DPO livery,
- * equipped with live BUSE LED displays, 3D cab dashboard instruments, sliding glass doors,
- * headlights, and interior lights.
+ * Stylized 2-section articulated Stadler Tango NF2 ("nOVA") / DPO Ostrava tram,
+ * optimized via merged static geometries and instanced doors/garland for < 150 draw calls.
  */
 export class StadlerTangoNF2 {
   readonly root = new THREE.Group();
@@ -38,13 +74,14 @@ export class StadlerTangoNF2 {
   private readonly rearSection = new THREE.Group();
   private readonly jointSection = new THREE.Group();
   private readonly frontWindshield: THREE.Mesh;
-  private readonly doorLeaves: SlidingDoorLeaf[] = [];
+  private readonly frontGlassMat: THREE.MeshPhysicalMaterial;
+  private readonly doorBatches: SectionDoorBatch[] = [];
   private readonly doorSignalLedMat: THREE.MeshStandardMaterial;
-  private readonly bodyMat: THREE.MeshStandardMaterial;
-  private readonly upperBodyMat: THREE.MeshStandardMaterial;
+  private readonly bodyMat: THREE.MeshPhysicalMaterial;
+  private readonly upperBodyMat: THREE.MeshPhysicalMaterial;
   private readonly roofMat: THREE.MeshStandardMaterial;
   private readonly maskMat: THREE.MeshStandardMaterial;
-  private readonly stripeMat: THREE.MeshStandardMaterial;
+  private readonly stripeMat: THREE.MeshPhysicalMaterial;
   private readonly accentStripeMeshes: THREE.Mesh[] = [];
   private doorOpenProgress = 0;
   private doorBlinkTimer = 0;
@@ -60,7 +97,24 @@ export class StadlerTangoNF2 {
   private cabDashMesh: THREE.Mesh | null = null;
   private lastDashDrawMs = 0;
 
+  private readonly cabInfoCanvas: HTMLCanvasElement;
+  private readonly cabInfoCtx: CanvasRenderingContext2D;
+  private readonly cabInfoTexture: THREE.CanvasTexture;
+  private lastCabInfoKey = '';
+
+  private cabLeverPivot: THREE.Group | null = null;
+  private wiperLeftPivot: THREE.Group | null = null;
+  private wiperRightPivot: THREE.Group | null = null;
+  private wiperPhase = 0;
+  private wipersActive = false;
+
+  private cabLampDoorsMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampSwitchMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampWarningMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampBrakeMat: THREE.MeshStandardMaterial | null = null;
+
   private readonly headlightMat: THREE.MeshStandardMaterial;
+  private readonly taillightMat: THREE.MeshStandardMaterial;
   private readonly spotLight: THREE.SpotLight;
   private readonly spotTarget = new THREE.Object3D();
   private readonly beamCones: THREE.Mesh[] = [];
@@ -68,87 +122,129 @@ export class StadlerTangoNF2 {
   private readonly interiorLights: THREE.PointLight[] = [];
   private readonly interiorGlowMat: THREE.MeshStandardMaterial;
 
+  private christmasLights: THREE.InstancedMesh[] = [];
+  private christmasEnabled = false;
+  private christmasTime = 0;
+  private christmasBaseColors: THREE.Color[] = [];
+
   private headlightMode: HeadlightMode = 'low';
   private nightFactor = 0;
+  private activeLineNumber = '1';
+  private activeDestination = 'Dubina';
+
+  private readonly doorDummy = new THREE.Object3D();
 
   constructor() {
     this.root.name = 'stadler-tango-nf2';
 
-    const dpoTurquoise = new THREE.MeshStandardMaterial({
+    const dpoTurquoise = new THREE.MeshPhysicalMaterial({
       color: 0x0099b8,
-      roughness: 0.35,
-      metalness: 0.25,
+      roughness: 0.28,
+      metalness: 0.22,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 1.25,
     });
-    const upperBodyMat = new THREE.MeshStandardMaterial({
+    const upperBodyMat = new THREE.MeshPhysicalMaterial({
       color: 0x0099b8,
-      roughness: 0.35,
-      metalness: 0.25,
+      roughness: 0.28,
+      metalness: 0.22,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 1.25,
     });
     const darkMask = new THREE.MeshStandardMaterial({
       color: 0x111827,
-      roughness: 0.28,
-      metalness: 0.45,
+      roughness: 0.34,
+      metalness: 0.48,
+      envMapIntensity: 1.0,
     });
     const roofWhite = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
-      roughness: 0.55,
-      metalness: 0.15,
+      roughness: 0.52,
+      metalness: 0.14,
     });
-    const stripeMat = new THREE.MeshStandardMaterial({
+    const stripeMat = new THREE.MeshPhysicalMaterial({
       color: 0xfacc15,
-      roughness: 0.38,
-      metalness: 0.15,
+      roughness: 0.3,
+      metalness: 0.18,
+      clearcoat: 0.7,
+      clearcoatRoughness: 0.2,
     });
     this.bodyMat = dpoTurquoise;
     this.upperBodyMat = upperBodyMat;
     this.roofMat = roofWhite;
     this.maskMat = darkMask;
     this.stripeMat = stripeMat;
-    const glassMat = new THREE.MeshStandardMaterial({
+
+    const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0x0f172a,
-      roughness: 0.12,
-      metalness: 0.6,
+      roughness: 0.06,
+      metalness: 0.14,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
       transparent: true,
       opacity: 0.62,
+      envMapIntensity: 1.5,
+    });
+    this.frontGlassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0f172a,
+      roughness: 0.05,
+      metalness: 0.12,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      transparent: true,
+      opacity: 0.62,
+      envMapIntensity: 1.5,
+      depthWrite: false,
     });
     this.interiorGlowMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       emissive: 0xfef3c7,
       emissiveIntensity: 0.0,
-      roughness: 0.22,
+      roughness: 0.18,
       metalness: 0.35,
+      envMapIntensity: 1.35,
     });
     const bogieMat = new THREE.MeshStandardMaterial({
       color: 0x1f2937,
-      roughness: 0.75,
-      metalness: 0.5,
+      roughness: 0.72,
+      metalness: 0.55,
     });
     this.headlightMat = new THREE.MeshStandardMaterial({
       color: 0xfef3c7,
       emissive: 0xfef08a,
-      emissiveIntensity: 1.6,
+      emissiveIntensity: 2.0,
     });
-    const taillightMat = new THREE.MeshStandardMaterial({
+    this.taillightMat = new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0xdc2626,
-      emissiveIntensity: 1.1,
+      emissiveIntensity: 1.3,
+    });
+    const mirrorGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      roughness: 0.04,
+      metalness: 0.96,
+      envMapIntensity: 1.6,
     });
     const doorFrameMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
-      roughness: 0.34,
-      metalness: 0.58,
+      roughness: 0.32,
+      metalness: 0.6,
     });
     const doorLowerMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       roughness: 0.32,
       metalness: 0.45,
     });
-    const doorGlassMat = new THREE.MeshStandardMaterial({
+    const doorGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0x0b1322,
-      roughness: 0.08,
-      metalness: 0.72,
+      roughness: 0.06,
+      metalness: 0.25,
+      clearcoat: 1.0,
       transparent: true,
       opacity: 0.78,
+      envMapIntensity: 1.5,
     });
     const interiorRecessMat = new THREE.MeshStandardMaterial({
       color: 0x0b1120,
@@ -172,7 +268,6 @@ export class StadlerTangoNF2 {
       roughness: 0.3,
     });
 
-    // Dynamic BUSE LED Matrix Texture
     this.buseCanvas = document.createElement('canvas');
     this.buseCanvas.width = 512;
     this.buseCanvas.height = 96;
@@ -183,17 +278,23 @@ export class StadlerTangoNF2 {
       map: this.buseTexture,
       emissive: 0xffffff,
       emissiveMap: this.buseTexture,
-      emissiveIntensity: 1.25,
-      roughness: 0.3,
+      emissiveIntensity: 1.45,
+      roughness: 0.28,
     });
 
-    // Cab Instrument Screen CanvasTexture
     this.cabDashCanvas = document.createElement('canvas');
-    this.cabDashCanvas.width = 384;
-    this.cabDashCanvas.height = 160;
+    this.cabDashCanvas.width = 512;
+    this.cabDashCanvas.height = 192;
     this.cabDashCtx = this.cabDashCanvas.getContext('2d')!;
     this.cabDashTexture = new THREE.CanvasTexture(this.cabDashCanvas);
     this.cabDashTexture.colorSpace = THREE.SRGBColorSpace;
+
+    this.cabInfoCanvas = document.createElement('canvas');
+    this.cabInfoCanvas.width = 384;
+    this.cabInfoCanvas.height = 64;
+    this.cabInfoCtx = this.cabInfoCanvas.getContext('2d')!;
+    this.cabInfoTexture = new THREE.CanvasTexture(this.cabInfoCanvas);
+    this.cabInfoTexture.colorSpace = THREE.SRGBColorSpace;
 
     this.beamMat = new THREE.MeshBasicMaterial({
       color: 0xfef9c3,
@@ -203,173 +304,208 @@ export class StadlerTangoNF2 {
       side: THREE.DoubleSide,
     });
 
-    // Front spotlight attached to frontSection
-    this.spotLight = new THREE.SpotLight(0xfffbeb, 0, 95, Math.PI * 0.2, 0.48, 1.3);
+    this.spotLight = new THREE.SpotLight(0xfffbeb, 0, 110, Math.PI * 0.22, 0.48, 1.25);
     this.spotLight.position.set(0, 1.15, 6.2);
     this.spotTarget.position.set(0, 0.2, 36);
+
+    // Pre-build shared merged door leaf geometries (frame + glass)
+    const leafFrameGeom = mergeBatch([
+      makeTransformedBox(0.034, 0.52, 0.63, 0, -0.71, 0),
+      makeTransformedBox(0.034, 0.12, 0.63, 0, 0.91, 0),
+      makeTransformedBox(0.034, 1.32, 0.065, 0, 0.19, -0.282),
+      makeTransformedBox(0.034, 1.32, 0.065, 0, 0.19, 0.282),
+    ]);
+    const leafGlassGeom = new THREE.BoxGeometry(0.02, 1.32, 0.5);
+    leafGlassGeom.translate(0, 0.19, 0);
 
     const buildSection = (isFront: boolean): { section: THREE.Group; windshield: THREE.Mesh } => {
       const sec = new THREE.Group();
       const length = 10.8;
       const width = 2.46;
+      const dir = isFront ? 1 : -1;
 
-      // Inner recessed dark cabin wall behind door vestibules
-      const innerCore = new THREE.Mesh(
-        new THREE.BoxGeometry(1.78, 2.02, length - 0.04),
-        interiorRecessMat
+      const batches = new Map<
+        THREE.Material,
+        { geoms: THREE.BufferGeometry[]; castShadow: boolean }
+      >();
+      const pushStatic = (
+        mat: THREE.Material,
+        geom: THREE.BufferGeometry,
+        castShadow = false
+      ): void => {
+        let entry = batches.get(mat);
+        if (!entry) {
+          entry = { geoms: [], castShadow };
+          batches.set(mat, entry);
+        }
+        if (castShadow) entry.castShadow = true;
+        entry.geoms.push(geom);
+      };
+
+      pushStatic(interiorRecessMat, makeTransformedBox(1.78, 2.02, length - 0.04, 0, 1.56, 0));
+      pushStatic(dpoTurquoise, makeTransformedBox(width, 0.08, length, 0, 0.545, 0), true);
+      pushStatic(upperBodyMat, makeTransformedBox(width, 0.51, length, 0, 2.8, 0), true);
+
+      // Optional DPO accent waist stripe (2 meshes merged into 1 per section)
+      const stripeGeoms = [-1, 1].map((side) =>
+        makeTransformedBox(0.03, 0.16, length - 0.08, side * (width * 0.5 + 0.015), 1.05, 0)
       );
-      innerCore.position.set(0, 1.56, 0);
-      sec.add(innerCore);
+      const stripeMesh = new THREE.Mesh(mergeBatch(stripeGeoms), stripeMat);
+      stripeMesh.visible = false;
+      sec.add(stripeMesh);
+      this.accentStripeMeshes.push(stripeMesh);
 
-      // Continuous floor sill and upper roof-side header around door openings
-      const lowerSill = new THREE.Mesh(
-        new THREE.BoxGeometry(width, 0.08, length),
-        dpoTurquoise
+      pushStatic(
+        this.interiorGlowMat,
+        makeTransformedBox(width + 0.03, 0.24, length - 0.15, 0, 2.67, 0)
       );
-      lowerSill.position.set(0, 0.545, 0);
-      lowerSill.castShadow = true;
-      lowerSill.receiveShadow = true;
-      sec.add(lowerSill);
 
-      const upperHeader = new THREE.Mesh(
-        new THREE.BoxGeometry(width, 0.51, length),
-        upperBodyMat
-      );
-      upperHeader.position.set(0, 2.8, 0);
-      upperHeader.castShadow = true;
-      sec.add(upperHeader);
-
-      // Optional DPO accent waist stripe (visible on Tatra T3 & VarioLF liveries)
-      for (const side of [-1, 1]) {
-        const stripe = new THREE.Mesh(
-          new THREE.BoxGeometry(0.03, 0.16, length - 0.08),
-          stripeMat
-        );
-        stripe.position.set(side * (width * 0.5 + 0.015), 1.05, 0);
-        stripe.visible = false;
-        sec.add(stripe);
-        this.accentStripeMeshes.push(stripe);
-      }
-
-      const upperWindowStrip = new THREE.Mesh(
-        new THREE.BoxGeometry(width + 0.03, 0.24, length - 0.15),
-        this.interiorGlowMat
-      );
-      upperWindowStrip.position.set(0, 2.67, 0);
-      sec.add(upperWindowStrip);
-
-      // Full-width side body piers & windows between door bays (z = -2.40 and +2.20, bay width 1.30)
       const pierSegments: readonly { zCenter: number; len: number }[] = [
         { zCenter: -4.225, len: 2.35 },
         { zCenter: -0.1, len: 3.3 },
         { zCenter: 4.125, len: 2.55 },
       ];
       for (const pier of pierSegments) {
-        const pierBody = new THREE.Mesh(
-          new THREE.BoxGeometry(width, 1.98, pier.len),
-          dpoTurquoise
+        pushStatic(dpoTurquoise, makeTransformedBox(width, 1.98, pier.len, 0, 1.56, pier.zCenter), true);
+        pushStatic(
+          this.interiorGlowMat,
+          makeTransformedBox(width + 0.03, 0.86, Math.max(0.2, pier.len - 0.08), 0, 2.13, pier.zCenter)
         );
-        pierBody.position.set(0, 1.56, pier.zCenter);
-        pierBody.castShadow = true;
-        pierBody.receiveShadow = true;
-        sec.add(pierBody);
-
-        const pierWin = new THREE.Mesh(
-          new THREE.BoxGeometry(width + 0.03, 0.86, Math.max(0.2, pier.len - 0.08)),
-          this.interiorGlowMat
-        );
-        pierWin.position.set(0, 2.13, pier.zCenter);
-        sec.add(pierWin);
       }
 
-      const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(width - 0.12, 0.18, length - 0.1),
-        roofWhite
-      );
-      roof.position.set(0, 3.12, 0);
-      roof.castShadow = true;
-      sec.add(roof);
+      pushStatic(roofWhite, makeTransformedBox(width - 0.12, 0.18, length - 0.1, 0, 3.12, 0), true);
+      pushStatic(roofWhite, makeTransformedBox(1.5, 0.28, 2.6, 0, 3.32, isFront ? -1.2 : 1.2));
 
-      const hvac = new THREE.Mesh(
-        new THREE.BoxGeometry(1.5, 0.28, 2.6),
-        roofWhite
-      );
-      hvac.position.set(0, 3.32, isFront ? -1.2 : 1.2);
-      sec.add(hvac);
-
-      // Interior cabin light (illuminates cabin & nearby platform at night)
-      const intLight = new THREE.PointLight(0xfef3c7, 0, 14, 1.6);
+      const intLight = new THREE.PointLight(0xfef3c7, 0, 15, 1.55);
       intLight.position.set(0, 2.65, 0);
       sec.add(intLight);
       this.interiorLights.push(intLight);
 
       for (const bz of [-3.1, 3.1]) {
-        const bogie = new THREE.Mesh(
-          new THREE.BoxGeometry(1.9, 0.42, 2.1),
-          bogieMat
-        );
-        bogie.position.set(0, 0.43, bz);
-        sec.add(bogie);
+        pushStatic(bogieMat, makeTransformedBox(1.9, 0.42, 2.1, 0, 0.43, bz));
       }
 
-      const dir = isFront ? 1 : -1;
-      const noseBase = new THREE.Mesh(
-        new THREE.BoxGeometry(width - 0.08, 1.18, 1.1),
-        dpoTurquoise
+      pushStatic(
+        dpoTurquoise,
+        makeTransformedBox(width - 0.08, 1.18, 1.1, 0, 1.12, dir * (length * 0.5 + 0.45)),
+        true
       );
-      noseBase.position.set(0, 1.12, dir * (length * 0.5 + 0.45));
-      noseBase.castShadow = true;
-      sec.add(noseBase);
 
       const windshield = new THREE.Mesh(
         new THREE.BoxGeometry(width - 0.14, 1.32, 0.9),
-        glassMat
+        isFront ? this.frontGlassMat : glassMat
       );
       windshield.position.set(0, 2.42, dir * (length * 0.5 + 0.25));
       windshield.rotation.x = dir * -0.18;
       sec.add(windshield);
 
-      // Cab A-pillars + 3D dashboard console in front car
       if (isFront) {
-        for (const px of [-1.08, 1.08]) {
-          const pillar = new THREE.Mesh(
-            new THREE.BoxGeometry(0.11, 1.35, 0.14),
-            darkMask
+        const frontZ = length * 0.5;
+        for (const px of [-1.14, 1.14]) {
+          pushStatic(darkMask, makeTransformedBox(0.1, 1.38, 0.14, px, 2.38, frontZ + 0.42, -0.18));
+        }
+        pushStatic(darkMask, makeTransformedBox(width - 0.16, 0.16, 0.36, 0, 2.94, frontZ + 0.24));
+
+        // Overhead cab BUSE / next-stop display positioned cleanly below top HUD bar
+        const infoMat = new THREE.MeshBasicMaterial({
+          map: this.cabInfoTexture,
+          toneMapped: false,
+        });
+        const cabInfoPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.15), infoMat);
+        cabInfoPlane.position.set(0, 2.66, frontZ + 0.48);
+        cabInfoPlane.rotation.y = Math.PI;
+        cabInfoPlane.rotation.x = 0.2;
+        sec.add(cabInfoPlane);
+
+        // Side-view mirrors mounted forward/inward of A-pillars so both are visible in cab view
+        for (const side of [-1, 1]) {
+          pushStatic(
+            darkMask,
+            makeTransformedBox(0.16, 0.032, 0.22, side * (width * 0.5 + 0.01), 2.24, frontZ + 0.74)
           );
-          pillar.position.set(px, 2.38, length * 0.5 + 0.42);
-          pillar.rotation.x = -0.18;
-          sec.add(pillar);
+          pushStatic(
+            darkMask,
+            makeTransformedBox(0.055, 0.28, 0.12, side * 1.26, 2.24, frontZ + 0.86, 0, side * -0.25)
+          );
+          const mirror = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.24), mirrorGlassMat);
+          mirror.position.set(side * 1.26, 2.24, frontZ + 0.795);
+          mirror.rotation.y = Math.PI + side * -0.25;
+          sec.add(mirror);
         }
 
-        const dashBody = new THREE.Mesh(
-          new THREE.BoxGeometry(1.72, 0.22, 0.36),
-          darkMask
-        );
-        dashBody.position.set(0, 1.88, length * 0.5 + 0.42);
-        sec.add(dashBody);
+        // Animated dual windshield wipers
+        const buildWiper = (wx: number): THREE.Group => {
+          const pivot = new THREE.Group();
+          pivot.position.set(wx, 1.84, frontZ + 0.66);
+          pivot.rotation.x = -0.18;
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.68, 0.025), darkMask);
+          arm.position.set(0, 0.34, 0);
+          const blade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.52, 0.03), darkMask);
+          blade.position.set(0.02, 0.55, 0.01);
+          pivot.add(arm, blade);
+          sec.add(pivot);
+          return pivot;
+        };
+        this.wiperLeftPivot = buildWiper(-0.46);
+        this.wiperRightPivot = buildWiper(0.32);
+
+        // Ergonomic 3D control desk & apron
+        pushStatic(darkMask, makeTransformedBox(1.94, 0.26, 0.46, 0, 1.86, frontZ + 0.36));
+        pushStatic(doorLowerMat, makeTransformedBox(1.94, 0.55, 0.18, 0, 1.48, frontZ + 0.26));
 
         const screenMat = new THREE.MeshBasicMaterial({
           map: this.cabDashTexture,
           toneMapped: false,
         });
-        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.66, 0.25), screenMat);
-        screen.position.set(0, 2.02, length * 0.5 + 0.36);
+        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.27), screenMat);
+        screen.position.set(0.02, 2.02, frontZ + 0.34);
         screen.rotation.order = 'YXZ';
-        screen.rotation.y = Math.PI; // Faces backward toward driver eye
-        screen.rotation.x = -0.52; // Tilted upward toward driver eye
+        screen.rotation.y = Math.PI;
+        screen.rotation.x = -0.52;
         sec.add(screen);
         this.cabDashMesh = screen;
 
-        // Side BUSE LED displays on right and left flanks of front section
-        for (const side of [-1, 1]) {
-          const sideBuse = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.24), this.buseMat);
-          sideBuse.position.set(side * (width * 0.5 + 0.024), 2.75, 0.35);
-          sideBuse.rotation.y = side * (Math.PI * 0.5);
-          sec.add(sideBuse);
-        }
+        // Moving 3D Traction/Brake Controller Lever on driver's left (+X when looking +Z)
+        pushStatic(stepMetalMat, makeTransformedBox(0.14, 0.04, 0.22, 0.46, 1.98, frontZ + 0.34));
+        const leverPivot = new THREE.Group();
+        leverPivot.position.set(0.46, 1.99, frontZ + 0.34);
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.2, 8), stepMetalMat);
+        shaft.position.set(0, 0.1, 0);
+        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.045, 0.055), safetyYellowMat);
+        grip.position.set(0, 0.2, 0);
+        leverPivot.add(shaft, grip);
+        sec.add(leverPivot);
+        this.cabLeverPivot = leverPivot;
+
+        // 4 Physical Glowing Indicator Lamps on driver's right (-X when looking +Z)
+        const makeLamp = (lx: number, colorHex: number): THREE.MeshStandardMaterial => {
+          const mat = new THREE.MeshStandardMaterial({
+            color: colorHex,
+            emissive: colorHex,
+            emissiveIntensity: 0.2,
+            roughness: 0.25,
+          });
+          const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.025, 10), mat);
+          lamp.position.set(lx, 2.0, frontZ + 0.32);
+          sec.add(lamp);
+          return mat;
+        };
+        this.cabLampDoorsMat = makeLamp(-0.42, 0x22c55e);
+        this.cabLampSwitchMat = makeLamp(-0.5, 0x38bdf8);
+        this.cabLampWarningMat = makeLamp(-0.58, 0xf59e0b);
+        this.cabLampBrakeMat = makeLamp(-0.66, 0xef4444);
+
+        // Side BUSE LED displays (merged into 1 mesh)
+        const sideBuseGeoms = [-1, 1].map((side) => {
+          const g = new THREE.PlaneGeometry(1.45, 0.24);
+          g.rotateY(side * (Math.PI * 0.5));
+          g.translate(side * (width * 0.5 + 0.024), 2.75, 0.35);
+          return g;
+        });
+        sec.add(new THREE.Mesh(mergeBatch(sideBuseGeoms), this.buseMat));
       }
 
-      // Front / Rear BUSE LED route display above windshield
+      // Front / Rear BUSE LED route display
       const busePlane = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 0.26), this.buseMat);
       busePlane.position.set(0, 2.95, dir * (length * 0.5 + 0.61));
       if (!isFront) {
@@ -377,106 +513,45 @@ export class StadlerTangoNF2 {
       }
       sec.add(busePlane);
 
-      // Headlights / taillights + light beam cones on front
-      const lampMat = isFront ? this.headlightMat : taillightMat;
-      for (const lx of [-0.82, 0.82]) {
-        const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.08), lampMat);
-        lamp.position.set(lx, 0.96, dir * (length * 0.5 + 1.0));
-        sec.add(lamp);
+      // Headlights / taillights merged into 1 mesh per section
+      const lampMat = isFront ? this.headlightMat : this.taillightMat;
+      const lampGeoms = [-0.82, 0.82].map((lx) =>
+        makeTransformedBox(0.28, 0.14, 0.08, lx, 0.96, dir * (length * 0.5 + 1.0))
+      );
+      sec.add(new THREE.Mesh(mergeBatch(lampGeoms), lampMat));
 
-        if (isFront) {
-          const coneGeom = new THREE.ConeGeometry(2.4, 24, 14, 1, true);
-          coneGeom.translate(0, -12, 0);
+      if (isFront) {
+        const coneGeoms = [-0.82, 0.82].map((lx) => {
+          const coneGeom = new THREE.ConeGeometry(2.6, 28, 12, 1, true);
+          coneGeom.translate(0, -14, 0);
           coneGeom.rotateX(Math.PI / 2);
-          const cone = new THREE.Mesh(coneGeom, this.beamMat);
-          cone.position.set(lx, 0.96, length * 0.5 + 1.05);
-          sec.add(cone);
-          this.beamCones.push(cone);
-        }
+          coneGeom.translate(lx, 0.96, length * 0.5 + 1.05);
+          return coneGeom;
+        });
+        const cone = new THREE.Mesh(mergeBatch(coneGeoms), this.beamMat);
+        sec.add(cone);
+        this.beamCones.push(cone);
       }
 
-      // Double-leaf sliding glass doors + recessed vestibule steps & LED indicator (2 bays per side)
+      // Doors: steps/rails/LEDs merged into static batches, 8 sliding door leaves instanced!
+      const doorLeaves: DoorInstanceSpec[] = [];
       for (const side of [-1, 1]) {
         const baseX = side * (width * 0.5 - 0.012);
         for (const dz of [-2.4, 2.2]) {
-          // Recessed threshold steps and safety rail
-          const lowStep = new THREE.Mesh(
-            new THREE.BoxGeometry(0.36, 0.04, 1.26),
-            stepMetalMat
+          pushStatic(stepMetalMat, makeTransformedBox(0.36, 0.04, 1.26, side * 1.05, 0.59, dz));
+          pushStatic(safetyYellowMat, makeTransformedBox(0.045, 0.032, 1.26, side * 1.21, 0.602, dz));
+          pushStatic(doorLowerMat, makeTransformedBox(0.22, 0.11, 1.24, side * 0.96, 0.66, dz));
+          pushStatic(safetyYellowMat, makeTransformedBox(0.035, 1.84, 0.035, side * 0.94, 1.54, dz));
+          pushStatic(
+            this.doorSignalLedMat,
+            makeTransformedBox(0.03, 0.045, 0.34, side * (width * 0.5 + 0.015), 2.58, dz)
           );
-          lowStep.position.set(side * 1.05, 0.59, dz);
-          sec.add(lowStep);
 
-          const yellowEdge = new THREE.Mesh(
-            new THREE.BoxGeometry(0.045, 0.032, 1.26),
-            safetyYellowMat
-          );
-          yellowEdge.position.set(side * 1.21, 0.602, dz);
-          sec.add(yellowEdge);
-
-          const innerStep = new THREE.Mesh(
-            new THREE.BoxGeometry(0.22, 0.11, 1.24),
-            doorLowerMat
-          );
-          innerStep.position.set(side * 0.96, 0.66, dz);
-          sec.add(innerStep);
-
-          const rail = new THREE.Mesh(
-            new THREE.BoxGeometry(0.035, 1.84, 0.035),
-            safetyYellowMat
-          );
-          rail.position.set(side * 0.94, 1.54, dz);
-          sec.add(rail);
-
-          // Small indicator LED strip above doorway
-          const led = new THREE.Mesh(
-            new THREE.BoxGeometry(0.03, 0.045, 0.34),
-            this.doorSignalLedMat
-          );
-          led.position.set(side * (width * 0.5 + 0.015), 2.58, dz);
-          sec.add(led);
-
-          // Left & right sliding glass door leaves
           for (const leafDir of [-1, 1] as const) {
-            const leafGroup = new THREE.Group();
-            const leafBaseZ = dz + leafDir * 0.325;
-            leafGroup.position.set(baseX, 1.55, leafBaseZ);
-
-            const kickplate = new THREE.Mesh(
-              new THREE.BoxGeometry(0.034, 0.52, 0.63),
-              doorLowerMat
-            );
-            kickplate.position.set(0, -0.71, 0);
-            leafGroup.add(kickplate);
-
-            const topRail = new THREE.Mesh(
-              new THREE.BoxGeometry(0.034, 0.12, 0.63),
-              doorFrameMat
-            );
-            topRail.position.set(0, 0.91, 0);
-            leafGroup.add(topRail);
-
-            for (const sz of [-0.282, 0.282]) {
-              const stile = new THREE.Mesh(
-                new THREE.BoxGeometry(0.034, 1.32, 0.065),
-                doorFrameMat
-              );
-              stile.position.set(0, 0.19, sz);
-              leafGroup.add(stile);
-            }
-
-            const glassPane = new THREE.Mesh(
-              new THREE.BoxGeometry(0.02, 1.32, 0.50),
-              doorGlassMat
-            );
-            glassPane.position.set(0, 0.19, 0);
-            leafGroup.add(glassPane);
-
-            sec.add(leafGroup);
-            this.doorLeaves.push({
-              group: leafGroup,
+            doorLeaves.push({
+              instIndex: doorLeaves.length,
               baseX,
-              baseZ: leafBaseZ,
+              baseZ: dz + leafDir * 0.325,
               side,
               leafDir,
             });
@@ -484,29 +559,65 @@ export class StadlerTangoNF2 {
         }
       }
 
+      const frameInst = new THREE.InstancedMesh(leafFrameGeom, doorFrameMat, doorLeaves.length);
+      const glassInst = new THREE.InstancedMesh(leafGlassGeom, doorGlassMat, doorLeaves.length);
+      frameInst.frustumCulled = false;
+      glassInst.frustumCulled = false;
+      sec.add(frameInst, glassInst);
+      this.doorBatches.push({ frameInst, glassInst, leaves: doorLeaves });
+
       if (isFront) {
-        const pantoBase = new THREE.Mesh(
-          new THREE.BoxGeometry(1.1, 0.12, 1.2),
-          bogieMat
-        );
-        pantoBase.position.set(0, 3.28, 2.4);
-        sec.add(pantoBase);
-
-        const pantoArm = new THREE.Mesh(
-          new THREE.BoxGeometry(0.1, 0.95, 1.4),
-          bogieMat
-        );
-        pantoArm.position.set(0, 3.78, 2.4);
-        pantoArm.rotation.x = 0.22;
-        sec.add(pantoArm);
-
-        const pantoBow = new THREE.Mesh(
-          new THREE.BoxGeometry(1.45, 0.06, 0.18),
-          bogieMat
-        );
-        pantoBow.position.set(0, 4.25, 2.4);
-        sec.add(pantoBow);
+        pushStatic(bogieMat, makeTransformedBox(1.1, 0.12, 1.2, 0, 3.28, 2.4));
+        pushStatic(bogieMat, makeTransformedBox(0.1, 0.95, 1.4, 0, 3.78, 2.4, 0.22));
+        pushStatic(bogieMat, makeTransformedBox(1.45, 0.06, 0.18, 0, 4.25, 2.4));
       }
+
+      // Emit one merged Mesh per material in this section
+      for (const [mat, batch] of batches.entries()) {
+        const mesh = new THREE.Mesh(mergeBatch(batch.geoms), mat);
+        mesh.castShadow = batch.castShadow;
+        mesh.receiveShadow = true;
+        sec.add(mesh);
+      }
+
+      // Festive Christmas light garland (1 InstancedMesh per section)
+      const bulbPositions: [number, number, number][] = [];
+      for (const side of [-1, 1]) {
+        for (let z = -4.9; z <= 4.9; z += 0.7) {
+          bulbPositions.push([side * (width * 0.5 + 0.03), 3.04, z]);
+          bulbPositions.push([side * (width * 0.5 + 0.03), 1.62, z]);
+        }
+      }
+      for (let x = -1.0; x <= 1.0; x += 0.34) {
+        bulbPositions.push([x, 3.04, dir * (length * 0.5 + 0.52)]);
+      }
+      const bulbGeom = new THREE.SphereGeometry(0.045, 6, 5);
+      const bulbMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0xffe4a0,
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+      });
+      const garland = new THREE.InstancedMesh(bulbGeom, bulbMat, bulbPositions.length);
+      garland.name = isFront ? 'christmas-garland-front' : 'christmas-garland-rear';
+      garland.visible = false;
+      const palette = [0xfef08a, 0x38bdf8, 0xf87171, 0x4ade80, 0xfbbf24];
+      const dummy = new THREE.Object3D();
+      const col = new THREE.Color();
+      bulbPositions.forEach(([bx, by, bz], idx) => {
+        dummy.position.set(bx, by, bz);
+        dummy.updateMatrix();
+        garland.setMatrixAt(idx, dummy.matrix);
+        col.setHex(palette[idx % palette.length]);
+        garland.setColorAt(idx, col);
+        if (isFront) {
+          this.christmasBaseColors.push(col.clone());
+        }
+      });
+      garland.instanceMatrix.needsUpdate = true;
+      if (garland.instanceColor) garland.instanceColor.needsUpdate = true;
+      sec.add(garland);
+      this.christmasLights.push(garland);
 
       return { section: sec, windshield };
     };
@@ -521,17 +632,16 @@ export class StadlerTangoNF2 {
     this.frontSection.add(this.spotTarget);
     this.spotLight.target = this.spotTarget;
 
-    const bellows = new THREE.Mesh(
-      new THREE.BoxGeometry(2.15, 2.45, 1.8),
-      darkMask
-    );
+    const bellows = new THREE.Mesh(new THREE.BoxGeometry(2.15, 2.45, 1.8), darkMask);
     bellows.position.set(0, 1.82, 0);
     bellows.castShadow = true;
     this.jointSection.add(bellows);
 
     this.root.add(this.frontSection, this.rearSection, this.jointSection);
 
-    this.setBuseDisplay('2', 'Výškovice');
+    this.setDoorsOpen(false);
+    this.setBuseDisplay('1', 'Dubina');
+    this.drawCabInfoPanel(null);
     this.updateCabInstruments(
       {
         speedKmh: 0,
@@ -547,7 +657,63 @@ export class StadlerTangoNF2 {
     this.applyLighting();
   }
 
+  setChristmasLightsEnabled(enabled: boolean): void {
+    this.christmasEnabled = enabled;
+    for (const inst of this.christmasLights) {
+      inst.visible = enabled;
+    }
+  }
+
+  isChristmasLightsEnabled(): boolean {
+    return this.christmasEnabled;
+  }
+
+  setWipersActive(active: boolean): void {
+    this.wipersActive = active;
+  }
+
+  updateEffects(dt: number, braking: boolean): void {
+    const clampedDt = Math.max(0, Math.min(0.1, dt));
+
+    this.taillightMat.emissiveIntensity = braking ? 2.8 : 1.25;
+
+    if (this.wipersActive) {
+      this.wiperPhase = (this.wiperPhase + clampedDt * 3.4) % (Math.PI * 2);
+      const sweep = Math.sin(this.wiperPhase) * 0.68 - 0.15;
+      if (this.wiperLeftPivot) this.wiperLeftPivot.rotation.z = sweep;
+      if (this.wiperRightPivot) this.wiperRightPivot.rotation.z = sweep;
+    } else {
+      const restAngle = -0.95;
+      if (this.wiperLeftPivot) {
+        this.wiperLeftPivot.rotation.z +=
+          (restAngle - this.wiperLeftPivot.rotation.z) * Math.min(1, clampedDt * 6);
+      }
+      if (this.wiperRightPivot) {
+        this.wiperRightPivot.rotation.z +=
+          (restAngle - this.wiperRightPivot.rotation.z) * Math.min(1, clampedDt * 6);
+      }
+    }
+
+    if (this.christmasEnabled && this.christmasLights.length > 0) {
+      this.christmasTime += clampedDt;
+      const c = new THREE.Color();
+      for (const inst of this.christmasLights) {
+        for (let i = 0; i < inst.count; i++) {
+          const base =
+            this.christmasBaseColors[i % this.christmasBaseColors.length] ??
+            new THREE.Color(0xfef08a);
+          const pulse = 0.65 + 0.55 * Math.sin(this.christmasTime * 4.2 + i * 0.9);
+          c.copy(base).multiplyScalar(pulse);
+          inst.setColorAt(i, c);
+        }
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
   setBuseDisplay(lineNumber: string, destination: string): void {
+    this.activeLineNumber = lineNumber;
+    this.activeDestination = destination;
     const ctx = this.buseCtx;
     ctx.fillStyle = '#09090b';
     ctx.fillRect(0, 0, 512, 96);
@@ -566,47 +732,136 @@ export class StadlerTangoNF2 {
 
     ctx.fillStyle = '#fde047';
     const label = destination.toUpperCase();
-    ctx.font = label.length > 16 ? 'bold 30px system-ui, sans-serif' : 'bold 36px system-ui, sans-serif';
+    ctx.font =
+      label.length > 16 ? 'bold 30px system-ui, sans-serif' : 'bold 36px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(label.slice(0, 22), 120, 50, 380);
 
     this.buseTexture.needsUpdate = true;
   }
 
+  private drawCabInfoPanel(nextStopName: string | null): void {
+    const key = `${this.activeLineNumber}|${this.activeDestination}|${nextStopName ?? ''}`;
+    if (key === this.lastCabInfoKey) return;
+    this.lastCabInfoKey = key;
+
+    const ctx = this.cabInfoCtx;
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, 384, 64);
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(1.5, 1.5, 381, 61);
+
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`L${this.activeLineNumber}`, 14, 22);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 17px system-ui, sans-serif';
+    ctx.fillText(`→ ${this.activeDestination}`, 58, 22, 310);
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillText(nextStopName ? `Příští: ${nextStopName}` : 'DPO Ostrava', 14, 46, 356);
+    this.cabInfoTexture.needsUpdate = true;
+  }
+
   updateCabInstruments(state: CabInstrumentState, force = false): void {
+    if (this.cabLeverPivot) {
+      this.cabLeverPivot.rotation.x = state.controller * 0.44;
+    }
+
+    if (this.cabLampDoorsMat) {
+      if (state.doorPhase === 'closed') {
+        this.cabLampDoorsMat.color.setHex(0x22c55e);
+        this.cabLampDoorsMat.emissive.setHex(0x22c55e);
+        this.cabLampDoorsMat.emissiveIntensity = 0.7;
+      } else if (state.doorPhase === 'closing') {
+        this.cabLampDoorsMat.color.setHex(0xf59e0b);
+        this.cabLampDoorsMat.emissive.setHex(0xf59e0b);
+        this.cabLampDoorsMat.emissiveIntensity = 1.6;
+      } else {
+        this.cabLampDoorsMat.color.setHex(0xef4444);
+        this.cabLampDoorsMat.emissive.setHex(0xef4444);
+        this.cabLampDoorsMat.emissiveIntensity = 1.6;
+      }
+    }
+    if (this.cabLampSwitchMat) {
+      this.cabLampSwitchMat.emissiveIntensity = state.switchAhead ? 1.5 : 0.12;
+    }
+    if (this.cabLampWarningMat) {
+      const warn = state.overspeed || state.slipperyRails || state.upcomingSignal?.aspect === 'stop';
+      this.cabLampWarningMat.emissiveIntensity = warn ? 1.85 : 0.1;
+    }
+    if (this.cabLampBrakeMat) {
+      const brk =
+        Boolean(state.braking) || state.magneticBrakeActive || state.controller < -0.05;
+      this.cabLampBrakeMat.emissiveIntensity = brk ? 1.75 : 0.1;
+    }
+
+    if (state.nextStopName !== undefined) {
+      this.drawCabInfoPanel(state.nextStopName);
+    }
+
     const now = performance.now();
-    if (!force && now - this.lastDashDrawMs < 65) return;
+    if (!force && now - this.lastDashDrawMs < 55) return;
     this.lastDashDrawMs = now;
 
     const ctx = this.cabDashCtx;
     ctx.fillStyle = '#070b14';
-    ctx.fillRect(0, 0, 384, 160);
+    ctx.fillRect(0, 0, 512, 192);
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, 380, 156);
+    ctx.strokeRect(2, 2, 508, 188);
 
-    ctx.fillStyle = state.overspeed ? '#f87171' : '#38bdf8';
-    ctx.font = 'bold 54px system-ui, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(String(Math.round(state.speedKmh)).padStart(2, '0'), 18, 66);
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillText('km/h', 92, 66);
+    const dialX = 86;
+    const dialY = 92;
+    const dialR = 66;
+    const startA = Math.PI * 0.75;
+    const sweepA = Math.PI * 1.5;
 
     ctx.beginPath();
-    ctx.arc(178, 46, 22, 0, Math.PI * 2);
+    ctx.arc(dialX, dialY, dialR, startA, startA + sweepA);
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    const frac = Math.max(0, Math.min(1, state.speedKmh / 80));
+    ctx.beginPath();
+    ctx.arc(dialX, dialY, dialR, startA, startA + sweepA * frac);
+    ctx.strokeStyle = state.overspeed ? '#ef4444' : '#38bdf8';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    const needleA = startA + sweepA * frac;
+    ctx.beginPath();
+    ctx.moveTo(dialX, dialY);
+    ctx.lineTo(dialX + Math.cos(needleA) * (dialR - 8), dialY + Math.sin(needleA) * (dialR - 8));
+    ctx.strokeStyle = '#f97316';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    ctx.fillStyle = state.overspeed ? '#f87171' : '#f8fafc';
+    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(Math.round(state.speedKmh)), dialX, dialY + 4);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.fillText('km/h', dialX, dialY + 30);
+
+    ctx.beginPath();
+    ctx.arc(210, 52, 24, 0, Math.PI * 2);
     ctx.fillStyle = state.overspeed ? '#dc2626' : '#f8fafc';
     ctx.fill();
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4.5;
     ctx.strokeStyle = '#ef4444';
     ctx.stroke();
     ctx.fillStyle = state.overspeed ? '#ffffff' : '#0f172a';
-    ctx.font = 'bold 18px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(Math.round(state.speedLimitKmh)), 178, 47);
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.fillText(String(Math.round(state.speedLimitKmh)), 210, 53);
 
     const doorsClosed = state.doorPhase === 'closed';
     ctx.fillStyle = doorsClosed
@@ -614,13 +869,13 @@ export class StadlerTangoNF2 {
       : state.doorPhase === 'closing'
         ? '#f59e0b'
         : '#ef4444';
-    ctx.fillRect(18, 90, 118, 30);
+    ctx.fillRect(168, 96, 134, 32);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 14px system-ui, sans-serif';
     ctx.fillText(
       doorsClosed ? 'DVEŘE OK' : state.doorPhase === 'closing' ? 'ZAVÍRÁNÍ' : 'OTEVŘENO',
-      77,
-      105
+      235,
+      113
     );
 
     const ctrlPct = Math.round(state.controller * 100);
@@ -631,40 +886,45 @@ export class StadlerTangoNF2 {
         : ctrlPct < 0
           ? '#fbbf24'
           : '#94a3b8';
-    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.font = 'bold 16px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(
       state.magneticBrakeActive ? 'MAG BRZDA' : `ŘADIČ ${ctrlPct >= 0 ? '+' : ''}${ctrlPct}%`,
-      18,
-      142
+      168,
+      154
     );
 
-    // Cab repeater for Czech "čočky" (4 dots)
+    if (state.slipperyRails) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.fillText('KLUZKÉ KOLEJE', 168, 174);
+    }
+
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(250, 18, 114, 124);
+    ctx.fillRect(344, 18, 148, 156);
     ctx.strokeStyle = state.upcomingSignal?.aspect === 'stop' ? '#ef4444' : '#334155';
     ctx.lineWidth = 3;
-    ctx.strokeRect(250, 18, 114, 124);
+    ctx.strokeRect(344, 18, 148, 156);
 
     const dots = state.upcomingSignal ? getCockyDots(state.upcomingSignal.aspect) : null;
     const drawDot = (x: number, y: number, on: boolean): void => {
       ctx.beginPath();
-      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      ctx.arc(x, y, 12, 0, Math.PI * 2);
       ctx.fillStyle = on ? '#fef08a' : '#1e293b';
       ctx.fill();
     };
-    drawDot(275, 52, Boolean(dots?.topLeft));
-    drawDot(307, 52, Boolean(dots?.topCenter));
-    drawDot(339, 52, Boolean(dots?.topRight));
-    drawDot(307, 94, Boolean(dots?.bottomCenter));
+    drawDot(378, 58, Boolean(dots?.topLeft));
+    drawDot(418, 58, Boolean(dots?.topCenter));
+    drawDot(458, 58, Boolean(dots?.topRight));
+    drawDot(418, 108, Boolean(dots?.bottomCenter));
 
     ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.font = 'bold 14px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
       state.upcomingSignal ? `${state.upcomingSignal.distanceMeters} m` : 'TRAŤ',
-      307,
-      128
+      418,
+      152
     );
 
     this.cabDashTexture.needsUpdate = true;
@@ -689,29 +949,29 @@ export class StadlerTangoNF2 {
       this.spotLight.intensity = 0;
       this.beamMat.opacity = 0;
     } else if (mode === 'low') {
-      this.headlightMat.emissiveIntensity = 1.6 + n * 1.0;
-      this.spotLight.intensity = 45 * (0.2 + n * 0.9);
-      this.spotLight.distance = 75;
-      this.spotLight.angle = Math.PI * 0.2;
-      this.spotTarget.position.set(0, 0.1, 28);
-      this.beamMat.opacity = 0.04 + n * 0.11;
+      this.headlightMat.emissiveIntensity = 1.8 + n * 1.4;
+      this.spotLight.intensity = 65 * (0.2 + n * 1.0);
+      this.spotLight.distance = 85;
+      this.spotLight.angle = Math.PI * 0.22;
+      this.spotTarget.position.set(0, 0.1, 30);
+      this.beamMat.opacity = 0.04 + n * 0.13;
     } else {
-      this.headlightMat.emissiveIntensity = 2.6 + n * 1.2;
-      this.spotLight.intensity = 110 * (0.35 + n * 1.0);
-      this.spotLight.distance = 140;
-      this.spotLight.angle = Math.PI * 0.26;
-      this.spotTarget.position.set(0, 0.35, 58);
-      this.beamMat.opacity = 0.07 + n * 0.18;
+      this.headlightMat.emissiveIntensity = 2.8 + n * 1.6;
+      this.spotLight.intensity = 155 * (0.35 + n * 1.1);
+      this.spotLight.distance = 155;
+      this.spotLight.angle = Math.PI * 0.27;
+      this.spotTarget.position.set(0, 0.35, 62);
+      this.beamMat.opacity = 0.08 + n * 0.2;
     }
 
     for (const cone of this.beamCones) {
       cone.visible = mode !== 'off' && n > 0.1;
     }
 
-    this.buseMat.emissiveIntensity = 1.15 + n * 1.1;
-    this.interiorGlowMat.emissiveIntensity = n * 0.55;
+    this.buseMat.emissiveIntensity = 1.3 + n * 1.1;
+    this.interiorGlowMat.emissiveIntensity = n * 0.72;
     for (const l of this.interiorLights) {
-      l.intensity = n * 4.5;
+      l.intensity = n * 5.2;
     }
   }
 
@@ -727,7 +987,8 @@ export class StadlerTangoNF2 {
   }
 
   setCabViewVisibility(isCabView: boolean): void {
-    this.frontWindshield.visible = !isCabView;
+    this.frontWindshield.visible = true;
+    this.frontGlassMat.opacity = isCabView ? 0.11 : 0.62;
     if (this.cabDashMesh) {
       this.cabDashMesh.visible = true;
     }
@@ -750,16 +1011,15 @@ export class StadlerTangoNF2 {
 
     this.doorBlinkTimer += Math.max(0, dt);
 
-    // Subtle status LED above doors
     if (doorPhase === 'closing') {
       const blinkOn = Math.floor(this.doorBlinkTimer * 6) % 2 === 0;
       this.doorSignalLedMat.color.setHex(0xf59e0b);
       this.doorSignalLedMat.emissive.setHex(0xf59e0b);
-      this.doorSignalLedMat.emissiveIntensity = blinkOn ? 1.5 : 0.15;
+      this.doorSignalLedMat.emissiveIntensity = blinkOn ? 1.8 : 0.15;
     } else if (doorPhase === 'open' || this.doorOpenProgress > 0.02) {
       this.doorSignalLedMat.color.setHex(0xfef9c3);
       this.doorSignalLedMat.emissive.setHex(0xfef3c7);
-      this.doorSignalLedMat.emissiveIntensity = 0.85;
+      this.doorSignalLedMat.emissiveIntensity = 1.1;
     } else {
       this.doorSignalLedMat.color.setHex(0x1e293b);
       this.doorSignalLedMat.emissive.setHex(0x000000);
@@ -771,9 +1031,19 @@ export class StadlerTangoNF2 {
     const plugOut = Math.min(1, smooth * 3.0) * 0.055;
     const slideZ = smooth * 0.58;
 
-    for (const leaf of this.doorLeaves) {
-      leaf.group.position.x = leaf.baseX + leaf.side * plugOut;
-      leaf.group.position.z = leaf.baseZ + leaf.leafDir * slideZ;
+    for (const batch of this.doorBatches) {
+      for (const leaf of batch.leaves) {
+        this.doorDummy.position.set(
+          leaf.baseX + leaf.side * plugOut,
+          1.55,
+          leaf.baseZ + leaf.leafDir * slideZ
+        );
+        this.doorDummy.updateMatrix();
+        batch.frameInst.setMatrixAt(leaf.instIndex, this.doorDummy.matrix);
+        batch.glassInst.setMatrixAt(leaf.instIndex, this.doorDummy.matrix);
+      }
+      batch.frameInst.instanceMatrix.needsUpdate = true;
+      batch.glassInst.instanceMatrix.needsUpdate = true;
     }
   }
 

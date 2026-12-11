@@ -1,76 +1,60 @@
 import * as THREE from 'three';
 import type { PedestrianAgent } from '../core/index.ts';
 
-interface PedestrianRig {
-  readonly root: THREE.Group;
-  readonly bodyGroup: THREE.Group;
-  readonly torsoMat: THREE.MeshStandardMaterial;
-  readonly pantsMat: THREE.MeshStandardMaterial;
-  readonly skinMat: THREE.MeshStandardMaterial;
-  readonly hairMat: THREE.MeshStandardMaterial;
-  readonly shadowMat: THREE.MeshBasicMaterial;
-  readonly leftArmPivot: THREE.Group;
-  readonly rightArmPivot: THREE.Group;
-  readonly leftLegPivot: THREE.Group;
-  readonly rightLegPivot: THREE.Group;
-}
-
 const PLATFORM_TOP_Y = 0.28;
+const MAX_PEDESTRIANS = 128;
 
+/**
+ * Instanced 3D pedestrian renderer: renders up to 128 articulated pedestrians
+ * in just 8 draw calls total (shadow, head, hair, torso, 2 arms, 2 legs).
+ */
 export class PedestrianVisualManager {
   readonly group = new THREE.Group();
 
-  private readonly headGeo = new THREE.SphereGeometry(0.115, 10, 8);
-  private readonly hairGeo = new THREE.SphereGeometry(0.122, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  private readonly torsoGeo = new THREE.BoxGeometry(0.32, 0.52, 0.2);
-  private readonly limbGeo = new THREE.BoxGeometry(0.095, 0.44, 0.1);
-  private readonly armGeo = new THREE.BoxGeometry(0.085, 0.42, 0.09);
-  private readonly shadowGeo = new THREE.CircleGeometry(0.24, 12);
+  private readonly shadowInst: THREE.InstancedMesh;
+  private readonly torsoInst: THREE.InstancedMesh;
+  private readonly headInst: THREE.InstancedMesh;
+  private readonly hairInst: THREE.InstancedMesh;
+  private readonly leftArmInst: THREE.InstancedMesh;
+  private readonly rightArmInst: THREE.InstancedMesh;
+  private readonly leftLegInst: THREE.InstancedMesh;
+  private readonly rightLegInst: THREE.InstancedMesh;
 
-  private readonly pool: PedestrianRig[] = [];
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly materials: THREE.Material[] = [];
 
-  constructor(initialPoolSize = 48) {
+  private readonly dummyRoot = new THREE.Object3D();
+  private readonly dummyPart = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
+
+  constructor() {
     this.group.name = 'pedestrians-layer';
-    this.shadowGeo.rotateX(-Math.PI * 0.5);
-    for (let i = 0; i < initialPoolSize; i++) {
-      const rig = this.createRig();
-      rig.root.visible = false;
-      this.pool.push(rig);
-      this.group.add(rig.root);
-    }
-  }
 
-  private createRig(): PedestrianRig {
-    const root = new THREE.Group();
-    const bodyGroup = new THREE.Group();
-    root.add(bodyGroup);
+    const shadowGeo = new THREE.CircleGeometry(0.24, 10);
+    shadowGeo.rotateX(-Math.PI * 0.5);
+    const headGeo = new THREE.SphereGeometry(0.115, 8, 6);
+    const hairGeo = new THREE.SphereGeometry(0.122, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const torsoGeo = new THREE.BoxGeometry(0.32, 0.52, 0.2);
+    const legGeo = new THREE.BoxGeometry(0.095, 0.44, 0.1);
+    legGeo.translate(0, -0.22, 0);
+    const armGeo = new THREE.BoxGeometry(0.085, 0.42, 0.09);
+    armGeo.translate(0, -0.2, 0);
 
-    const torsoMat = new THREE.MeshStandardMaterial({
-      color: 0x2563eb,
+    this.geometries.push(shadowGeo, headGeo, hairGeo, torsoGeo, legGeo, armGeo);
+
+    const clothMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
       roughness: 0.78,
       metalness: 0.05,
-      transparent: true,
-      opacity: 1,
-    });
-    const pantsMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.85,
-      metalness: 0.02,
-      transparent: true,
-      opacity: 1,
     });
     const skinMat = new THREE.MeshStandardMaterial({
       color: 0xf1c7a6,
       roughness: 0.75,
       metalness: 0.02,
-      transparent: true,
-      opacity: 1,
     });
     const hairMat = new THREE.MeshStandardMaterial({
       color: 0x3b2a22,
       roughness: 0.85,
-      transparent: true,
-      opacity: 1,
     });
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x0f172a,
@@ -79,146 +63,115 @@ export class PedestrianVisualManager {
       depthWrite: false,
     });
 
-    const shadow = new THREE.Mesh(this.shadowGeo, shadowMat);
-    shadow.position.y = 0.012;
-    root.add(shadow);
+    this.materials.push(clothMat, skinMat, hairMat, shadowMat);
 
-    // Legs (hip pivot at y = 0.72)
-    const leftLegPivot = new THREE.Group();
-    leftLegPivot.position.set(-0.085, 0.72, 0);
-    const leftLeg = new THREE.Mesh(this.limbGeo, pantsMat);
-    leftLeg.position.y = -0.22;
-    leftLeg.castShadow = true;
-    leftLegPivot.add(leftLeg);
-    bodyGroup.add(leftLegPivot);
-
-    const rightLegPivot = new THREE.Group();
-    rightLegPivot.position.set(0.085, 0.72, 0);
-    const rightLeg = new THREE.Mesh(this.limbGeo, pantsMat);
-    rightLeg.position.y = -0.22;
-    rightLeg.castShadow = true;
-    rightLegPivot.add(rightLeg);
-    bodyGroup.add(rightLegPivot);
-
-    // Torso (center y = 0.98)
-    const torso = new THREE.Mesh(this.torsoGeo, torsoMat);
-    torso.position.y = 0.98;
-    torso.castShadow = true;
-    bodyGroup.add(torso);
-
-    // Arms (shoulder pivot at y = 1.2)
-    const leftArmPivot = new THREE.Group();
-    leftArmPivot.position.set(-0.215, 1.2, 0);
-    const leftArm = new THREE.Mesh(this.armGeo, torsoMat);
-    leftArm.position.y = -0.2;
-    leftArm.castShadow = true;
-    leftArmPivot.add(leftArm);
-    bodyGroup.add(leftArmPivot);
-
-    const rightArmPivot = new THREE.Group();
-    rightArmPivot.position.set(0.215, 1.2, 0);
-    const rightArm = new THREE.Mesh(this.armGeo, torsoMat);
-    rightArm.position.y = -0.2;
-    rightArm.castShadow = true;
-    rightArmPivot.add(rightArm);
-    bodyGroup.add(rightArmPivot);
-
-    // Head + hair cap (y = 1.38)
-    const head = new THREE.Mesh(this.headGeo, skinMat);
-    head.position.y = 1.38;
-    head.castShadow = true;
-    bodyGroup.add(head);
-
-    const hair = new THREE.Mesh(this.hairGeo, hairMat);
-    hair.position.y = 1.39;
-    bodyGroup.add(hair);
-
-    return {
-      root,
-      bodyGroup,
-      torsoMat,
-      pantsMat,
-      skinMat,
-      hairMat,
-      shadowMat,
-      leftArmPivot,
-      rightArmPivot,
-      leftLegPivot,
-      rightLegPivot,
+    const makeInst = (
+      geo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      castShadow: boolean,
+      name: string
+    ): THREE.InstancedMesh => {
+      const m = new THREE.InstancedMesh(geo, mat, MAX_PEDESTRIANS);
+      m.castShadow = castShadow;
+      m.frustumCulled = false;
+      m.count = 0;
+      m.name = name;
+      this.group.add(m);
+      return m;
     };
-  }
 
-  private acquireRig(index: number): PedestrianRig {
-    while (index >= this.pool.length) {
-      const rig = this.createRig();
-      rig.root.visible = false;
-      this.pool.push(rig);
-      this.group.add(rig.root);
-    }
-    return this.pool[index];
+    this.shadowInst = makeInst(shadowGeo, shadowMat, false, 'pedestrians-shadows');
+    this.torsoInst = makeInst(torsoGeo, clothMat, true, 'pedestrians-torsos');
+    this.headInst = makeInst(headGeo, skinMat, false, 'pedestrians-heads');
+    this.hairInst = makeInst(hairGeo, hairMat, false, 'pedestrians-hair');
+    this.leftArmInst = makeInst(armGeo, clothMat, false, 'pedestrians-left-arms');
+    this.rightArmInst = makeInst(armGeo, clothMat, false, 'pedestrians-right-arms');
+    this.leftLegInst = makeInst(legGeo, clothMat, false, 'pedestrians-left-legs');
+    this.rightLegInst = makeInst(legGeo, clothMat, false, 'pedestrians-right-legs');
   }
 
   sync(agents: readonly PedestrianAgent[], nowSec: number): void {
-    for (let i = 0; i < agents.length; i++) {
+    const count = Math.min(MAX_PEDESTRIANS, agents.length);
+
+    for (let i = 0; i < count; i++) {
       const a = agents[i];
-      const rig = this.acquireRig(i);
-      rig.root.visible = true;
-      rig.root.position.set(a.x, PLATFORM_TOP_Y, a.z);
-      rig.root.rotation.y = a.yaw;
-      rig.root.scale.setScalar(a.heightScale);
-
-      rig.torsoMat.color.setHex(a.coatColor);
-      rig.pantsMat.color.setHex(a.pantsColor);
-
-      const op = Math.max(0, Math.min(1, a.opacity));
-      rig.torsoMat.opacity = op;
-      rig.pantsMat.opacity = op;
-      rig.skinMat.opacity = op;
-      rig.hairMat.opacity = op;
-      rig.shadowMat.opacity = 0.26 * op;
-
+      const isRunning = a.state === 'running_to_door' && a.delayRemainingSec <= 0;
       const isWalking =
+        isRunning ||
         (a.state === 'walking_to_door' && a.delayRemainingSec <= 0) ||
         a.state === 'alighting' ||
         a.state === 'leaving';
 
-      if (isWalking) {
-        const swing = Math.sin(a.walkPhase) * 0.58;
-        rig.leftLegPivot.rotation.x = swing;
-        rig.rightLegPivot.rotation.x = -swing;
-        rig.leftArmPivot.rotation.x = -swing * 0.72;
-        rig.rightArmPivot.rotation.x = swing * 0.72;
-        rig.bodyGroup.position.y = Math.abs(Math.cos(a.walkPhase)) * 0.032;
-      } else {
-        // Gentle idle weight shift while waiting on platform
-        const idle = Math.sin(nowSec * 1.4 + a.walkPhase) * 0.035;
-        rig.leftLegPivot.rotation.x = 0;
-        rig.rightLegPivot.rotation.x = 0;
-        rig.leftArmPivot.rotation.x = idle;
-        rig.rightArmPivot.rotation.x = -idle;
-        rig.bodyGroup.position.y = Math.sin(nowSec * 1.8 + a.walkPhase) * 0.008;
-      }
+      const swingAmp = isRunning ? 0.92 : 0.58;
+      const swing = isWalking ? Math.sin(a.walkPhase) * swingAmp : 0;
+      const armIdle = isWalking ? 0 : Math.sin(nowSec * 1.4 + a.walkPhase) * 0.035;
+      const bobY = isWalking
+        ? Math.abs(Math.cos(a.walkPhase)) * (isRunning ? 0.055 : 0.032)
+        : Math.sin(nowSec * 1.8 + a.walkPhase) * 0.008;
+      const leanX = isRunning ? 0.22 : 0;
+
+      // Shadow
+      this.dummyRoot.position.set(a.x, PLATFORM_TOP_Y + 0.012, a.z);
+      this.dummyRoot.rotation.set(0, a.yaw, 0);
+      this.dummyRoot.scale.setScalar(a.heightScale);
+      this.dummyRoot.updateMatrix();
+      this.shadowInst.setMatrixAt(i, this.dummyRoot.matrix);
+
+      // Body root matrix with bob + running lean
+      this.dummyRoot.position.set(a.x, PLATFORM_TOP_Y + bobY, a.z);
+      this.dummyRoot.rotation.set(leanX, a.yaw, 0, 'YXZ');
+      this.dummyRoot.scale.setScalar(a.heightScale);
+      this.dummyRoot.updateMatrix();
+
+      const setPart = (
+        inst: THREE.InstancedMesh,
+        lx: number,
+        ly: number,
+        lz: number,
+        rx: number,
+        colorHex?: number
+      ): void => {
+        this.dummyPart.position.set(lx, ly, lz);
+        this.dummyPart.rotation.set(rx, 0, 0);
+        this.dummyPart.scale.set(1, 1, 1);
+        this.dummyPart.updateMatrix();
+        this.dummyPart.matrix.premultiply(this.dummyRoot.matrix);
+        inst.setMatrixAt(i, this.dummyPart.matrix);
+        if (colorHex !== undefined) {
+          this.tmpColor.setHex(colorHex);
+          inst.setColorAt(i, this.tmpColor);
+        }
+      };
+
+      setPart(this.torsoInst, 0, 0.98, 0, 0, a.coatColor);
+      setPart(this.headInst, 0, 1.38, 0, 0);
+      setPart(this.hairInst, 0, 1.39, 0, 0);
+      setPart(this.leftArmInst, -0.215, 1.2, 0, isWalking ? -swing * 0.78 : armIdle, a.coatColor);
+      setPart(this.rightArmInst, 0.215, 1.2, 0, isWalking ? swing * 0.78 : -armIdle, a.coatColor);
+      setPart(this.leftLegInst, -0.085, 0.72, 0, swing, a.pantsColor);
+      setPart(this.rightLegInst, 0.085, 0.72, 0, -swing, a.pantsColor);
     }
 
-    for (let i = agents.length; i < this.pool.length; i++) {
-      this.pool[i].root.visible = false;
+    const all = [
+      this.shadowInst,
+      this.torsoInst,
+      this.headInst,
+      this.hairInst,
+      this.leftArmInst,
+      this.rightArmInst,
+      this.leftLegInst,
+      this.rightLegInst,
+    ];
+    for (const inst of all) {
+      inst.count = count;
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     }
   }
 
   dispose(): void {
-    this.headGeo.dispose();
-    this.hairGeo.dispose();
-    this.torsoGeo.dispose();
-    this.limbGeo.dispose();
-    this.armGeo.dispose();
-    this.shadowGeo.dispose();
-    for (const rig of this.pool) {
-      rig.torsoMat.dispose();
-      rig.pantsMat.dispose();
-      rig.skinMat.dispose();
-      rig.hairMat.dispose();
-      rig.shadowMat.dispose();
-    }
+    for (const g of this.geometries) g.dispose();
+    for (const m of this.materials) m.dispose();
     this.group.clear();
   }
 }

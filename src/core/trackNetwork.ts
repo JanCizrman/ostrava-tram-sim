@@ -1183,7 +1183,7 @@ export class TrackNetwork {
     return Infinity;
   }
 
-  private distanceToDeadEndBackward(pos: NetworkTramPosition, limit: number): number {
+  distanceToDeadEndBackward(pos: NetworkTramPosition, limit: number): number {
     let total = pos.offsetOnEdge;
     let curEdgeId = pos.edgeId;
     let curForward = pos.forward;

@@ -150,7 +150,6 @@ export class TrafficSignalVisualManager {
 
         const pole = new THREE.Mesh(mastGeom, poleMat);
         pole.position.set(app.poleX, 2.05, app.poleZ);
-        pole.castShadow = true;
         ixGroup.add(pole);
 
         const band = new THREE.Mesh(bandGeom, bandMat);
@@ -162,7 +161,6 @@ export class TrafficSignalVisualManager {
         head.rotation.y = Math.atan2(-app.forwardX, -app.forwardZ);
 
         const box = new THREE.Mesh(tramHeadGeom, housingMat);
-        box.castShadow = true;
         head.add(box);
 
         const visor = new THREE.Mesh(tramVisorGeom, housingMat);
@@ -189,7 +187,6 @@ export class TrafficSignalVisualManager {
       for (const app of ix.roadApproaches.slice(0, 4)) {
         const pole = new THREE.Mesh(mastGeom, poleMat);
         pole.position.set(app.poleX, 2.05, app.poleZ);
-        pole.castShadow = true;
         ixGroup.add(pole);
 
         const head = new THREE.Group();
@@ -197,7 +194,6 @@ export class TrafficSignalVisualManager {
         head.rotation.y = Math.atan2(-app.travelDirX, -app.travelDirZ);
 
         const box = new THREE.Mesh(roadHeadGeom, housingMat);
-        box.castShadow = true;
         head.add(box);
 
         const makeLens = (y: number, mat: THREE.Material): THREE.Mesh => {
@@ -232,7 +228,7 @@ export class TrafficSignalVisualManager {
   }
 
   sync(manager: TrafficSignalManager, focusPos: Vec2): void {
-    const maxDistSq = 560 * 560;
+    const maxDistSq = 180 * 180;
     for (const entry of this.entries) {
       const ix = entry.intersection;
       const dx = ix.x - focusPos.x;

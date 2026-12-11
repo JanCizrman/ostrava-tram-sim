@@ -1,0 +1,73 @@
+import {
+  AiTrafficManager,
+  type AiCarState,
+  type AiTramState,
+  type ArticulatedPose,
+  type TrackNetwork,
+  type TrafficSignalManager,
+  type Vec2,
+} from '../core/index.ts';
+import type { OsmRoad } from './osmTypes.ts';
+
+export const DPO_BUS_LIVERY = {
+  lowerBlueHex: 0x0099b8,
+  upperWhiteHex: 0xf8fafc,
+  stripeYellowHex: 0xfacc15,
+  roofWhiteHex: 0xe2e8f0,
+  buseAmberHex: 0xfbbf24,
+} as const;
+
+export const OSTRAVA_CAR_PALETTE: readonly number[] = [
+  0xe2e8f0,
+  0x64748b,
+  0x1e293b,
+  0x2563eb,
+  0xb91c1c,
+  0x0f766e,
+  0xca8a04,
+];
+
+export interface WorldTrafficConfig {
+  readonly targetCarCount?: number;
+  readonly targetTramCount?: number;
+}
+
+/**
+ * Ostrava world road & tram AI traffic facade around `AiTrafficManager`.
+ * Manages DPO blue-white buses and cars along OSM lanes, yielding to tramways and traffic signals.
+ */
+export class WorldRoadTrafficController {
+  private readonly manager: AiTrafficManager;
+
+  constructor(
+    network: TrackNetwork,
+    roads: readonly OsmRoad[],
+    initialCenter: Vec2,
+    config: WorldTrafficConfig = {}
+  ) {
+    this.manager = new AiTrafficManager(network, roads, initialCenter, {
+      targetCarCount: config.targetCarCount ?? 26,
+      targetTramCount: config.targetTramCount ?? 4,
+    });
+  }
+
+  setActiveRoads(roads: readonly OsmRoad[], center: Vec2): void {
+    this.manager.setActiveRoads(roads, center);
+  }
+
+  step(
+    dt: number,
+    playerPose: ArticulatedPose,
+    signalManager: TrafficSignalManager
+  ): void {
+    this.manager.step(dt, playerPose, signalManager);
+  }
+
+  getCars(): readonly AiCarState[] {
+    return this.manager.getCars();
+  }
+
+  getTrams(): readonly AiTramState[] {
+    return this.manager.getTrams();
+  }
+}

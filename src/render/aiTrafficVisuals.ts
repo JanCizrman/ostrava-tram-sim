@@ -1,15 +1,11 @@
 import * as THREE from 'three';
 import {
   AI_VEHICLE_SPECS,
-  type AiCarKind,
   type AiCarState,
   type AiTramState,
+  type Vec2,
 } from '../core/index.ts';
-
-interface CarVisualEntry {
-  readonly group: THREE.Group;
-  readonly brakeLightMat: THREE.MeshStandardMaterial;
-}
+import { DPO_BUS_LIVERY } from '../world/traffic.ts';
 
 interface AiTramVisualEntry {
   readonly root: THREE.Group;
@@ -18,6 +14,9 @@ interface AiTramVisualEntry {
   readonly jointSection: THREE.Group;
   readonly brakeMat: THREE.MeshStandardMaterial;
 }
+
+const MAX_AI_CARS = 64;
+const CULL_RADIUS_SQ = 180 * 180;
 
 function createAiBuseTexture(lineNumber: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -37,58 +36,102 @@ function createAiBuseTexture(lineNumber: string): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Instanced 3D AI traffic renderer: renders all AI cars, vans, and Ostrava DPO buses
+ * in ~12 shared InstancedMesh draw calls total + distance culling at 180 m.
+ */
 export class AiTrafficVisualManager {
   readonly group = new THREE.Group();
-  private readonly carEntries = new Map<number, CarVisualEntry>();
   private readonly tramEntries = new Map<number, AiTramVisualEntry>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
 
   private readonly wheelMat: THREE.MeshStandardMaterial;
-  private readonly cabinGlassMat: THREE.MeshStandardMaterial;
+  private readonly cabinGlassMat: THREE.MeshPhysicalMaterial;
   private readonly headlightMat: THREE.MeshStandardMaterial;
-  private readonly tailDimMat: THREE.MeshStandardMaterial;
-  private readonly dpoBlueMat: THREE.MeshStandardMaterial;
+  private readonly brakeInstMat: THREE.MeshStandardMaterial;
+  private readonly carColorBodyMat: THREE.MeshPhysicalMaterial;
+  private readonly dpoBlueMat: THREE.MeshPhysicalMaterial;
+  private readonly dpoBusWhiteMat: THREE.MeshPhysicalMaterial;
+  private readonly dpoBusStripeMat: THREE.MeshStandardMaterial;
+  private readonly dpoBusBuseMat: THREE.MeshStandardMaterial;
   private readonly darkMaskMat: THREE.MeshStandardMaterial;
   private readonly roofMat: THREE.MeshStandardMaterial;
 
-  private readonly sedanBodyGeom: THREE.BoxGeometry;
-  private readonly sedanCabinGeom: THREE.BoxGeometry;
-  private readonly vanBodyGeom: THREE.BoxGeometry;
-  private readonly busBodyGeom: THREE.BoxGeometry;
-  private readonly wheelGeom: THREE.CylinderGeometry;
-  private readonly lampGeom: THREE.BoxGeometry;
+  // Instanced car/bus layers
+  private readonly sedanBodyInst: THREE.InstancedMesh;
+  private readonly sedanCabinInst: THREE.InstancedMesh;
+  private readonly vanBodyInst: THREE.InstancedMesh;
+  private readonly vanGlassInst: THREE.InstancedMesh;
+  private readonly busLowerInst: THREE.InstancedMesh;
+  private readonly busUpperInst: THREE.InstancedMesh;
+  private readonly busStripeInst: THREE.InstancedMesh;
+  private readonly busWindowInst: THREE.InstancedMesh;
+  private readonly busBuseInst: THREE.InstancedMesh;
+  private readonly wheelsInst: THREE.InstancedMesh;
+  private readonly headlightsInst: THREE.InstancedMesh;
+  private readonly brakelightsInst: THREE.InstancedMesh;
 
   private readonly tramBodyGeom: THREE.BoxGeometry;
   private readonly tramWindowGeom: THREE.BoxGeometry;
   private readonly tramRoofGeom: THREE.BoxGeometry;
   private readonly tramBellowsGeom: THREE.BoxGeometry;
   private readonly tramBuseGeom: THREE.PlaneGeometry;
+  private readonly lampGeom: THREE.BoxGeometry;
+
+  private readonly dummy = new THREE.Object3D();
+  private readonly partDummy = new THREE.Object3D();
+  private readonly tmpColor = new THREE.Color();
 
   constructor() {
     this.group.name = 'ai-traffic-visuals';
 
     this.wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-    this.cabinGlassMat = new THREE.MeshStandardMaterial({
+    this.cabinGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0x1e293b,
-      roughness: 0.2,
-      metalness: 0.55,
+      roughness: 0.12,
+      metalness: 0.3,
+      clearcoat: 0.9,
+      envMapIntensity: 1.35,
     });
     this.headlightMat = new THREE.MeshStandardMaterial({
       color: 0xfef3c7,
       emissive: 0xfde68a,
+      emissiveIntensity: 1.4,
+    });
+    this.brakeInstMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffffff,
       emissiveIntensity: 1.2,
     });
-    this.tailDimMat = new THREE.MeshStandardMaterial({
-      color: 0x991b1b,
-      emissive: 0x7f1d1d,
-      emissiveIntensity: 0.5,
+    this.carColorBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.36,
+      metalness: 0.25,
+      clearcoat: 0.65,
+      envMapIntensity: 1.15,
     });
-    this.dpoBlueMat = new THREE.MeshStandardMaterial({
-      color: 0x0099b8,
-      roughness: 0.38,
+    this.dpoBlueMat = new THREE.MeshPhysicalMaterial({
+      color: DPO_BUS_LIVERY.lowerBlueHex,
+      roughness: 0.32,
       metalness: 0.22,
+      clearcoat: 0.7,
+    });
+    this.dpoBusWhiteMat = new THREE.MeshPhysicalMaterial({
+      color: DPO_BUS_LIVERY.upperWhiteHex,
+      roughness: 0.34,
+      metalness: 0.14,
+      clearcoat: 0.65,
+    });
+    this.dpoBusStripeMat = new THREE.MeshStandardMaterial({
+      color: DPO_BUS_LIVERY.stripeYellowHex,
+      roughness: 0.4,
+    });
+    this.dpoBusBuseMat = new THREE.MeshStandardMaterial({
+      color: DPO_BUS_LIVERY.buseAmberHex,
+      emissive: DPO_BUS_LIVERY.buseAmberHex,
+      emissiveIntensity: 1.35,
     });
     this.darkMaskMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
@@ -100,25 +143,62 @@ export class AiTrafficVisualManager {
       roughness: 0.55,
     });
 
-    this.sedanBodyGeom = new THREE.BoxGeometry(
+    const sedanBodyGeom = new THREE.BoxGeometry(
       AI_VEHICLE_SPECS.sedan.width,
       AI_VEHICLE_SPECS.sedan.height,
       AI_VEHICLE_SPECS.sedan.length
     );
-    this.sedanCabinGeom = new THREE.BoxGeometry(1.52, 0.58, 2.15);
-    this.vanBodyGeom = new THREE.BoxGeometry(
+    const sedanCabinGeom = new THREE.BoxGeometry(1.52, 0.58, 2.15);
+    const vanBodyGeom = new THREE.BoxGeometry(
       AI_VEHICLE_SPECS.van.width,
       AI_VEHICLE_SPECS.van.height,
       AI_VEHICLE_SPECS.van.length
     );
-    this.busBodyGeom = new THREE.BoxGeometry(
-      AI_VEHICLE_SPECS.bus.width,
-      AI_VEHICLE_SPECS.bus.height,
-      AI_VEHICLE_SPECS.bus.length
+    const vanGlassGeom = new THREE.BoxGeometry(AI_VEHICLE_SPECS.van.width - 0.16, 0.72, 0.12);
+
+    const busSpec = AI_VEHICLE_SPECS.bus;
+    const busLowerGeom = new THREE.BoxGeometry(busSpec.width, 1.05, busSpec.length);
+    const busUpperGeom = new THREE.BoxGeometry(
+      busSpec.width - 0.02,
+      1.45,
+      busSpec.length - 0.04
     );
-    this.wheelGeom = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 10);
-    this.wheelGeom.rotateZ(Math.PI / 2);
+    const busStripeGeom = new THREE.BoxGeometry(busSpec.width + 0.03, 0.14, busSpec.length - 0.06);
+    const busWindowGeom = new THREE.BoxGeometry(busSpec.width + 0.02, 0.92, busSpec.length - 0.36);
+    const busBuseGeom = new THREE.BoxGeometry(1.35, 0.24, 0.06);
+
+    const wheelGeom = new THREE.CylinderGeometry(0.32, 0.32, 0.2, 8);
+    wheelGeom.rotateZ(Math.PI / 2);
     this.lampGeom = new THREE.BoxGeometry(0.24, 0.14, 0.06);
+
+    const makeInst = (
+      geom: THREE.BufferGeometry,
+      mat: THREE.Material,
+      maxCount: number,
+      castShadow: boolean,
+      name: string
+    ): THREE.InstancedMesh => {
+      const m = new THREE.InstancedMesh(geom, mat, maxCount);
+      m.castShadow = castShadow;
+      m.frustumCulled = false;
+      m.count = 0;
+      m.name = name;
+      this.group.add(m);
+      return m;
+    };
+
+    this.sedanBodyInst = makeInst(sedanBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-sedan-bodies');
+    this.sedanCabinInst = makeInst(sedanCabinGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-sedan-cabins');
+    this.vanBodyInst = makeInst(vanBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-van-bodies');
+    this.vanGlassInst = makeInst(vanGlassGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-van-glass');
+    this.busLowerInst = makeInst(busLowerGeom, this.dpoBlueMat, 24, true, 'ai-bus-lower');
+    this.busUpperInst = makeInst(busUpperGeom, this.dpoBusWhiteMat, 24, true, 'ai-bus-upper');
+    this.busStripeInst = makeInst(busStripeGeom, this.dpoBusStripeMat, 24, false, 'ai-bus-stripes');
+    this.busWindowInst = makeInst(busWindowGeom, this.cabinGlassMat, 24, false, 'ai-bus-windows');
+    this.busBuseInst = makeInst(busBuseGeom, this.dpoBusBuseMat, 24, false, 'ai-bus-buse');
+    this.wheelsInst = makeInst(wheelGeom, this.wheelMat, MAX_AI_CARS * 4, false, 'ai-car-wheels');
+    this.headlightsInst = makeInst(this.lampGeom, this.headlightMat, MAX_AI_CARS * 2, false, 'ai-car-headlights');
+    this.brakelightsInst = makeInst(this.lampGeom, this.brakeInstMat, MAX_AI_CARS * 2, false, 'ai-car-brakelights');
 
     this.tramBodyGeom = new THREE.BoxGeometry(2.44, 2.5, 10.7);
     this.tramWindowGeom = new THREE.BoxGeometry(2.47, 1.05, 10.5);
@@ -130,17 +210,26 @@ export class AiTrafficVisualManager {
       this.wheelMat,
       this.cabinGlassMat,
       this.headlightMat,
-      this.tailDimMat,
+      this.brakeInstMat,
+      this.carColorBodyMat,
       this.dpoBlueMat,
+      this.dpoBusWhiteMat,
+      this.dpoBusStripeMat,
+      this.dpoBusBuseMat,
       this.darkMaskMat,
       this.roofMat
     );
     this.geometries.push(
-      this.sedanBodyGeom,
-      this.sedanCabinGeom,
-      this.vanBodyGeom,
-      this.busBodyGeom,
-      this.wheelGeom,
+      sedanBodyGeom,
+      sedanCabinGeom,
+      vanBodyGeom,
+      vanGlassGeom,
+      busLowerGeom,
+      busUpperGeom,
+      busStripeGeom,
+      busWindowGeom,
+      busBuseGeom,
+      wheelGeom,
       this.lampGeom,
       this.tramBodyGeom,
       this.tramWindowGeom,
@@ -150,87 +239,10 @@ export class AiTrafficVisualManager {
     );
   }
 
-  private createCarEntry(car: AiCarState): CarVisualEntry {
-    const g = new THREE.Group();
-    const isBus = car.kind === 'bus';
-    const isVan = car.kind === 'van';
-    const bodyColor = isBus ? 0x0284c7 : car.colorHex;
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: bodyColor,
-      roughness: 0.42,
-      metalness: 0.22,
-    });
-    const brakeLightMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      emissive: 0xef4444,
-      emissiveIntensity: 0.5,
-    });
-    this.materials.push(bodyMat, brakeLightMat);
-
-    const spec = AI_VEHICLE_SPECS[car.kind];
-    const len = spec.length;
-    const halfL = len * 0.5;
-    const width = spec.width;
-
-    if (isBus) {
-      const body = new THREE.Mesh(this.busBodyGeom, bodyMat);
-      body.position.set(0, 1.58, 0);
-      body.castShadow = true;
-      g.add(body);
-      const win = new THREE.Mesh(
-        new THREE.BoxGeometry(width + 0.02, 1.0, len - 0.3),
-        this.cabinGlassMat
-      );
-      this.geometries.push(win.geometry);
-      win.position.set(0, 2.05, 0);
-      g.add(win);
-    } else if (isVan) {
-      const body = new THREE.Mesh(this.vanBodyGeom, bodyMat);
-      body.position.set(0, 1.12, 0);
-      body.castShadow = true;
-      g.add(body);
-      const windshield = new THREE.Mesh(
-        new THREE.BoxGeometry(width - 0.16, 0.72, 0.12),
-        this.cabinGlassMat
-      );
-      this.geometries.push(windshield.geometry);
-      windshield.position.set(0, 1.48, halfL + 0.01);
-      g.add(windshield);
-    } else {
-      const body = new THREE.Mesh(this.sedanBodyGeom, bodyMat);
-      body.position.set(0, 0.68, 0);
-      body.castShadow = true;
-      g.add(body);
-
-      const cabin = new THREE.Mesh(this.sedanCabinGeom, this.cabinGlassMat);
-      cabin.position.set(0, 1.24, car.kind === 'hatchback' ? -0.35 : -0.15);
-      cabin.castShadow = true;
-      g.add(cabin);
-    }
-
-    const wheelZ = isBus ? [-3.4, 3.4] : [-halfL * 0.62, halfL * 0.62];
-    const wheelX = width * 0.5 - 0.11;
-    for (const wz of wheelZ) {
-      for (const wx of [-wheelX, wheelX]) {
-        const w = new THREE.Mesh(this.wheelGeom, this.wheelMat);
-        w.position.set(wx, 0.32, wz);
-        g.add(w);
-      }
-    }
-
-    const lampY = isBus ? 0.85 : 0.65;
-    for (const lx of [-width * 0.34, width * 0.34]) {
-      const head = new THREE.Mesh(this.lampGeom, this.headlightMat);
-      head.position.set(lx, lampY, halfL + 0.02);
-      g.add(head);
-
-      const tail = new THREE.Mesh(this.lampGeom, brakeLightMat);
-      tail.position.set(lx, lampY, -halfL - 0.02);
-      g.add(tail);
-    }
-
-    this.group.add(g);
-    return { group: g, brakeLightMat };
+  setNightFactor(nightFactor: number): void {
+    const n = Math.max(0, Math.min(1, nightFactor));
+    this.headlightMat.emissiveIntensity = 1.2 + n * 1.9;
+    this.dpoBusBuseMat.emissiveIntensity = 1.2 + n * 0.9;
   }
 
   private createTramEntry(tram: AiTramState): AiTramVisualEntry {
@@ -242,7 +254,7 @@ export class AiTrafficVisualManager {
     const brakeMat = new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0xdc2626,
-      emissiveIntensity: 0.7,
+      emissiveIntensity: 0.85,
     });
     this.materials.push(brakeMat);
 
@@ -293,17 +305,120 @@ export class AiTrafficVisualManager {
     return { root, frontSection, rearSection, jointSection, brakeMat };
   }
 
-  sync(cars: readonly AiCarState[], trams: readonly AiTramState[]): void {
-    for (const car of cars) {
-      let entry = this.carEntries.get(car.id);
-      if (!entry) {
-        entry = this.createCarEntry(car);
-        this.carEntries.set(car.id, entry);
-      }
-      entry.group.position.set(car.x, 0, car.z);
-      entry.group.rotation.y = car.heading;
-      entry.brakeLightMat.emissiveIntensity = car.braking ? 2.1 : 0.45;
+  private setCarPart(
+    inst: THREE.InstancedMesh,
+    index: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    colorHex?: number
+  ): void {
+    this.partDummy.position.set(lx, ly, lz);
+    this.partDummy.rotation.set(0, 0, 0);
+    this.partDummy.scale.set(1, 1, 1);
+    this.partDummy.updateMatrix();
+    this.partDummy.matrix.premultiply(this.dummy.matrix);
+    inst.setMatrixAt(index, this.partDummy.matrix);
+    if (colorHex !== undefined) {
+      this.tmpColor.setHex(colorHex);
+      inst.setColorAt(index, this.tmpColor);
     }
+  }
+
+  sync(cars: readonly AiCarState[], trams: readonly AiTramState[], playerCenter?: Vec2): void {
+    const brakeColorOn = new THREE.Color(0xff4444);
+    const brakeColorDim = new THREE.Color(0x551111);
+
+    let sedanCount = 0;
+    let vanCount = 0;
+    let busCount = 0;
+    let wheelIdx = 0;
+    let lampIdx = 0;
+
+    for (const car of cars) {
+      const visible = playerCenter
+        ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2 <= CULL_RADIUS_SQ
+        : true;
+      if (!visible) continue;
+
+      this.dummy.position.set(car.x, 0, car.z);
+      this.dummy.rotation.set(0, car.heading, 0);
+      this.dummy.scale.set(1, 1, 1);
+      this.dummy.updateMatrix();
+
+      const spec = AI_VEHICLE_SPECS[car.kind];
+      const halfL = spec.length * 0.5;
+      const width = spec.width;
+
+      if (car.kind === 'bus') {
+        if (busCount < 24) {
+          const b = busCount++;
+          this.setCarPart(this.busLowerInst, b, 0, 0.88, 0);
+          this.setCarPart(this.busUpperInst, b, 0, 2.1, 0);
+          this.setCarPart(this.busStripeInst, b, 0, 1.38, 0);
+          this.setCarPart(this.busWindowInst, b, 0, 2.02, 0);
+          this.setCarPart(this.busBuseInst, b, 0, 2.68, halfL + 0.01);
+        }
+      } else if (car.kind === 'van') {
+        if (vanCount < MAX_AI_CARS) {
+          const v = vanCount++;
+          this.setCarPart(this.vanBodyInst, v, 0, 1.12, 0, car.colorHex);
+          this.setCarPart(this.vanGlassInst, v, 0, 1.48, halfL + 0.01);
+        }
+      } else {
+        if (sedanCount < MAX_AI_CARS) {
+          const s = sedanCount++;
+          this.setCarPart(this.sedanBodyInst, s, 0, 0.68, 0, car.colorHex);
+          this.setCarPart(
+            this.sedanCabinInst,
+            s,
+            0,
+            1.24,
+            car.kind === 'hatchback' ? -0.35 : -0.15
+          );
+        }
+      }
+
+      const wheelZ = car.kind === 'bus' ? [-3.4, 3.4] : [-halfL * 0.62, halfL * 0.62];
+      const wheelX = width * 0.5 - 0.11;
+      for (const wz of wheelZ) {
+        for (const wx of [-wheelX, wheelX]) {
+          if (wheelIdx < MAX_AI_CARS * 4) {
+            this.setCarPart(this.wheelsInst, wheelIdx++, wx, 0.32, wz);
+          }
+        }
+      }
+
+      if (lampIdx + 2 <= MAX_AI_CARS * 2) {
+        const lampY = car.kind === 'bus' ? 0.85 : 0.65;
+        const brakeCol = car.braking ? brakeColorOn : brakeColorDim;
+        for (const lx of [-width * 0.34, width * 0.34]) {
+          const idx = lampIdx++;
+          this.setCarPart(this.headlightsInst, idx, lx, lampY, halfL + 0.02);
+          this.setCarPart(this.brakelightsInst, idx, lx, lampY, -halfL - 0.02);
+          this.brakelightsInst.setColorAt(idx, brakeCol);
+        }
+      }
+    }
+
+    const finalize = (inst: THREE.InstancedMesh, count: number): void => {
+      inst.count = count;
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    };
+
+    finalize(this.sedanBodyInst, sedanCount);
+    finalize(this.sedanCabinInst, sedanCount);
+    finalize(this.vanBodyInst, vanCount);
+    finalize(this.vanGlassInst, vanCount);
+    finalize(this.busLowerInst, busCount);
+    finalize(this.busUpperInst, busCount);
+    finalize(this.busStripeInst, busCount);
+    finalize(this.busWindowInst, busCount);
+    finalize(this.busBuseInst, busCount);
+    finalize(this.wheelsInst, wheelIdx);
+    finalize(this.headlightsInst, lampIdx);
+    finalize(this.brakelightsInst, lampIdx);
 
     for (const tram of trams) {
       let entry = this.tramEntries.get(tram.id);
@@ -311,6 +426,13 @@ export class AiTrafficVisualManager {
         entry = this.createTramEntry(tram);
         this.tramEntries.set(tram.id, entry);
       }
+      const visible = playerCenter
+        ? (tram.pose.joint.x - playerCenter.x) ** 2 + (tram.pose.joint.z - playerCenter.z) ** 2 <=
+          CULL_RADIUS_SQ * 1.4
+        : true;
+      entry.root.visible = visible;
+      if (!visible) continue;
+
       entry.frontSection.position.set(tram.pose.frontSection.x, 0, tram.pose.frontSection.z);
       entry.frontSection.rotation.y = tram.pose.frontSection.heading;
 
@@ -320,7 +442,7 @@ export class AiTrafficVisualManager {
       entry.jointSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
       entry.jointSection.rotation.y = tram.pose.joint.heading;
 
-      entry.brakeMat.emissiveIntensity = tram.braking ? 2.0 : 0.65;
+      entry.brakeMat.emissiveIntensity = tram.braking ? 2.4 : 0.75;
     }
   }
 
@@ -328,10 +450,7 @@ export class AiTrafficVisualManager {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();
-    this.carEntries.clear();
     this.tramEntries.clear();
     this.group.clear();
   }
 }
-
-export type { AiCarKind };

@@ -4,6 +4,8 @@ import type { ArticulatedPose } from './tramPhysics.ts';
 export type PedestrianState =
   | 'waiting'
   | 'walking_to_door'
+  | 'running_to_door'
+  | 'missed_stopped'
   | 'boarded'
   | 'alighting'
   | 'leaving';
@@ -43,6 +45,7 @@ export interface PedestrianAgent {
   targetX: number;
   targetZ: number;
   leaveDistRemaining: number;
+  isRunner?: boolean;
 }
 
 export interface PedestrianStepInput {
@@ -56,6 +59,7 @@ export interface PedestrianStepInput {
 
 export interface PedestrianStepResult {
   readonly boardedDelta: number;
+  readonly runnerBoardedDelta: number;
   readonly alightedDelta: number;
   readonly activeCount: number;
 }
@@ -172,6 +176,7 @@ export class PedestrianSimulation {
   step(dt: number, input: PedestrianStepInput): PedestrianStepResult {
     const clampedDt = Math.max(0, Math.min(0.25, dt));
     let boardedDelta = 0;
+    let runnerBoardedDelta = 0;
     let alightedDelta = 0;
 
     // 1. Activate nearby platforms (<= 180m) & deactivate far ones (> 215m)
@@ -195,7 +200,7 @@ export class PedestrianSimulation {
       input.activeStopId !== null &&
       this.platforms.has(input.activeStopId);
 
-    // 2. Schedule alighting passengers once when doors open at an unvisited stop
+    // 2. Schedule alighting & running passengers once when doors open at an unvisited stop
     if (canBoardOrAlight && input.activeStopId !== null) {
       const activePlat = this.platforms.get(input.activeStopId)!;
       if (!this.servicedVisitStops.has(activePlat.stopId)) {
@@ -208,10 +213,11 @@ export class PedestrianSimulation {
           doorCursor: 0,
         };
         this.assignWaitingToDoors(activePlat, input.pose);
+        this.spawnRunningPassengers(activePlat, input.pose);
       }
     }
 
-    // 3. Safety abort if doors closed or tram is moving: freeze walking_to_door back to waiting
+    // 3. Safety abort if doors closed or tram is moving
     if (!canBoardOrAlight) {
       this.alightSchedule = null;
       for (const a of this.agents) {
@@ -227,10 +233,22 @@ export class PedestrianSimulation {
             a.z = clamped.z;
             a.yaw = Math.atan2(-Math.cos(plat.angle), Math.sin(plat.angle));
           }
+        } else if (a.state === 'running_to_door') {
+          // Stop safely clear of tram body when driver closes doors early
+          a.state = 'missed_stopped';
+          a.delayRemainingSec = 1.6;
+          const plat = this.platforms.get(a.stopId);
+          if (plat) {
+            const loc = worldToPlatformLocal(plat, a.x, a.z);
+            const safeLx = Math.max(-plat.width * 0.5 + 0.48, loc.lx);
+            const safePt = platformLocalToWorld(plat, safeLx, loc.lz);
+            a.x = safePt.x;
+            a.z = safePt.z;
+          }
+          a.yaw = Math.atan2(a.targetX - a.x, a.targetZ - a.z);
         }
       }
     } else if (this.alightSchedule && this.alightSchedule.remaining > 0) {
-      // Spawn staggered alighting pedestrians from open platform-facing doors
       const plat = this.platforms.get(this.alightSchedule.stopId);
       if (plat) {
         this.alightSchedule.cooldownSec -= clampedDt;
@@ -253,7 +271,6 @@ export class PedestrianSimulation {
       if (!plat) continue;
 
       if (a.state === 'waiting') {
-        // Subtle turn toward approaching tram within 45m
         const distToNose = Math.hypot(input.tramNosePos.x - a.x, input.tramNosePos.z - a.z);
         if (distToNose <= APPROACH_TURN_RADIUS_M) {
           a.yaw = Math.atan2(input.tramNosePos.x - a.x, input.tramNosePos.z - a.z);
@@ -262,7 +279,19 @@ export class PedestrianSimulation {
         continue;
       }
 
-      if (a.state === 'walking_to_door') {
+      if (a.state === 'missed_stopped') {
+        a.delayRemainingSec -= clampedDt;
+        if (a.delayRemainingSec <= 0) {
+          a.state = 'leaving';
+          const exitPt = platformLocalToWorld(plat, plat.width * 0.5 + 2.4, (a.id % 2 === 0 ? 1 : -1) * (plat.length * 0.45));
+          a.targetX = exitPt.x;
+          a.targetZ = exitPt.z;
+        }
+        survivors.push(a);
+        continue;
+      }
+
+      if (a.state === 'walking_to_door' || a.state === 'running_to_door') {
         if (a.delayRemainingSec > 0) {
           a.delayRemainingSec = Math.max(0, a.delayRemainingSec - clampedDt);
           survivors.push(a);
@@ -274,13 +303,17 @@ export class PedestrianSimulation {
         const stepDist = a.walkSpeedMs * clampedDt;
         if (dist <= Math.max(0.42, stepDist)) {
           a.state = 'boarded';
-          boardedDelta += 1;
-          continue; // Boarded tram -> removed from platform
+          if (a.isRunner) {
+            runnerBoardedDelta += 1;
+          } else {
+            boardedDelta += 1;
+          }
+          continue;
         }
         a.x += (dx / dist) * stepDist;
         a.z += (dz / dist) * stepDist;
         a.yaw = Math.atan2(dx, dz);
-        a.walkPhase += clampedDt * 8.5;
+        a.walkPhase += clampedDt * (a.state === 'running_to_door' ? 14.0 : 8.5);
         survivors.push(a);
         continue;
       }
@@ -294,7 +327,6 @@ export class PedestrianSimulation {
           a.x = a.targetX;
           a.z = a.targetZ;
           a.state = 'leaving';
-          // Walk off along outward platform sidewalk
           const signZ = (a.id % 2 === 0 ? 1 : -1) * (plat.length * 0.42);
           const exitPt = platformLocalToWorld(plat, plat.width * 0.5 + 1.8, signZ);
           a.targetX = exitPt.x;
@@ -317,7 +349,7 @@ export class PedestrianSimulation {
         const dist = Math.hypot(dx, dz);
         const stepDist = a.walkSpeedMs * clampedDt;
         if (dist <= Math.max(0.25, stepDist)) {
-          continue; // Fully walked away and faded out
+          continue;
         }
         a.x += (dx / dist) * stepDist;
         a.z += (dz / dist) * stepDist;
@@ -331,6 +363,7 @@ export class PedestrianSimulation {
     this.agents = survivors;
     return {
       boardedDelta,
+      runnerBoardedDelta,
       alightedDelta,
       activeCount: this.agents.length,
     };
@@ -391,6 +424,52 @@ export class PedestrianSimulation {
       a.targetZ = bestDoor.z;
       a.delayRemainingSec = (idx % 6) * 0.18;
       idx += 1;
+    }
+  }
+
+  private spawnRunningPassengers(plat: PedestrianPlatformInfo, pose: ArticulatedPose): void {
+    const { doors } = computePlatformFacingDoors(pose, plat);
+    if (doors.length === 0) return;
+
+    const rng = seededRandom(plat.stopId * 9187 + this.nextAgentId);
+    const runnerCount = 1 + (Math.abs(plat.stopId) % 2); // 1 or 2 running passengers
+
+    for (let r = 0; r < runnerCount; r++) {
+      const id = this.nextAgentId++;
+      const signZ = r === 0 ? 1 : -1;
+      const startLx = plat.width * 0.5 + 2.8 + rng() * 2.2;
+      const startLz = signZ * (plat.length * 0.5 + 2.5 + rng() * 2.0);
+      const startWorld = platformLocalToWorld(plat, startLx, startLz);
+
+      let bestDoor = doors[0];
+      let bestDistSq = Infinity;
+      for (const d of doors) {
+        const dSq = (d.x - startWorld.x) ** 2 + (d.z - startWorld.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestDoor = d;
+        }
+      }
+
+      this.agents.push({
+        id,
+        stopId: plat.stopId,
+        coatColor: COAT_PALETTE[Math.floor(rng() * COAT_PALETTE.length)],
+        pantsColor: PANTS_PALETTE[Math.floor(rng() * PANTS_PALETTE.length)],
+        heightScale: 0.94 + rng() * 0.12,
+        walkSpeedMs: 3.15 + rng() * 0.45,
+        state: 'running_to_door',
+        x: startWorld.x,
+        z: startWorld.z,
+        yaw: Math.atan2(bestDoor.x - startWorld.x, bestDoor.z - startWorld.z),
+        walkPhase: rng() * Math.PI * 2,
+        opacity: 1,
+        delayRemainingSec: 0.15 + r * 0.35,
+        targetX: bestDoor.x,
+        targetZ: bestDoor.z,
+        leaveDistRemaining: 0,
+        isRunner: true,
+      });
     }
   }
 

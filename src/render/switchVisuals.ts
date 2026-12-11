@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import type { SwitchDirection, SwitchNode, TrackNetwork } from '../core/index.ts';
+import type { SwitchDirection, SwitchNode, TrackNetwork, Vec2 } from '../core/index.ts';
 import type { OsmTrack } from '../world/osmTypes.ts';
 import { minDistancePointToTracks } from '../world/stopPlacement.ts';
 
 interface SwitchVisualEntry {
   readonly sw: SwitchNode;
+  readonly group: THREE.Group;
   readonly bladePivot: THREE.Group;
   readonly frontScreenMat: THREE.MeshBasicMaterial;
   readonly backScreenMat: THREE.MeshBasicMaterial;
@@ -179,7 +180,6 @@ export class SwitchVisualManager {
         sw.z + sw.stemTravelDir.z * 0.65 + rightDir.z * 1.55
       );
       motorBox.rotation.y = stemAngle;
-      motorBox.castShadow = true;
       swGroup.add(motorBox);
 
       // 2. Moveable switch tongue blades + tie rod
@@ -199,7 +199,6 @@ export class SwitchVisualManager {
       const signalPos = this.findSignalPosition(sw, rightDir, allTracks);
       const mast = new THREE.Mesh(mastGeom, mastMat);
       mast.position.set(signalPos.x, 1.85, signalPos.z);
-      mast.castShadow = true;
       swGroup.add(mast);
 
       const headGroup = new THREE.Group();
@@ -207,7 +206,6 @@ export class SwitchVisualManager {
       headGroup.rotation.y = Math.atan2(-sw.stemTravelDir.x, -sw.stemTravelDir.z);
 
       const headBox = new THREE.Mesh(headGeom, housingMat);
-      headBox.castShadow = true;
       headGroup.add(headBox);
 
       const visor = new THREE.Mesh(visorGeom, housingMat);
@@ -241,6 +239,7 @@ export class SwitchVisualManager {
 
       const entry: SwitchVisualEntry = {
         sw,
+        group: swGroup,
         bladePivot,
         frontScreenMat,
         backScreenMat,
@@ -317,8 +316,16 @@ export class SwitchVisualManager {
     entry.lastLocked = locked;
   }
 
-  sync(lockedSwitchId: string | null): void {
+  sync(lockedSwitchId: string | null, focusPos?: Vec2): void {
+    const maxDistSq = 180 * 180;
     for (const entry of this.entries) {
+      if (focusPos) {
+        const dx = entry.sw.x - focusPos.x;
+        const dz = entry.sw.z - focusPos.z;
+        const visible = dx * dx + dz * dz <= maxDistSq;
+        entry.group.visible = visible;
+        if (!visible) continue;
+      }
       const locked = entry.sw.id === lockedSwitchId;
       if (entry.lastBranchIndex !== entry.sw.activeBranchIndex || entry.lastLocked !== locked) {
         this.applySwitchVisual(entry, locked);

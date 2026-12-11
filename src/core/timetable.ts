@@ -589,4 +589,9 @@ export class ShiftTimetable {
       stopCycleMessage: 'Volná trať DPO Ostrava',
     };
   }
+
+  awardBonusPoints(points: number): void {
+    if (!Number.isFinite(points) || points <= 0) return;
+    this.driverScore = Math.max(0, this.driverScore + points);
+  }
 }

@@ -8,7 +8,8 @@ import type {
   GameSpeed,
   TramModelId,
 } from './dispecer/types.ts';
-import type { TimeOfDay } from './lightingPresets.ts';
+import type { GraphicsPresetId } from './graphicsPresets.ts';
+import type { AtmosphereId, TimeOfDay } from './lightingPresets.ts';
 
 export const SAVE_STORAGE_KEY = 'ostrava_tram_sim_save_v1';
 export const SAVE_FORMAT_VERSION = 1 as const;
@@ -23,6 +24,8 @@ export interface SavedUserSettings {
   readonly touchMode: boolean | null;
   readonly timeOfDay: TimeOfDay;
   readonly masterVolume: number;
+  readonly graphicsPreset?: GraphicsPresetId;
+  readonly atmosphere?: AtmosphereId;
 }
 
 export interface OstravaSaveData {
@@ -43,6 +46,8 @@ export interface SavedProgressSummary {
 const VALID_MODELS = new Set<TramModelId>(['t3_solo', 't3_pair', 'vario_lf', 'stadler_nova']);
 const VALID_SPEEDS = new Set<GameSpeed>([0, 1, 2, 5]);
 const VALID_TIMES_OF_DAY = new Set<TimeOfDay>(['day', 'dusk', 'night']);
+const VALID_GRAPHICS_PRESETS = new Set<GraphicsPresetId>(['medium', 'high', 'ultra']);
+const VALID_ATMOSPHERES = new Set<AtmosphereId>(['day', 'dusk', 'night', 'rain', 'winter']);
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
@@ -315,16 +320,30 @@ export function parseSaveData(raw: string | null): OstravaSaveData | null {
     }
   }
 
+  const rawGraphics = parsed.settings.graphicsPreset;
+  const graphicsPreset = VALID_GRAPHICS_PRESETS.has(rawGraphics as GraphicsPresetId)
+    ? (rawGraphics as GraphicsPresetId)
+    : undefined;
+
+  const rawAtmosphere = parsed.settings.atmosphere;
+  const atmosphere = VALID_ATMOSPHERES.has(rawAtmosphere as AtmosphereId)
+    ? (rawAtmosphere as AtmosphereId)
+    : undefined;
+
+  const settings: SavedUserSettings = {
+    touchMode: rawTouch,
+    timeOfDay: rawTimeOfDay as TimeOfDay,
+    masterVolume: Math.max(0, Math.min(1, parsed.settings.masterVolume)),
+    ...(graphicsPreset !== undefined ? { graphicsPreset } : {}),
+    ...(atmosphere !== undefined ? { atmosphere } : {}),
+  };
+
   return {
     version: SAVE_FORMAT_VERSION,
     savedAtIso: typeof parsed.savedAtIso === 'string' ? parsed.savedAtIso : new Date(0).toISOString(),
     dispecer,
     best3DScore: Math.max(0, Math.round(parsed.best3DScore)),
-    settings: {
-      touchMode: rawTouch,
-      timeOfDay: rawTimeOfDay as TimeOfDay,
-      masterVolume: Math.max(0, Math.min(1, parsed.settings.masterVolume)),
-    },
+    settings,
   };
 }
 
