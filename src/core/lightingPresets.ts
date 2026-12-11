@@ -268,3 +268,104 @@ export function formatHeadlightLabel(mode: HeadlightMode): string {
       return 'Vypnuto';
   }
 }
+
+function lerpHexColor(hexA: number, hexB: number, t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const ar = (hexA >> 16) & 0xff;
+  const ag = (hexA >> 8) & 0xff;
+  const ab = hexA & 0xff;
+  const br = (hexB >> 16) & 0xff;
+  const bg = (hexB >> 8) & 0xff;
+  const bb = hexB & 0xff;
+  const r = Math.round(ar + (br - ar) * clamped);
+  const g = Math.round(ag + (bg - ag) * clamped);
+  const b = Math.round(ab + (bb - ab) * clamped);
+  return (r << 16) | (g << 8) | b;
+}
+
+/**
+ * Smoothly interpolates atmosphere lighting along a 24h cycle (`0` = midday, `0.33` = dusk,
+ * `0.62` = night, `0.85` = dawn, `1.0` = midday) while preserving rain/winter weather effects.
+ */
+export function interpolateAtmosphereByClock(
+  dayProgress01: number,
+  baseWeather: 'clear' | 'rain' | 'winter' = 'clear'
+): AtmospherePreset {
+  const p = ((dayProgress01 % 1) + 1) % 1;
+  const day = ATMOSPHERE_PRESETS.day;
+  const dusk = ATMOSPHERE_PRESETS.dusk;
+  const night = ATMOSPHERE_PRESETS.night;
+
+  let a: AtmospherePreset = day;
+  let b: AtmospherePreset = day;
+  let t = 0;
+
+  if (p < 0.25) {
+    a = day;
+    b = day;
+    t = 0;
+  } else if (p < 0.42) {
+    a = day;
+    b = dusk;
+    t = (p - 0.25) / 0.17;
+  } else if (p < 0.56) {
+    a = dusk;
+    b = night;
+    t = (p - 0.42) / 0.14;
+  } else if (p < 0.78) {
+    a = night;
+    b = night;
+    t = 0;
+  } else if (p < 0.90) {
+    a = night;
+    b = dusk;
+    t = (p - 0.78) / 0.12;
+  } else {
+    a = dusk;
+    b = day;
+    t = (p - 0.90) / 0.10;
+  }
+
+  const nightFactor = a.nightFactor + (b.nightFactor - a.nightFactor) * t;
+  const sunAngle = p * Math.PI * 2;
+  const sunX = Math.cos(sunAngle) * 140;
+  const sunY = Math.max(24, 180 * Math.cos(sunAngle));
+  const sunZ = 95 + Math.sin(sunAngle) * 65;
+
+  const weatherOverride =
+    baseWeather === 'rain'
+      ? ATMOSPHERE_PRESETS.rain
+      : baseWeather === 'winter'
+        ? ATMOSPHERE_PRESETS.winter
+        : null;
+
+  return {
+    id: weatherOverride ? weatherOverride.id : nightFactor > 0.7 ? 'night' : nightFactor > 0.35 ? 'dusk' : 'day',
+    label: weatherOverride ? `${weatherOverride.label} • Čas` : nightFactor > 0.7 ? 'Noc' : nightFactor > 0.35 ? 'Podvečer' : 'Den',
+    timeOfDayEquivalent: nightFactor > 0.7 ? 'night' : nightFactor > 0.35 ? 'dusk' : 'day',
+    skyZenithHex: lerpHexColor(a.skyZenithHex, b.skyZenithHex, t),
+    skyHorizonHex: lerpHexColor(a.skyHorizonHex, b.skyHorizonHex, t),
+    fogHex: lerpHexColor(a.fogHex, b.fogHex, t),
+    fogDensity: weatherOverride
+      ? Math.max(weatherOverride.fogDensity, a.fogDensity + (b.fogDensity - a.fogDensity) * t)
+      : a.fogDensity + (b.fogDensity - a.fogDensity) * t,
+    sunHex: lerpHexColor(a.sunHex, b.sunHex, t),
+    sunIntensity:
+      (a.sunIntensity + (b.sunIntensity - a.sunIntensity) * t) *
+      (weatherOverride ? 0.55 : 1.0),
+    sunOffset: [sunX, sunY, sunZ],
+    hemiSkyHex: lerpHexColor(a.hemiSkyHex, b.hemiSkyHex, t),
+    hemiGroundHex: lerpHexColor(a.hemiGroundHex, b.hemiGroundHex, t),
+    hemiIntensity: a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t,
+    exposure: a.exposure + (b.exposure - a.exposure) * t,
+    nightFactor,
+    precipitation: weatherOverride ? weatherOverride.precipitation : 'none',
+    brakingAdhesion: weatherOverride ? weatherOverride.brakingAdhesion : 1.0,
+    accelAdhesion: weatherOverride ? weatherOverride.accelAdhesion : 1.0,
+    isSlippery: weatherOverride ? weatherOverride.isSlippery : false,
+    wipersActive: weatherOverride ? weatherOverride.wipersActive : false,
+    wetness: weatherOverride ? weatherOverride.wetness : 0.0,
+    snowCover: weatherOverride ? weatherOverride.snowCover : 0.0,
+    autoHeadlights: nightFactor > 0.65 ? 'high' : 'low',
+  };
+}

@@ -25,6 +25,7 @@ import {
   getControllerNotchSpec,
   getGraphicsPreset,
   getTramDriveProfile,
+  interpolateAtmosphereByClock,
   isNewLineRecord,
   loadKeyBindings,
   loadSaveData,
@@ -37,6 +38,7 @@ import {
   stepControllerNotch,
   type ArticulatedPose,
   type AtmosphereId,
+  type AtmospherePreset,
   type CollisionEvent,
   type DpoLineDirection,
   type GraphicsPresetId,
@@ -233,6 +235,9 @@ export class OstravaSceneManager {
   private activeIncidentCollision: CollisionEvent | null = null;
   private izsTracker = createIzsTrackerState();
   private izsWarningActive = false;
+  private dynamicTimeOfDay = false;
+  private dynamicClock01 = 0.1;
+  private lastDynamicEnvRebuildMs = -Infinity;
   private sandingHeld = false;
   private sandingBurstUntilMs = 0;
   private blinkerState: 'none' | 'left' | 'right' | 'hazard' = 'none';
@@ -368,6 +373,7 @@ export class OstravaSceneManager {
       this.graphicsPreset = savedProgress.settings.graphicsPreset ?? 'high';
       this.selectedTramModel = savedProgress.settings.selectedTramModel ?? 'stadler_nova';
       this.realismMode = savedProgress.settings.realismMode ?? 'standard';
+      this.dynamicTimeOfDay = savedProgress.settings.dynamicTimeOfDay ?? false;
       this.lineRecords = savedProgress.lineRecords ? { ...savedProgress.lineRecords } : {};
       this.audio.setMasterVolume(savedProgress.settings.masterVolume);
       this.savedTouchMode = savedProgress.settings.touchMode;
@@ -429,6 +435,21 @@ export class OstravaSceneManager {
         this.setTemporaryHint('Pískování aktivováno', 1100);
       },
       onToggleBlinker: (mode) => this.toggleBlinker(mode),
+      onToggleDynamicTime: () => {
+        this.audio.unlock();
+        this.dynamicTimeOfDay = !this.dynamicTimeOfDay;
+        if (this.dynamicTimeOfDay) {
+          this.dynamicClock01 =
+            this.timeOfDay === 'night' ? 0.65 : this.timeOfDay === 'dusk' ? 0.36 : 0.12;
+        } else {
+          this.applyAtmosphere(this.atmosphere);
+        }
+        this.persistSave();
+        this.setTemporaryHint(
+          this.dynamicTimeOfDay ? 'Dynamický čas dne: ZAP' : 'Dynamický čas dne: VYP',
+          1500
+        );
+      },
     });
     this.hud.setKeyBindings(this.keyBindings);
     if (this.savedTouchMode !== null) {
@@ -978,6 +999,7 @@ export class OstravaSceneManager {
         atmosphere: this.atmosphere,
         selectedTramModel: this.selectedTramModel,
         realismMode: this.realismMode,
+        dynamicTimeOfDay: this.dynamicTimeOfDay,
       },
     };
     saveGameData(this.getSafeLocalStorage(), data);
@@ -1055,8 +1077,22 @@ export class OstravaSceneManager {
     const preset = getAtmospherePreset(atm);
     this.timeOfDay = preset.timeOfDayEquivalent;
     this.mainMenu.setTimeOfDay(this.timeOfDay);
+    this.applyResolvedAtmosphere(preset, true);
+    if (atm === 'winter' && !this.christmasLights) {
+      this.christmasLights = true;
+      this.tram.setChristmasLightsEnabled(true);
+    }
+  }
 
-    this.scene.fog = new THREE.FogExp2(preset.fogHex, preset.fogDensity);
+  private applyResolvedAtmosphere(preset: AtmospherePreset, rebuildEnv: boolean): void {
+    this.scene.background = new THREE.Color(preset.fogHex);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(preset.fogHex);
+      this.scene.fog.density = preset.fogDensity;
+    } else {
+      this.scene.fog = new THREE.FogExp2(preset.fogHex, preset.fogDensity);
+    }
+
     this.hemiLight.color.setHex(preset.hemiSkyHex);
     this.hemiLight.groundColor.setHex(preset.hemiGroundHex);
     this.hemiLight.intensity = preset.hemiIntensity;
@@ -1064,31 +1100,32 @@ export class OstravaSceneManager {
     this.sunLight.intensity = preset.sunIntensity;
     this.renderer.toneMappingExposure = preset.exposure;
 
-    const gfx = getGraphicsPreset(this.graphicsPreset);
-    this.envManager.applyAtmosphere(this.scene, preset, gfx.envMapEnabled);
+    if (rebuildEnv) {
+      const gfx = getGraphicsPreset(this.graphicsPreset);
+      this.envManager.applyAtmosphere(this.scene, preset, gfx.envMapEnabled);
+    }
 
     const texLib = getSharedTextureLibrary();
     const groundSet = preset.snowCover > 0.5 ? texLib.snowGround : texLib.grass;
-    this.groundMat.map = groundSet.map;
-    this.groundMat.normalMap = groundSet.normalMap;
-    this.groundMat.roughnessMap = groundSet.roughnessMap;
+    if (this.groundMat.map !== groundSet.map) {
+      this.groundMat.map = groundSet.map;
+      this.groundMat.normalMap = groundSet.normalMap;
+      this.groundMat.roughnessMap = groundSet.roughnessMap;
+      this.groundMat.needsUpdate = true;
+    }
     this.groundMat.roughness = preset.snowCover > 0.5 ? 0.72 : 0.94 - preset.wetness * 0.45;
-    this.groundMat.needsUpdate = true;
 
     setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
     this.tram.setNightLightingFactor(preset.nightFactor);
     this.tram.setWipersActive(preset.wipersActive);
     this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
     this.landmarks?.setNightFactor(preset.nightFactor);
+    const gfx = getGraphicsPreset(this.graphicsPreset);
     this.weatherParticles.configure(preset.precipitation, gfx.particleMultiplier);
 
     if (preset.nightFactor >= 0.65 && this.headlightMode === 'off') {
       this.headlightMode = preset.autoHeadlights;
       this.tram.setHeadlightMode(this.headlightMode);
-    }
-    if (atm === 'winter' && !this.christmasLights) {
-      this.christmasLights = true;
-      this.tram.setChristmasLightsEnabled(true);
     }
   }
 
@@ -1681,7 +1718,18 @@ export class OstravaSceneManager {
       this.smoothedFps = this.smoothedFps * 0.9 + instantFps * 0.1;
     }
 
-    const atmPreset = getAtmospherePreset(this.atmosphere);
+    let atmPreset = getAtmospherePreset(this.atmosphere);
+    if (this.dynamicTimeOfDay && !dtPaused) {
+      this.dynamicClock01 = (this.dynamicClock01 + dt / 240) % 1;
+      const baseWeather =
+        this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
+      atmPreset = interpolateAtmosphereByClock(this.dynamicClock01, baseWeather);
+      const rebuildEnv = nowMs - this.lastDynamicEnvRebuildMs >= 3500;
+      if (rebuildEnv) {
+        this.lastDynamicEnvRebuildMs = nowMs;
+      }
+      this.applyResolvedAtmosphere(atmPreset, rebuildEnv);
+    }
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
     if (doorsOpenNow) {
       if (this.controllerNotchIndex > 0) {
@@ -1967,6 +2015,7 @@ export class OstravaSceneManager {
       ...this.tramState,
       passengerCount: livePassengerCount,
     };
+    this.tram.updateInteriorOccupancy(livePassengerCount, this.activeTramProfile.capacity);
 
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null, pose.joint);
@@ -2255,6 +2304,7 @@ export class OstravaSceneManager {
       hazardWarningActive: this.hazardWarningActive,
       izsWarningActive: this.izsWarningActive,
       realismMode: this.realismMode,
+      dynamicTimeOfDay: this.dynamicTimeOfDay,
       sandLevel01: this.tramState.sandLevel01 ?? 1.0,
       sandingActive: Boolean(this.tramState.sandingActive),
       wheelSlipActive: Boolean(this.tramState.wheelSlipActive),

@@ -34,7 +34,7 @@ export interface KeyBindingStorage {
   setItem(key: string, value: string): void;
 }
 
-export const KEYBINDINGS_STORAGE_KEY = 'ostrava_tram_keybinds_v1';
+export const KEYBINDINGS_STORAGE_KEY = 'ostrava_tram_keybinds_v2';
 
 export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
   {

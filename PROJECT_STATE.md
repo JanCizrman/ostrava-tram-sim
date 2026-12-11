@@ -5,36 +5,40 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
 ## Architektura vrstev
 
 - **`src/core/`** — Čistá TypeScript fyzika, kinematika a herní simulace (žádné importy `three` nebo DOM):
-  - `tramPhysics.ts`, `articulatedKinematics.ts` — jízda soupravy Stadler Tango NF2 (nOVA), adheze (včetně mokrých/zasněžených kolejí), dynamika brzd, komfort.
-  - `trackGraph.ts`, `trackNetwork.ts`, `platformSpawn.ts` — graf kolejové sítě DPO, výhybky, směrování, hlášení zastávek a přesný výpočet spawnu `spawnS` na startovním nástupišti (`computePlatformSpawnS`, `findPlatformAlignedSpawnForCandidates`).
-  - `timetable.ts`, `dpoLines.ts` — jízdní řád, obsluha zastávek, otevírání dveří (`E`), skóre řidiče a bonusy.
-  - `pedestrians.ts` — deterministický stavový automat chodců (`waiting` → `walking_to_door` / `running_to_door` → `boarded` + `missed_stopped` + `alighting` → `leaving`) s bezpečnostním přerušením při zavření dveří.
-  - `audio.ts` — procedurální Web Audio API syntéza (trakční měnič, klepání podvozků, pískání v ostrých obloucích, zvonek, dveře) a DPO hlášení zastávek (dvoutónový gong + `speechSynthesis` `cs-CZ`, ztlumení `M`).
-  - `graphicsPresets.ts`, `lightingPresets.ts` — grafické presety (`Střední` | `Vysoké (GTX 1650)` | `Ultra`) a 5 atmosférických režimů (`Den`, `Podvečer`, `Noc`, `Déšť`, `Zima`).
-  - `trafficSignals.ts`, `aiTraffic.ts`, `minimapMath.ts`, `keybindings.ts`, `tramProfiles.ts`, `saveManager.ts` — čočky, AI doprava, minimapa, klávesové zkratky, jízdní/DPO profily vozů a verzované ukládání (`ostrava_tram_sim_save_v1`).
-  - `dispecer/` (`types.ts`, `ostravaMapData.ts`, `dispecerEngine.ts`, `takeoverReward.ts`) — tycoon simulace DPO Ostrava (ekonomika, špičky, eventy, zpomalený plynulý provoz, export/import stavu a výpočet odměny z 3D jízdy).
-- **`src/world/`** — OSM loader a chunkované streamování Ostravy (`512 m` dlaždice):
-  - `chunkManager.ts`, `stopPlacement.ts`, `traffic.ts`, `osmTypes.ts`, `coordinateSystem.ts`.
+  - `tramPhysics.ts`, `articulatedKinematics.ts` — fyzika tramvají DPO, adheze na mokru/sněhu, skluz kol, pískování (`sandLevel01`), elektromagnetická kolejnicová brzda (bez penalizace komfortu při odvrácení hrozící kolize do 25 m) a tempomat (`computeCruiseControllerTarget`).
+  - `collision.ts` — 2D OBB/SAT detekce kolizí pro jednotlivé články souprav (`buildTramSectionObbs`), AI auta a tramvaje + vyhodnocení vykolejení na výhybkách/obloucích (`Standard` | `Simulace`).
+  - `hazards.ts` — generátor zón pomalé jízdy (`15 km/h`), dynamické překážky na trati (auto zasahující do profilu, nepozorný chodec; uvolnění zvonkem) a kotvy ostravských dominant (`resolveLandmarkAnchors`).
+  - `driverReport.ts` — Karta řidiče DPO (`computeDriverReport`, známka `A`–`F`, výplata do Dispečera a rekordy linek).
+  - `trackGraph.ts`, `trackNetwork.ts`, `platformSpawn.ts` — graf kolejové sítě DPO, výhybky, směrování, omezení rychlosti včetně dočasných pomalých jízd a přesný spawn na startovním nástupišti (`spawnS`).
+  - `timetable.ts`, `dpoLines.ts` — jízdní řád, obsluha zastávek s násobičem doby nástupu dle typu vozu, otevírání dveří (`E`), skóre řidiče a bonusy.
+  - `pedestrians.ts` — deterministický stavový automat chodců (`waiting` → `walking_to_door` / `running_to_door` → `boarded` + `missed_stopped` + `alighting` → `leaving`).
+  - `aiTraffic.ts` — IDM car-following (`computeIdmAcceleration`), blinkry, dávání přednosti tramvajím, vozidla IZS (`Sanitka` / `Policie ČR` + `evaluatePlayerIzsInteraction`), AI tramvaje DPO (`T3` / `VarioLF` / `Stadler`) zastavující na zastávkách a zdravící hráče do 35 m.
+  - `audio.ts` — procedurální Web Audio API syntéza (trakce s laděním dle vozu, skřípání v oblouku, zvonek i odpověď AI tramvaje, dveře, DPO hlášení `cs-CZ`, náraz, kolejnicová brzda, syčení písku, skluz kol, cvakání blinkrů, jiskry pantografu a dvoutónová siréna IZS s Dopplerovým efektem).
+  - `graphicsPresets.ts`, `lightingPresets.ts` — grafické presety (`Střední` | `Vysoké (GTX 1650)` | `Ultra`), 5 atmosfér (`Den`, `Podvečer`, `Noc`, `Déšť`, `Zima`) a plynulý dynamický čas dne (`interpolateAtmosphereByClock`).
+  - `trafficSignals.ts`, `minimapMath.ts`, `keybindings.ts` (`ostrava_tram_keybinds_v2`), `tramProfiles.ts`, `saveManager.ts` (`ostrava_tram_sim_save_v1` včetně rekordů linek a nastavení vozu/realismu).
+  - `dispecer/` (`types.ts`, `ostravaMapData.ts`, `dispecerEngine.ts`, `takeoverReward.ts`) — tycoon simulace DPO Ostrava, převzetí řízení v 3D a sdílená ekonomika.
+- **`src/world/`** — OSM loader, chunkované streamování Ostravy (`512 m`), AI provoz a dominanty:
+  - `chunkManager.ts`, `stopPlacement.ts`, `osmTypes.ts`, `traffic.ts`, `aiTrams.ts`, `hazards.ts`, `landmarks.ts`.
 - **`src/render/`** — Three.js 3D scéna & 2.5D Canvas Dispečer:
-  - `sceneManager.ts`, `tramModel.ts` (`clearcoat` PBR + detailní 3D kabina + vánoční řetěz + instancované dveře), `textures.ts` (procedurální PBR sady albedo/roughness/normal + noční okna), `environment.ts` (`PMREMGenerator` + `SkyDome`), `postProcessing.ts` (`EffectComposer` + selektivní `UnrealBloomPass` + `SMAAPass`), `weatherParticles.ts`, `chunkMeshBuilder.ts` (sloučené/instancované chunky + stromy), `cameraController.ts` (3 režimy `cab` / `chase` / `free` + pohupování kabiny), `switchVisuals.ts`, `trafficSignalVisuals.ts`, `aiTrafficVisuals.ts` (instancovaná auta a modro-bílé autobusy DPO), `pedestrians.ts` (8× `InstancedMesh` pro až 128 chodců).
-  - `dispecer/` (`isometricMapRenderer.ts`, `isoProjection.ts`, `ostravaCityProps.ts`, `ostravaLandmarks.ts`) — denní 2.5D izometrická mapa Ostravy s dominantami, minimapou, živým provozem a animovanými cestujícími na zastávkách.
-- **`src/ui/`** — HUD, hlavní menu, minimapa a rozhraní Dispečera:
-  - `hud.ts`, `mainMenu.ts`, `minimap.ts`.
-  - `dispecer/` (`dispecerScreen.ts`, `dispecerShopModal.ts`, `tramIllustrations.ts`) — AAA glassmorphism Obchod & Vozovna se 3D rendery vozů a budov (`public/assets/shop/*.png`).
-- **`tools/` & `data/osm/`** — Overpass OSM pipeline a skript extrakce obchodních renderů (`extract_shop_assets.py` / `.ps1`).
+  - `sceneManager.ts`, `tramModel.ts` (3 styly kabiny, 3D interiéry se sedačkami/tyčemi/osvětlením a instancovanými cestujícími dle obsazenosti, externí blinkry, písek pod podvozkem), `sideMirror.ts` (živé boční zrcátko `360×220` @ 30 Hz), `pantographSparks.ts`, `elpBoards.ts` (živé jantarové LED tabule DPO), `textures.ts`, `environment.ts`, `postProcessing.ts` (`UnrealBloomPass` + `SMAAPass`), `weatherParticles.ts`, `chunkMeshBuilder.ts` (mokrý odrazivý asfalt v dešti, vícelaločné koruny stromů, instancovaná zaparkovaná auta a přechodové semafory), `cameraController.ts` (3 režimy + otřesy při kolizi/vykolejení), `switchVisuals.ts`, `trafficSignalVisuals.ts`, `aiTrafficVisuals.ts` (AI tramvaje T3/VarioLF/Stadler, IDM auta s brzdovými/směrovými světly, IZS majáky), `pedestrians.ts`.
+  - `dispecer/` (`isometricMapRenderer.ts`, `isoProjection.ts`, `ostravaCityProps.ts`, `ostravaLandmarks.ts`).
+- **`src/ui/`** — Minimalistický PC HUD, menu a modální okna:
+  - `hud.ts` (prázdný střed a horní hrana, pravý horní OIS/BUSE terminál + rohové rychlé nastavení, levý dolní štíhlý řidičský blok s posuvníkem a řadou indikátorů, kontextová varování, režim čisté kabiny `H`, `F3` overlay), `mainMenu.ts` (3-kartový výběr vozu `Tatra T3` / `VarioLF` / `Stadler Tango NF2`, přepínač realismu `Standard` | `Simulace`), `driverReportModal.ts` (Karta řidiče `A`–`F`), `incidentModal.ts` (Mimořádná událost — odklizení nehody / nakolejení), `minimap.ts`, `dispecer/`.
 
 ## Stav milníků
 
-- **Milníky 1–9:** Základní fyzika a kinematika kloubové tramvaje Stadler Tango NF2, OSM mapa Ostravy (chunkované streamování), nástupiště a přístřešky, výhybky, semafory (čočky), AI silniční a kolejová doprava, kabinový i vnější pohled, HUD, den/noc a jízdní řád.
-- **Milník 10:** Režim **Dispečer DPO (Ostrava Tycoon)** — správa linek, stavba tratí a zastávek, vozový park (T3 Solo, T3+T3, VarioLF, Stadler nOVA), upgrady vozovny a ostravské eventy.
-- **Milník 10.5:** Kompletní přestavba mapy Dispečera na **světlé denní 2.5D izometrické město**, ostravské dominanty (DOV, Karolina, Hlavní nádraží, Ostravar Aréna), radarová minimapa, bezkolizní popisky a vyvážené tempo pohybu tramvají a času.
-- **Milník 11:** **AAA redesign Obchodu & Vozovny** s 3D rendery (včetně ostravské modro-bílo-žluté Tatry T3) bez oříznutých okrajů + **živí animovaní chodci** čekající na zastávkách a nastupující/vystupující ze souprav v 3D simulátoru i 2.5D režimu Dispečer.
-- **Milník 12A:** **Propojení Dispečer DPO ↔ 3D Simulátor + Automatické ukládání (`localStorage`)** — kliknutí na tramvaj na 2.5D mapě otevře kartu vozu s tlačítkem `Převzít řízení (3D)`, 3D simulátor převezme linku, DPO nátěr i jízdní profil (`Tatra T3`, `T3+T3`, `VarioLF`, `Stadler Tango NF2`), během jízdy zobrazuje horní ukazatel výdělku a tlačítko `Zpět do Dispečera`, po návratu připíše odměnu do rozpočtu DPO s toastem; kompletní stav Dispečera, nejlepší 3D skóre i nastavení se ukládají do `ostrava_tram_sim_save_v1` (po akcích, každých 30 s i při odchodu ze stránky) včetně štítku `Pokračovat` a potvrzeného resetu v menu i Dispečeru.
-- **Milník 12:** **Oprava spawnu na nástupišti + PC grafický overhaul (GTX 1650 @ 60 FPS), 3D kabina, atmosféra a zvuky DPO** — přesné zarovnání spawnu tramvaje u označníku startovního nástupiště (`spawnS`), `ACESFilmicToneMapping` + `PCFSoftShadowMap` (90×90 m posuvné stíny) + `PMREMGenerator` odlesky, procedurální PBR textury (`CanvasTexture` albedo/roughness/normal + svítící noční okna), selektivní `UnrealBloomPass` + `SMAAPass`, grafické presety (`Střední` / `Vysoké` / `Ultra`) a `F3` overlay (`Draw Calls < 200`), 3D kabina s pohyblivou pákou, 4 kontrolkami, stěrači, zrcátky, střešním panelem a 3 režimy kamery (`C`), 5 atmosfér (`Den`, `Podvečer`, `Noc`, `Déšť`, `Zima` + vánoční řetěz a kluzké koleje), modro-bílé autobusy DPO, dobíhající cestující (`+15 b.`), a procedurální DPO audio s hlášením zastávek (`cs-CZ`) a ztlumením (`M`).
+- **Milníky 1–12:** Kompletní 3D koridor Ostravy DPO, chunkované streamování, výhybky a čočky, režim Dispečer DPO (2.5D izometrická mapa + Obchod), živí chodci, propojení Dispečer ↔ 3D s `localStorage` autosave, PC PBR/Bloom overhaul (`GTX 1650`) a DPO audio.
+- **Mega Release (Milníky 13–15 + Grafický polish):**
+  - **Minimalistický PC HUD & Čistá kabina (`H`):** Sjednocený palubní počítač DPO vpravo nahoře, štíhlý řidičský blok vlevo dole, kontextová varování bez středových bannerů.
+  - **Protijedoucí AI tramvaje DPO & Živé boční zrcátko (`R`):** Tramvaje `T3` / `VarioLF` / `Stadler` se zastavováním na zastávkách a odpovědí na zvonek (`Space`) do 35 m; živá kamera dveří (`360×220` @ 30 Hz) s automatickým vysunutím u zastávky.
+  - **Dopravní události, Ostravské dominanty & ELP tabule:** Úseky pomalé jízdy `15 km/h`, dynamické překážky uvolnitelné zvonkem, jiskření pantografu v dešti/sněhu, 4 osvětlené 3D dominanty (Dolní Vítkovice + Bolt Tower + Gong, Nová Karolina & Trojhalí, Hlavní nádraží, Centrum / Elektra) a živé ELP odjezdové tabule.
+  - **Výběr vozu v 3D, Tempomat (`T`) & Karta řidiče DPO:** Volba `Tatra T3` / `VarioLF` / `Stadler Tango NF2` s odlišnou kabinou, zvukem a tempomatem, vyhodnocení směny známkou `A`–`F`, výplatou do Dispečera a rekordy linek v `localStorage`.
+  - **OBB/SAT kolize, vykolejení & Chytrá AI doprava s IZS:** Přesná detekce kolizí po článcích, vykolejení při vysokém překročení rychlosti ve výhybkách/obloucích, IDM kolony bez prolínání, brzdová světla, blinkry a vozidla IZS (Sanitka / Policie) s Dopplerovou sirénou.
+  - **Krizová fyzika & Web Audio:** Skluz kol na mokru/sněhu (`SKLUZ`), pískování (`P`), magnetická kolejnicová brzda (`Backspace`) s ochranou komfortu při odvrácení kolize do 25 m, blinkry (`A`/`D`/`F`) s bonusem před výhybkou.
+  - **PC Grafický Polish (GTX 1650 @ 1080p, Draw Calls < 260):** 3D interiéry tramvají s cestujícími dle obsazenosti, mokrý odrazivý asfalt v dešti, dynamický čas dne, vícelaločné koruny stromů, zaparkovaná auta a přechodové semafory.
 
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy: `npx vitest run --bail 1`
-- Cílené testy Milníku 12: `npx vitest run tests/platformSpawn.test.ts tests/weatherAndGraphics.test.ts tests/runnersAndAudio.test.ts --bail 1`
+- Jednotkové testy (25 souborů, 97 testů): `npx vitest run --bail 1`

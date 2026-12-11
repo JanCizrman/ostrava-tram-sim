@@ -88,6 +88,10 @@ export class StadlerTangoNF2 {
   private readonly maskMat: THREE.MeshStandardMaterial;
   private readonly stripeMat: THREE.MeshPhysicalMaterial;
   private readonly accentStripeMeshes: THREE.Mesh[] = [];
+  private readonly interiorPassengerInsts: {
+    readonly inst: THREE.InstancedMesh;
+    readonly slots: readonly { x: number; y: number; z: number; seated: boolean; color: number }[];
+  }[] = [];
   private doorOpenProgress = 0;
   private doorBlinkTimer = 0;
 
@@ -299,6 +303,20 @@ export class StadlerTangoNF2 {
       roughness: 0.42,
       metalness: 0.15,
     });
+    const interiorSeatMat = new THREE.MeshStandardMaterial({
+      color: 0x1e40af,
+      roughness: 0.65,
+      metalness: 0.08,
+    });
+    const interiorPaxMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    const passengerBodyGeom = mergeBatch([
+      makeTransformedBox(0.36, 0.72, 0.24, 0, 0.48, 0),
+      makeTransformedBox(0.22, 0.22, 0.22, 0, 0.98, 0),
+    ]);
     this.doorSignalLedMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       emissive: 0x000000,
@@ -629,6 +647,70 @@ export class StadlerTangoNF2 {
         pushStatic(bogieMat, makeTransformedBox(0.1, 0.95, 1.4, 0, 3.78, 2.4, 0.22));
         pushStatic(bogieMat, makeTransformedBox(1.45, 0.06, 0.18, 0, 4.25, 2.4));
       }
+
+      // 3D Passenger Interior: seats, stainless/yellow grab poles, and warm ceiling light strips
+      const maxInteriorZ = isFront ? 3.5 : 4.6;
+      const paxSlots: { x: number; y: number; z: number; seated: boolean; color: number }[] = [];
+      const paxColors = [0x334155, 0x1e3a8a, 0x991b1b, 0x065f46, 0x78350f, 0x475569];
+      let slotSeed = isFront ? 0 : 11;
+
+      for (let z = -4.2; z <= maxInteriorZ; z += 1.05) {
+        if (Math.abs(z - -2.4) < 0.75 || Math.abs(z - 2.2) < 0.75) continue;
+        for (const side of [-1, 1]) {
+          // Seat cushion + backrest
+          pushStatic(interiorSeatMat, makeTransformedBox(0.46, 0.12, 0.48, side * 0.88, 1.02, z));
+          pushStatic(
+            interiorSeatMat,
+            makeTransformedBox(0.44, 0.48, 0.09, side * 0.88, 1.28, z - 0.2)
+          );
+          if (paxSlots.length < 18) {
+            paxSlots.push({
+              x: side * 0.88,
+              y: 0.92,
+              z: z + 0.04,
+              seated: true,
+              color: paxColors[slotSeed++ % paxColors.length],
+            });
+          }
+        }
+      }
+
+      // Grab poles + overhead ceiling warm light strips
+      for (const z of [-3.5, -1.2, 0.9, 3.2]) {
+        for (const side of [-1, 1]) {
+          pushStatic(safetyYellowMat, makeTransformedBox(0.036, 1.95, 0.036, side * 0.56, 1.68, z));
+        }
+        if (paxSlots.length < 22) {
+          paxSlots.push({
+            x: ((slotSeed % 2 === 0 ? 1 : -1) * 0.24),
+            y: 0.74,
+            z: z + 0.22,
+            seated: false,
+            color: paxColors[slotSeed++ % paxColors.length],
+          });
+        }
+      }
+      pushStatic(this.interiorGlowMat, makeTransformedBox(0.28, 0.04, 7.6, 0, 2.86, -0.4));
+
+      const paxInst = new THREE.InstancedMesh(passengerBodyGeom, interiorPaxMat, paxSlots.length);
+      paxInst.frustumCulled = false;
+      const pDummy = new THREE.Object3D();
+      const pCol = new THREE.Color();
+      for (let idx = 0; idx < paxSlots.length; idx++) {
+        const s = paxSlots[idx];
+        pDummy.position.set(s.x, s.y, s.z);
+        pDummy.rotation.set(0, s.seated ? 0 : idx * 0.8, 0);
+        pDummy.scale.set(1, s.seated ? 0.84 : 1.0, 1);
+        pDummy.updateMatrix();
+        paxInst.setMatrixAt(idx, pDummy.matrix);
+        pCol.setHex(s.color);
+        paxInst.setColorAt(idx, pCol);
+      }
+      paxInst.instanceMatrix.needsUpdate = true;
+      if (paxInst.instanceColor) paxInst.instanceColor.needsUpdate = true;
+      paxInst.count = 0;
+      sec.add(paxInst);
+      this.interiorPassengerInsts.push({ inst: paxInst, slots: paxSlots });
 
       // Emit one merged Mesh per material in this section
       for (const [mat, batch] of batches.entries()) {
@@ -1184,6 +1266,19 @@ export class StadlerTangoNF2 {
       this.sandDustGeom.attributes.position.needsUpdate = true;
     } else {
       this.sandDustMat.opacity = 0;
+    }
+  }
+
+  updateInteriorOccupancy(passengerCount: number, capacity: number): void {
+    const ratio = Math.max(0, Math.min(1, passengerCount / Math.max(1, capacity)));
+    for (const batch of this.interiorPassengerInsts) {
+      const target =
+        passengerCount <= 0
+          ? 0
+          : Math.max(1, Math.min(batch.slots.length, Math.round(ratio * batch.slots.length)));
+      if (batch.inst.count !== target) {
+        batch.inst.count = target;
+      }
     }
   }
 

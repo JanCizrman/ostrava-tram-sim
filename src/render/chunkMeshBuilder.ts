@@ -154,6 +154,24 @@ const sharedMaterials = {
     roughness: 0.88,
     metalness: 0.02,
   }),
+  parkedCarBody: new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    roughness: 0.34,
+    metalness: 0.25,
+    clearcoat: 0.65,
+    envMapIntensity: 1.2,
+  }),
+  parkedCarGlass: new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.16,
+    metalness: 0.45,
+  }),
+  pedSignalGreen: new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    emissive: 0x22c55e,
+    emissiveIntensity: 1.15,
+    roughness: 0.35,
+  }),
 };
 
 export function setChunkNightFactor(factor: number): void {
@@ -172,12 +190,16 @@ export function setChunkAtmosphere(
   sharedMaterials.streetLampBulb.emissiveIntensity = 0.15 + n * 2.85;
   sharedMaterials.shelterGlass.emissiveIntensity = n * 0.55;
   sharedMaterials.buildingWalls.emissiveIntensity = n * 1.45;
+  sharedMaterials.pedSignalGreen.emissiveIntensity = 0.8 + n * 1.4;
 
-  // Wetness makes asphalt, sidewalks, and platforms glossy
-  sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.54;
-  sharedMaterials.roadSidewalk.roughness = 0.9 - w * 0.5;
-  sharedMaterials.roadPedestrian.roughness = 0.88 - w * 0.48;
-  sharedMaterials.platform.roughness = 0.84 - w * 0.46;
+  // Wetness makes asphalt, sidewalks, and platforms strongly reflective
+  sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.72;
+  sharedMaterials.roadAsphalt.metalness = 0.05 + w * 0.20;
+  sharedMaterials.roadAsphalt.envMapIntensity = 1.0 + w * 1.3;
+  sharedMaterials.roadSidewalk.roughness = 0.9 - w * 0.65;
+  sharedMaterials.roadSidewalk.envMapIntensity = 1.0 + w * 0.9;
+  sharedMaterials.roadPedestrian.roughness = 0.88 - w * 0.64;
+  sharedMaterials.platform.roughness = 0.84 - w * 0.58;
 
   // Winter snow cover on roofs, ballast, sidewalks, and tree crowns
   sharedMaterials.buildingRoofs.map = s > 0.5 ? texLib.snowRoof.map : texLib.buildingRoof.map;
@@ -1090,7 +1112,16 @@ function buildTreeMeshes(
   if (trees.length === 0) return;
 
   const trunkGeom = new THREE.CylinderGeometry(0.14, 0.22, 2.4, 6);
-  const crownGeom = new THREE.DodecahedronGeometry(1.65, 1);
+  // Multi-lobe deciduous crown merged into a single instanced geometry (no extra draw calls)
+  const lobeMain = new THREE.DodecahedronGeometry(1.45, 1);
+  const lobeLeft = new THREE.DodecahedronGeometry(1.05, 1);
+  lobeLeft.translate(-0.85, -0.25, 0.35);
+  const lobeRight = new THREE.DodecahedronGeometry(1.1, 1);
+  lobeRight.translate(0.75, 0.25, -0.45);
+  const crownGeom = mergeGeometries([lobeMain, lobeLeft, lobeRight], false) ?? lobeMain;
+  lobeMain.dispose();
+  lobeLeft.dispose();
+  lobeRight.dispose();
 
   const trunks = new THREE.InstancedMesh(trunkGeom, sharedMaterials.treeTrunk, trees.length);
   const crowns = new THREE.InstancedMesh(crownGeom, sharedMaterials.treeCrown, trees.length);
@@ -1223,6 +1254,139 @@ function buildStreetLampMeshes(
   group.add(polesAndArms, bulbs);
 }
 
+function buildStreetDetailsMeshes(
+  chunk: OsmChunk,
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
+  group: THREE.Group
+): void {
+  if (chunk.roads.length === 0) return;
+
+  // 1. Instanced parked cars in curbside bays strictly clear of tracks (>= 3.35 m)
+  const parkedCars: { x: number; z: number; yaw: number; color: number }[] = [];
+  const parkedPalette = [0xe2e8f0, 0x334155, 0x1e3a8a, 0x991b1b, 0x0f766e, 0xca8a04];
+  const pedSignals: { x: number; z: number; yaw: number }[] = [];
+
+  for (const road of chunk.roads) {
+    if (road.points.length < 2) continue;
+    const isParkable = road.highway === 'residential' || road.highway === 'tertiary' || road.highway === 'secondary';
+    const roadHalf = getRoadHalfWidth(road.highway);
+    const bayOffset = roadHalf + 0.95;
+
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const [ax, az] = road.points[i];
+      const [bx, bz] = road.points[i + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 20) continue;
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      const nx = -uz;
+      const nz = ux;
+      const yaw = Math.atan2(ux, uz);
+
+      if (isParkable && parkedCars.length < 18) {
+        const side = i % 2 === 0 ? 1 : -1;
+        const px = ax + ux * (segLen * 0.45) + nx * bayOffset * side;
+        const pz = az + uz * (segLen * 0.45) + nz * bayOffset * side;
+        if (
+          minDistancePointToTracks(px, pz, allTracks) >= 3.35 &&
+          minRoadClearance(px, pz, allRoads) >= 0.4 &&
+          !platforms.some((p) => Math.hypot(p.x - px, p.z - pz) < p.length * 0.5 + 3.0) &&
+          !isInsideAnyBuilding(px, pz, chunk.buildings) &&
+          !parkedCars.some((c) => Math.hypot(c.x - px, c.z - pz) < 7.5)
+        ) {
+          parkedCars.push({
+            x: px,
+            z: pz,
+            yaw: side === 1 ? yaw : yaw + Math.PI,
+            color: parkedPalette[parkedCars.length % parkedPalette.length],
+          });
+        }
+      }
+
+      if (pedSignals.length < 12 && (road.highway === 'primary' || road.highway === 'secondary')) {
+        const sx = ax + ux * 4.5 + nx * (roadHalf + 1.0);
+        const sz = az + uz * 4.5 + nz * (roadHalf + 1.0);
+        if (
+          minDistancePointToTracks(sx, sz, allTracks) >= 2.5 &&
+          minRoadClearance(sx, sz, allRoads) >= 0.35 &&
+          !pedSignals.some((p) => Math.hypot(p.x - sx, p.z - sz) < 24)
+        ) {
+          pedSignals.push({ x: sx, z: sz, yaw });
+        }
+      }
+    }
+  }
+
+  const dummy = new THREE.Object3D();
+  if (parkedCars.length > 0) {
+    const bodyGeom = new THREE.BoxGeometry(1.74, 0.72, 4.1);
+    const cabinGeom = new THREE.BoxGeometry(1.5, 0.56, 2.05);
+    const bodyInst = new THREE.InstancedMesh(bodyGeom, sharedMaterials.parkedCarBody, parkedCars.length);
+    const cabinInst = new THREE.InstancedMesh(cabinGeom, sharedMaterials.parkedCarGlass, parkedCars.length);
+    bodyInst.name = 'chunk-parked-car-bodies';
+    cabinInst.name = 'chunk-parked-car-cabins';
+    bodyInst.userData.nearDetail = true;
+    cabinInst.userData.nearDetail = true;
+
+    const col = new THREE.Color();
+    parkedCars.forEach((c, idx) => {
+      dummy.position.set(c.x, 0.52, c.z);
+      dummy.rotation.set(0, c.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bodyInst.setMatrixAt(idx, dummy.matrix);
+      col.setHex(c.color);
+      bodyInst.setColorAt(idx, col);
+
+      dummy.position.set(c.x, 1.08, c.z);
+      dummy.updateMatrix();
+      cabinInst.setMatrixAt(idx, dummy.matrix);
+    });
+    bodyInst.instanceMatrix.needsUpdate = true;
+    cabinInst.instanceMatrix.needsUpdate = true;
+    if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+    group.add(bodyInst, cabinInst);
+  }
+
+  if (pedSignals.length > 0) {
+    const post = new THREE.CylinderGeometry(0.045, 0.055, 2.6, 6);
+    post.translate(0, 1.3, 0);
+    const boxHead = new THREE.BoxGeometry(0.22, 0.45, 0.16);
+    boxHead.translate(0, 2.35, 0);
+    const mergedSig = mergeGeometries([post, boxHead], false) ?? post;
+    post.dispose();
+    boxHead.dispose();
+
+    const sigInst = new THREE.InstancedMesh(mergedSig, sharedMaterials.catenaryPole, pedSignals.length);
+    const lensGeom = new THREE.BoxGeometry(0.14, 0.14, 0.18);
+    const lensInst = new THREE.InstancedMesh(lensGeom, sharedMaterials.pedSignalGreen, pedSignals.length);
+    sigInst.name = 'chunk-ped-signal-posts';
+    lensInst.name = 'chunk-ped-signal-lenses';
+    sigInst.userData.nearDetail = true;
+    lensInst.userData.nearDetail = true;
+
+    pedSignals.forEach((ps, idx) => {
+      dummy.position.set(ps.x, 0, ps.z);
+      dummy.rotation.set(0, ps.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      sigInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(ps.x, 2.28, ps.z);
+      dummy.updateMatrix();
+      lensInst.setMatrixAt(idx, dummy.matrix);
+    });
+    sigInst.instanceMatrix.needsUpdate = true;
+    lensInst.instanceMatrix.needsUpdate = true;
+    group.add(sigInst, lensInst);
+  }
+}
+
 export function buildChunkGroup(
   key: string,
   chunk: OsmChunk,
@@ -1243,6 +1407,7 @@ export function buildChunkGroup(
   const platforms = buildStopMeshes(chunk.stops, allTracks, group);
   buildBuildingsMesh(chunk.buildings, group);
   buildTreeMeshes(chunk, allTracks, allRoads, platforms, group, treesEnabled);
+  buildStreetDetailsMeshes(chunk, allTracks, allRoads, platforms, group);
   return group;
 }
 

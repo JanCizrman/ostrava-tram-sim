@@ -7,6 +7,7 @@ import {
   GRAPHICS_PRESET_ORDER,
   getAtmospherePreset,
   getGraphicsPreset,
+  interpolateAtmosphereByClock,
   nextAtmosphere,
   nextGraphicsPreset,
   stepTramSpeed,
@@ -89,5 +90,25 @@ describe('Milestone 12 — Weather adhesion physics & PC graphics presets', () =
     const med = GRAPHICS_PRESETS.medium;
     expect(med.bloomEnabled).toBe(false);
     expect(med.shadowMapSize).toBe(1024);
+  });
+
+  it('interpolates atmosphere smoothly along dynamic 24h clock while preserving rain/winter weather', () => {
+    const midday = interpolateAtmosphereByClock(0.1, 'clear');
+    expect(midday.nightFactor).toBe(0);
+    expect(midday.wetness).toBe(0);
+
+    const dusk = interpolateAtmosphereByClock(0.42, 'clear');
+    expect(dusk.nightFactor).toBeGreaterThan(0.5);
+    expect(dusk.nightFactor).toBeLessThan(0.85);
+
+    const nightRain = interpolateAtmosphereByClock(0.65, 'rain');
+    expect(nightRain.nightFactor).toBe(1.0);
+    expect(nightRain.wetness).toBeGreaterThan(0.8);
+    expect(nightRain.isSlippery).toBe(true);
+    expect(nightRain.precipitation).toBe('rain');
+
+    const duskWinter = interpolateAtmosphereByClock(0.42, 'winter');
+    expect(duskWinter.snowCover).toBe(1.0);
+    expect(duskWinter.precipitation).toBe('snow');
   });
 });
