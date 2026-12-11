@@ -77,4 +77,8 @@ export class WorldRoadTrafficController {
   getTrams(): readonly AiTramState[] {
     return this.manager.getTrams();
   }
+
+  clearCarFromAccident(carId: number, playerPos: Vec2): void {
+    this.manager.clearCarFromAccident(carId, playerPos);
+  }
 }

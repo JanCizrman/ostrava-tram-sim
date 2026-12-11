@@ -131,6 +131,8 @@ export class StadlerTangoNF2 {
   private headlightMode: HeadlightMode = 'low';
   private nightFactor = 0;
   private cabStyle: TramCabStyle = 'digital';
+  private derailLateralOffset = 0;
+  private derailYawOffset = 0;
   private activeLineNumber = '1';
   private activeDestination = 'Dubina';
 
@@ -991,9 +993,18 @@ export class StadlerTangoNF2 {
     }
   }
 
+  setDerailmentOffset(lateralMeters: number, yawOffsetRad: number): void {
+    this.derailLateralOffset = lateralMeters;
+    this.derailYawOffset = yawOffsetRad;
+  }
+
   updateFromPose(pose: ArticulatedPose): void {
-    this.frontSection.position.set(pose.frontSection.x, 0, pose.frontSection.z);
-    this.frontSection.rotation.y = pose.frontSection.heading;
+    const fh = pose.frontSection.heading;
+    const rx = Math.cos(fh) * this.derailLateralOffset;
+    const rz = -Math.sin(fh) * this.derailLateralOffset;
+    this.frontSection.position.set(pose.frontSection.x + rx, 0, pose.frontSection.z + rz);
+    this.frontSection.rotation.y = fh + this.derailYawOffset;
+    this.frontSection.rotation.z = this.derailLateralOffset * 0.14;
 
     this.rearSection.position.set(pose.rearSection.x, 0, pose.rearSection.z);
     this.rearSection.rotation.y = pose.rearSection.heading;

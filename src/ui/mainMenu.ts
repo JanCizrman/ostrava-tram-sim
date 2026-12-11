@@ -15,6 +15,7 @@ import {
   type GraphicsPresetId,
   type KeyActionId,
   type KeyBindingMap,
+  type RealismMode,
   type SavedLineRecord,
   type SavedProgressSummary,
   type TimeOfDay,
@@ -30,6 +31,7 @@ export interface MainMenuStartSelection {
   readonly timeOfDay: TimeOfDay;
   readonly driveMode: MenuDriveMode;
   readonly tramModelId: TramModelId;
+  readonly realismMode?: RealismMode;
 }
 
 export interface MainMenuCallbacks {
@@ -39,6 +41,7 @@ export interface MainMenuCallbacks {
   readonly onFinishShift?: () => void;
   readonly onSelectTimeOfDay: (time: TimeOfDay) => void;
   readonly onSelectGraphicsPreset?: (preset: GraphicsPresetId) => void;
+  readonly onSelectRealismMode?: (mode: RealismMode) => void;
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
   readonly onVolumeChange: (volume01: number) => void;
   readonly onTestBell: () => void;
@@ -51,6 +54,7 @@ export interface MainMenuInitialState {
   readonly timeOfDay?: TimeOfDay;
   readonly graphicsPreset?: GraphicsPresetId;
   readonly selectedTramModel?: TramModelId;
+  readonly realismMode?: RealismMode;
   readonly lineRecords?: Record<string, SavedLineRecord>;
   readonly savedProgress?: SavedProgressSummary;
 }
@@ -102,6 +106,8 @@ export class MainMenu {
   private readonly dirReverseBtn: HTMLButtonElement;
   private readonly modeNavBtn: HTMLButtonElement;
   private readonly modeFreeBtn: HTMLButtonElement;
+  private readonly realismStandardBtn: HTMLButtonElement;
+  private readonly realismSimBtn: HTMLButtonElement;
   private readonly timeButtons = new Map<TimeOfDay, HTMLButtonElement>();
   private readonly startBtn: HTMLButtonElement;
   private readonly startDispecerBtn: HTMLButtonElement;
@@ -124,6 +130,7 @@ export class MainMenu {
   private activeTab: MainMenuTab = 'modes';
   private selectedLineId = '1';
   private selectedTramModel: TramModelId;
+  private selectedRealismMode: RealismMode;
   private lineRecords: Record<string, SavedLineRecord>;
   private selectedDirection: DpoLineDirection = 'forward';
   private selectedDriveMode: MenuDriveMode = 'navigation';
@@ -145,6 +152,7 @@ export class MainMenu {
     this.selectedTime = initial.timeOfDay ?? 'day';
     this.selectedGraphicsPreset = initial.graphicsPreset ?? 'high';
     this.selectedTramModel = initial.selectedTramModel ?? 'stadler_nova';
+    this.selectedRealismMode = initial.realismMode ?? 'standard';
     this.lineRecords = initial.lineRecords ? { ...initial.lineRecords } : {};
     this.savedProgress = initial.savedProgress ?? {
       hasDispecerSave: false,
@@ -233,6 +241,11 @@ export class MainMenu {
                     <button type="button" data-time="day" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Den</button>
                     <button type="button" data-time="dusk" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Soumrak</button>
                     <button type="button" data-time="night" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Noc</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span style="font-size:0.74rem;color:#94a3b8;font-weight:600;">Realismus:</span>
+                    <button type="button" data-role="realism-standard" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Standard</button>
+                    <button type="button" data-role="realism-sim" style="cursor:pointer;padding:4px 8px;border-radius:6px;font-size:0.73rem;font-weight:700;">Simulace</button>
                   </div>
                 </div>
 
@@ -429,6 +442,8 @@ export class MainMenu {
     this.dirReverseBtn = this.backdrop.querySelector('[data-role="dir-reverse"]')!;
     this.modeNavBtn = this.backdrop.querySelector('[data-role="mode-nav"]')!;
     this.modeFreeBtn = this.backdrop.querySelector('[data-role="mode-free"]')!;
+    this.realismStandardBtn = this.backdrop.querySelector('[data-role="realism-standard"]')!;
+    this.realismSimBtn = this.backdrop.querySelector('[data-role="realism-sim"]')!;
     this.startBtn = this.backdrop.querySelector('[data-role="menu-start"]')!;
     this.startDispecerBtn = this.backdrop.querySelector('[data-role="menu-start-dispecer"]')!;
     this.dispecerSaveBadgeEl = this.backdrop.querySelector('[data-role="dispecer-save-badge"]')!;
@@ -483,6 +498,16 @@ export class MainMenu {
       this.selectedDriveMode = 'free';
       this.renderModesTab();
     });
+    this.realismStandardBtn.addEventListener('click', () => {
+      this.selectedRealismMode = 'standard';
+      this.renderModesTab();
+      this.callbacks.onSelectRealismMode?.('standard');
+    });
+    this.realismSimBtn.addEventListener('click', () => {
+      this.selectedRealismMode = 'simulation';
+      this.renderModesTab();
+      this.callbacks.onSelectRealismMode?.('simulation');
+    });
 
     this.startBtn.addEventListener('click', () => {
       this.hasStartedOnce = true;
@@ -493,6 +518,7 @@ export class MainMenu {
         timeOfDay: this.selectedTime,
         driveMode: this.selectedDriveMode,
         tramModelId: this.selectedTramModel,
+        realismMode: this.selectedRealismMode,
       });
     });
 
@@ -807,6 +833,14 @@ export class MainMenu {
       '#ecfdf5'
     );
     styleToggle(this.modeFreeBtn, this.selectedDriveMode === 'free');
+    styleToggle(this.realismStandardBtn, this.selectedRealismMode === 'standard');
+    styleToggle(
+      this.realismSimBtn,
+      this.selectedRealismMode === 'simulation',
+      'rgba(251,146,60,0.85)',
+      'rgba(194,65,12,0.34)',
+      '#ffedd5'
+    );
 
     for (const [t, btn] of this.timeButtons.entries()) {
       const isActive = t === this.selectedTime;

@@ -31,6 +31,9 @@ export class TramCameraController {
   private railJointAccum = 0;
   private chaseDirX = 0;
   private chaseDirZ = 1;
+  private shakeTimeRemainingSec = 0;
+  private shakeIntensity = 0;
+  private shakePhase = 0;
 
   constructor(domElement: HTMLElement, aspect: number) {
     this.domElement = domElement;
@@ -75,6 +78,11 @@ export class TramCameraController {
       this.cabPitchOffset = 0;
     }
   };
+
+  triggerShake(intensity: number, durationSec: number): void {
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeTimeRemainingSec = Math.max(this.shakeTimeRemainingSec, durationSec);
+  }
 
   getMode(): CameraMode {
     return this.mode;
@@ -195,6 +203,19 @@ export class TramCameraController {
     this.smoothedRoll += (targetRoll - this.smoothedRoll) * damp;
     this.smoothedBounceY += (targetBounce - this.smoothedBounceY) * damp;
 
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.shakeTimeRemainingSec > 0) {
+      this.shakeTimeRemainingSec = Math.max(0, this.shakeTimeRemainingSec - dt);
+      this.shakePhase += dt * 52;
+      const amp = this.shakeIntensity * Math.min(1, this.shakeTimeRemainingSec * 2.5);
+      shakeX = Math.sin(this.shakePhase) * amp;
+      shakeY = Math.cos(this.shakePhase * 1.37) * amp * 0.7;
+      if (this.shakeTimeRemainingSec === 0) {
+        this.shakeIntensity = 0;
+      }
+    }
+
     if (this.mode === 'free') {
       const dx = anchorX - this.lastAnchor.x;
       const dz = anchorZ - this.lastAnchor.z;
@@ -221,9 +242,9 @@ export class TramCameraController {
       const lookX = Math.sin(yaw) * cosPitch;
       const lookY = Math.sin(pitch);
       const lookZ = Math.cos(yaw) * cosPitch;
-      const eyeY = 2.34 + this.smoothedBounceY;
+      const eyeY = 2.34 + this.smoothedBounceY + shakeY;
       // Step 0.42m back from windshield plane so desk, lever, lamps, mirrors & overhead panel are framed
-      const eyeX = pose.cabEye.x - Math.sin(pose.cabEye.heading) * 0.42;
+      const eyeX = pose.cabEye.x - Math.sin(pose.cabEye.heading) * 0.42 + shakeX;
       const eyeZ = pose.cabEye.z - Math.cos(pose.cabEye.heading) * 0.42;
 
       this.camera.position.set(eyeX, eyeY, eyeZ);

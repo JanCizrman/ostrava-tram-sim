@@ -7,9 +7,14 @@ import {
   TrackNetwork,
   TrafficSignalManager,
   TramAudioEngine,
+  buildTramSectionObbs,
   calculateTakeoverRewardCzk,
   computeDriverReport,
   createInitialNetworkTramState,
+  createIzsTrackerState,
+  detectTramCollisions,
+  evaluateDerailment,
+  evaluatePlayerIzsInteraction,
   extractSavedProgressSummary,
   findNearestStop,
   formatHeadlightLabel,
@@ -32,12 +37,14 @@ import {
   stepControllerNotch,
   type ArticulatedPose,
   type AtmosphereId,
+  type CollisionEvent,
   type DpoLineDirection,
   type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
   type NetworkTramState,
   type OstravaSaveData,
+  type RealismMode,
   type SavedLineRecord,
   type StopPoint,
   type TimeOfDay,
@@ -75,6 +82,7 @@ import { WeatherParticleSystem } from './weatherParticles.ts';
 import { TramHud, type DriveMode } from '../ui/hud.ts';
 import { DispecerScreen, type DispecerTakeoverRequest } from '../ui/dispecer/dispecerScreen.ts';
 import { DriverReportModal } from '../ui/driverReportModal.ts';
+import { IncidentModal } from '../ui/incidentModal.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
 
@@ -153,6 +161,7 @@ export class OstravaSceneManager {
   private readonly hud: TramHud;
   private readonly mainMenu: MainMenu;
   private readonly driverReportModal: DriverReportModal;
+  private readonly incidentModal: IncidentModal;
   private readonly dispecerScreen: DispecerScreen;
   private readonly minimap: TramMinimap;
   private readonly chunkManager: WorldChunkManager;
@@ -218,6 +227,12 @@ export class OstravaSceneManager {
   };
   private lineRecords: Record<string, SavedLineRecord> = {};
   private selectedTramModel: TramModelId = 'stadler_nova';
+  private realismMode: RealismMode = 'standard';
+  private lastShiftSelection: MainMenuStartSelection | null = null;
+  private collisionImmunityUntilMs = 0;
+  private activeIncidentCollision: CollisionEvent | null = null;
+  private izsTracker = createIzsTrackerState();
+  private izsWarningActive = false;
 
   private tramState!: NetworkTramState;
   private lastPose: ArticulatedPose | null = null;
@@ -344,6 +359,7 @@ export class OstravaSceneManager {
       this.atmosphere = savedProgress.settings.atmosphere ?? savedProgress.settings.timeOfDay;
       this.graphicsPreset = savedProgress.settings.graphicsPreset ?? 'high';
       this.selectedTramModel = savedProgress.settings.selectedTramModel ?? 'stadler_nova';
+      this.realismMode = savedProgress.settings.realismMode ?? 'standard';
       this.lineRecords = savedProgress.lineRecords ? { ...savedProgress.lineRecords } : {};
       this.audio.setMasterVolume(savedProgress.settings.masterVolume);
       this.savedTouchMode = savedProgress.settings.touchMode;
@@ -432,6 +448,40 @@ export class OstravaSceneManager {
       },
     });
 
+    this.incidentModal = new IncidentModal(container, {
+      onClearAndContinue: () => {
+        this.tram.setDerailmentOffset(0, 0);
+        if (this.activeIncidentCollision && this.lastPose) {
+          if (this.activeIncidentCollision.kind === 'car' && this.aiTraffic) {
+            this.aiTraffic.clearCarFromAccident(
+              Number(this.activeIncidentCollision.targetId),
+              this.lastPose.joint
+            );
+          } else if (this.activeIncidentCollision.kind === 'hazard' && this.hazards) {
+            const hz = this.hazards
+              .getHazards()
+              .find((h) => h.id === this.activeIncidentCollision!.targetId);
+            if (hz) {
+              hz.state = 'cleared';
+              hz.lateralOffset = 4.0;
+            }
+          }
+        }
+        this.activeIncidentCollision = null;
+        this.collisionImmunityUntilMs = performance.now() + 3000;
+        this.setTemporaryHint('Událost odklizena • 3 s imunita pro bezpečný rozjezd', 2600);
+      },
+      onRestartShift: () => {
+        this.tram.setDerailmentOffset(0, 0);
+        this.activeIncidentCollision = null;
+        if (this.lastShiftSelection) {
+          void this.startLineShift(this.lastShiftSelection);
+        } else {
+          this.mainMenu.setVisible(true);
+        }
+      },
+    });
+
     this.mainMenu = new MainMenu(
       container,
       {
@@ -440,6 +490,7 @@ export class OstravaSceneManager {
         timeOfDay: this.timeOfDay,
         graphicsPreset: this.graphicsPreset,
         selectedTramModel: this.selectedTramModel,
+        realismMode: this.realismMode,
         lineRecords: this.lineRecords,
         savedProgress: extractSavedProgressSummary(savedProgress),
       },
@@ -447,6 +498,9 @@ export class OstravaSceneManager {
         onStartShift: (sel) => {
           this.takeoverSession = null;
           this.selectedTramModel = sel.tramModelId;
+          if (sel.realismMode) {
+            this.realismMode = sel.realismMode;
+          }
           this.applyTramProfile(sel.tramModelId);
           this.exitDispecerMode();
           void this.startLineShift(sel);
@@ -458,6 +512,10 @@ export class OstravaSceneManager {
         },
         onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
         onFinishShift: () => this.openDriverReportCard(),
+        onSelectRealismMode: (mode) => {
+          this.realismMode = mode;
+          this.persistSave();
+        },
         onSelectTimeOfDay: (time) => {
           this.applyAtmosphere(time);
           this.persistSave();
@@ -661,12 +719,18 @@ export class OstravaSceneManager {
       this.activeTramProfile.totalLengthMeters
     );
 
+    this.lastShiftSelection = selection;
     this.activeLineId = selection.lineId;
     this.activeLineNumber = shift.lineNumber;
     this.activeBuseDestination = shift.buseDestination;
     this.cruiseControlActive = false;
     this.cruiseTargetKmh = null;
     this.shiftReportShown = false;
+    this.activeIncidentCollision = null;
+    this.collisionImmunityUntilMs = performance.now() + 2000;
+    this.tram.setDerailmentOffset(0, 0);
+    this.izsTracker = createIzsTrackerState();
+    this.izsWarningActive = false;
     this.shiftStats = {
       distanceMeters: 0,
       lastPos: null,
@@ -891,6 +955,7 @@ export class OstravaSceneManager {
         graphicsPreset: this.graphicsPreset,
         atmosphere: this.atmosphere,
         selectedTramModel: this.selectedTramModel,
+        realismMode: this.realismMode,
       },
     };
     saveGameData(this.getSafeLocalStorage(), data);
@@ -1513,7 +1578,7 @@ export class OstravaSceneManager {
       return;
     }
 
-    const dtPaused = menuOpen || this.driverReportModal.isVisible();
+    const dtPaused = menuOpen || this.driverReportModal.isVisible() || this.incidentModal.isVisible();
     const dt = dtPaused ? 0 : rawDt;
     if (rawDt > 0.001 && rawDt < 0.5) {
       const instantFps = 1 / rawDt;
@@ -1645,7 +1710,7 @@ export class OstravaSceneManager {
         this.aiTraffic.getTrams(),
         pose.joint
       );
-      if (this.aiTrams && !menuOpen) {
+      if (this.aiTrams && !dtPaused) {
         const replies = this.aiTrams.consumeBellReplies();
         if (replies.length > 0) {
           this.audio.playAiTramReplyBell();
@@ -1653,6 +1718,85 @@ export class OstravaSceneManager {
             `Protijedoucí tramvaj linky ${replies[0].lineNumber} pozdravila!`,
             1800
           );
+        }
+      }
+
+      if (!dtPaused) {
+        const izsEval = evaluatePlayerIzsInteraction(
+          pose.joint,
+          this.tramState.speed,
+          this.aiTraffic.getCars(),
+          this.izsTracker
+        );
+        this.izsWarningActive = izsEval.warningActive;
+        if (izsEval.bonusAwarded) {
+          this.shiftStats.izsYieldBonuses++;
+          this.timetable.awardBonusPoints(30);
+          this.setTemporaryHint('Přednost vozidlu IZS (+30 b.)', 2200);
+        } else if (izsEval.violationTriggered) {
+          this.shiftStats.izsViolations++;
+          this.timetable.recordViolation(25, 'Neumožněna přednost vozidlu IZS');
+          this.setTemporaryHint('Přestupek: blokování vozidla IZS (-25 b.)', 3000);
+        }
+
+        // Exact OBB/SAT collision & derailment detection
+        const immunityActive = nowMs < this.collisionImmunityUntilMs;
+        if (!this.incidentModal.isVisible() && Math.abs(this.tramState.speed) > 0.25) {
+          const tramObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
+          const hit = detectTramCollisions(
+            tramObbs,
+            this.aiTraffic.getCars(),
+            this.aiTraffic.getTrams(),
+            this.hazards?.getHazards() ?? [],
+            immunityActive
+          );
+          if (hit) {
+            this.activeIncidentCollision = hit;
+            if (hit.kind === 'hazard') {
+              this.shiftStats.hazardsHit++;
+            }
+            this.shiftStats.collisionsCount++;
+            this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
+            this.controllerNotchIndex = 0;
+            this.cruiseControlActive = false;
+            this.cameraController.triggerShake(0.32, 0.55);
+            this.timetable.recordViolation(40, hit.cause);
+            this.audio.playDoorWarning();
+            this.incidentModal.show({
+              kind: 'collision',
+              title: 'Dopravní nehoda soupravy',
+              cause: hit.cause,
+              fineCzk: hit.fineCzk,
+            });
+          } else if (!immunityActive) {
+            const curveR = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
+            const derailEval = evaluateDerailment(
+              Math.abs(this.tramState.speed) * 3.6,
+              this.tramState.speedLimitKmh,
+              this.tramState.inSwitchOrCurveZone,
+              curveR,
+              this.realismMode
+            );
+            if (derailEval.derailed) {
+              this.shiftStats.derailmentsCount++;
+              this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
+              this.controllerNotchIndex = 0;
+              this.cruiseControlActive = false;
+              this.tram.setDerailmentOffset(0.45, 0.16);
+              this.cameraController.triggerShake(0.38, 0.7);
+              this.timetable.recordViolation(50, derailEval.reason);
+              this.audio.playDoorWarning();
+              this.incidentModal.show({
+                kind: 'derailment',
+                title: 'Vykolejení tramvaje',
+                cause: derailEval.reason,
+                fineCzk: 22000,
+              });
+            } else if (derailEval.warning) {
+              this.cameraController.triggerShake(0.06, 0.12);
+              this.setTemporaryHint(derailEval.reason, 1200);
+            }
+          }
         }
       }
     }
@@ -1954,6 +2098,8 @@ export class OstravaSceneManager {
       mirrorActive: this.sideMirror.isVisible(),
       slowZoneActive: this.slowZoneActive,
       hazardWarningActive: this.hazardWarningActive,
+      izsWarningActive: this.izsWarningActive,
+      realismMode: this.realismMode,
       dispecerTakeover: this.takeoverSession
         ? {
             active: true,
@@ -2050,6 +2196,7 @@ export class OstravaSceneManager {
     this.cameraController.dispose();
     this.hud.dispose();
     this.driverReportModal.dispose();
+    this.incidentModal.dispose();
     this.sideMirror.dispose();
     this.dispecerScreen.dispose();
     this.minimap.dispose();

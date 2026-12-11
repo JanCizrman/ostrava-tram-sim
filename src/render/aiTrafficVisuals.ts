@@ -75,6 +75,11 @@ export class AiTrafficVisualManager {
   private readonly wheelsInst: THREE.InstancedMesh;
   private readonly headlightsInst: THREE.InstancedMesh;
   private readonly brakelightsInst: THREE.InstancedMesh;
+  private readonly blinkersInst: THREE.InstancedMesh;
+  private readonly izsBeaconInst: THREE.InstancedMesh;
+  private readonly izsPointLight: THREE.PointLight;
+  private readonly blinkerMat: THREE.MeshStandardMaterial;
+  private readonly izsBeaconMat: THREE.MeshStandardMaterial;
 
   private readonly tramBodyGeom: THREE.BoxGeometry;
   private readonly tramWindowGeom: THREE.BoxGeometry;
@@ -203,6 +208,23 @@ export class AiTrafficVisualManager {
     this.headlightsInst = makeInst(this.lampGeom, this.headlightMat, MAX_AI_CARS * 2, false, 'ai-car-headlights');
     this.brakelightsInst = makeInst(this.lampGeom, this.brakeInstMat, MAX_AI_CARS * 2, false, 'ai-car-brakelights');
 
+    this.blinkerMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 2.2,
+    });
+    this.izsBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0x3b82f6,
+      emissive: 0x2563eb,
+      emissiveIntensity: 3.4,
+    });
+    const beaconGeom = new THREE.BoxGeometry(0.46, 0.16, 0.24);
+    this.blinkersInst = makeInst(this.lampGeom, this.blinkerMat, MAX_AI_CARS * 2, false, 'ai-car-blinkers');
+    this.izsBeaconInst = makeInst(beaconGeom, this.izsBeaconMat, 8, false, 'ai-izs-beacons');
+
+    this.izsPointLight = new THREE.PointLight(0x3b82f6, 0, 26, 1.6);
+    this.group.add(this.izsPointLight);
+
     this.tramBodyGeom = new THREE.BoxGeometry(2.44, 2.5, 10.7);
     this.tramWindowGeom = new THREE.BoxGeometry(2.47, 1.05, 10.5);
     this.tramRoofGeom = new THREE.BoxGeometry(2.3, 0.18, 10.5);
@@ -220,9 +242,12 @@ export class AiTrafficVisualManager {
       this.dpoBusStripeMat,
       this.dpoBusBuseMat,
       this.darkMaskMat,
-      this.roofMat
+      this.roofMat,
+      this.blinkerMat,
+      this.izsBeaconMat
     );
     this.geometries.push(
+      beaconGeom,
       sedanBodyGeom,
       sedanCabinGeom,
       vanBodyGeom,
@@ -414,14 +439,19 @@ export class AiTrafficVisualManager {
   }
 
   sync(cars: readonly AiCarState[], trams: readonly AiTramState[], playerCenter?: Vec2): void {
-    const brakeColorOn = new THREE.Color(0xff4444);
+    const brakeColorOn = new THREE.Color(2.4, 0.25, 0.25);
     const brakeColorDim = new THREE.Color(0x551111);
+    const nowPhase = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
+    const blinkerPhaseOn = Math.floor(nowPhase * 2.8) % 2 === 0;
 
     let sedanCount = 0;
     let vanCount = 0;
     let busCount = 0;
     let wheelIdx = 0;
     let lampIdx = 0;
+    let blinkerIdx = 0;
+    let beaconIdx = 0;
+    let activeIzsLightCar: AiCarState | null = null;
 
     for (const car of cars) {
       const visible = playerCenter
@@ -487,6 +517,33 @@ export class AiTrafficVisualManager {
           this.brakelightsInst.setColorAt(idx, brakeCol);
         }
       }
+
+      if (blinkerPhaseOn && car.blinker && car.blinker !== 'none' && blinkerIdx + 2 <= MAX_AI_CARS * 2) {
+        // In Three.js rotation.y = heading: local -X is right, +X is left
+        const bx = car.blinker === 'right' ? -(width * 0.42) : width * 0.42;
+        const by = car.kind === 'bus' ? 0.85 : 0.66;
+        this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, halfL + 0.025);
+        this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, -halfL - 0.025);
+      }
+
+      if (car.isEmergency && beaconIdx + 1 <= 8) {
+        const roofY = car.kind === 'van' ? 2.04 : 1.62;
+        const flashOn = Math.floor((car.sirenPhase ?? 0) * 3.2) % 2 === 0;
+        if (flashOn) {
+          this.setCarPart(this.izsBeaconInst, beaconIdx++, 0, roofY, 0.25);
+        }
+        if (!activeIzsLightCar) {
+          activeIzsLightCar = car;
+        }
+      }
+    }
+
+    if (activeIzsLightCar) {
+      const flashOn = Math.floor((activeIzsLightCar.sirenPhase ?? 0) * 3.2) % 2 === 0;
+      this.izsPointLight.position.set(activeIzsLightCar.x, 2.3, activeIzsLightCar.z);
+      this.izsPointLight.intensity = flashOn ? 4.2 + this.nightFactor * 5.0 : 0.4;
+    } else {
+      this.izsPointLight.intensity = 0;
     }
 
     const finalize = (inst: THREE.InstancedMesh, count: number): void => {
@@ -507,6 +564,8 @@ export class AiTrafficVisualManager {
     finalize(this.wheelsInst, wheelIdx);
     finalize(this.headlightsInst, lampIdx);
     finalize(this.brakelightsInst, lampIdx);
+    finalize(this.blinkersInst, blinkerIdx);
+    finalize(this.izsBeaconInst, beaconIdx);
 
     for (const tram of trams) {
       let entry = this.tramEntries.get(tram.id);

@@ -5,6 +5,8 @@ import type { RoadLike, RoadSignalApproach, TrafficSignalManager } from './traff
 
 export type AiCarKind = 'sedan' | 'hatchback' | 'van' | 'bus';
 export type AiTramModelId = 't3_solo' | 'vario_lf' | 'stadler_nova';
+export type AiBlinkerState = 'none' | 'left' | 'right';
+export type EmergencyVehicleKind = 'ambulance' | 'police';
 
 export interface AiVehicleDimensions {
   readonly width: number;
@@ -35,6 +37,10 @@ export interface AiCarState {
   z: number;
   heading: number;
   braking: boolean;
+  blinker?: AiBlinkerState;
+  isEmergency?: boolean;
+  emergencyKind?: EmergencyVehicleKind | null;
+  sirenPhase?: number;
 }
 
 export interface AiTramState {
@@ -124,6 +130,152 @@ function getRoadHalfWidthLocal(highway: string): number {
     default:
       return 2.6;
   }
+}
+
+/**
+ * Intelligent Driver Model (IDM) longitudinal acceleration for smooth car-following
+ * and realistic red-light queues without vehicle overlap.
+ */
+export function computeIdmAcceleration(
+  vMs: number,
+  desiredSpeedMs: number,
+  gapMeters: number,
+  deltaVMs: number,
+  params: {
+    readonly maxAccel?: number;
+    readonly comfortableDecel?: number;
+    readonly minGapMeters?: number;
+    readonly headwaySec?: number;
+  } = {}
+): number {
+  const aMax = params.maxAccel ?? 2.3;
+  const b = params.comfortableDecel ?? 3.2;
+  const s0 = params.minGapMeters ?? 3.0;
+  const T = params.headwaySec ?? 1.45;
+  const v0 = Math.max(0.5, desiredSpeedMs);
+  const v = Math.max(0, vMs);
+  const s = Math.max(0.25, gapMeters);
+
+  const sStar = s0 + Math.max(0, v * T + (v * deltaVMs) / (2 * Math.sqrt(aMax * b)));
+  const freeTerm = 1 - Math.pow(v / v0, 4);
+  const intTerm = Math.pow(sStar / s, 2);
+  return Math.max(-6.5, Math.min(aMax, aMax * (freeTerm - intTerm)));
+}
+
+export interface IzsTrackerState {
+  activeCarId: number | null;
+  wasYieldingClose: boolean;
+  lastDistanceMeters: number | null;
+  readonly resolvedCarIds: Set<number>;
+}
+
+export function createIzsTrackerState(): IzsTrackerState {
+  return {
+    activeCarId: null,
+    wasYieldingClose: false,
+    lastDistanceMeters: null,
+    resolvedCarIds: new Set<number>(),
+  };
+}
+
+export interface PlayerIzsEvaluation {
+  readonly warningActive: boolean;
+  readonly emergencyCar: AiCarState | null;
+  readonly distanceMeters: number | null;
+  readonly radialVelocityMs: number;
+  readonly bonusAwarded: boolean;
+  readonly violationTriggered: boolean;
+}
+
+export function evaluatePlayerIzsInteraction(
+  playerPos: Vec2,
+  playerSpeedMs: number,
+  cars: readonly AiCarState[],
+  tracker: IzsTrackerState
+): PlayerIzsEvaluation {
+  let nearest: AiCarState | null = null;
+  let nearestDist = Infinity;
+  for (const c of cars) {
+    if (!c.isEmergency) continue;
+    const d = Math.hypot(c.x - playerPos.x, c.z - playerPos.z);
+    if (d < nearestDist) {
+      nearestDist = d;
+      nearest = c;
+    }
+  }
+
+  if (!nearest || nearestDist > 75) {
+    let bonusAwarded = false;
+    if (
+      tracker.activeCarId !== null &&
+      tracker.wasYieldingClose &&
+      !tracker.resolvedCarIds.has(tracker.activeCarId)
+    ) {
+      tracker.resolvedCarIds.add(tracker.activeCarId);
+      bonusAwarded = true;
+    }
+    tracker.activeCarId = null;
+    tracker.wasYieldingClose = false;
+    tracker.lastDistanceMeters = null;
+    return {
+      warningActive: false,
+      emergencyCar: null,
+      distanceMeters: null,
+      radialVelocityMs: 0,
+      bonusAwarded,
+      violationTriggered: false,
+    };
+  }
+
+  if (tracker.activeCarId !== nearest.id) {
+    tracker.activeCarId = nearest.id;
+    tracker.wasYieldingClose = false;
+    tracker.lastDistanceMeters = nearestDist;
+  }
+
+  const dx = playerPos.x - nearest.x;
+  const dz = playerPos.z - nearest.z;
+  const len = Math.hypot(dx, dz) || 1;
+  const dirToPlayerX = dx / len;
+  const dirToPlayerZ = dz / len;
+  const carVx = Math.sin(nearest.heading) * nearest.speedMs;
+  const carVz = Math.cos(nearest.heading) * nearest.speedMs;
+  const radialVelocityMs = -(carVx * dirToPlayerX + carVz * dirToPlayerZ);
+
+  const playerKmh = Math.abs(playerSpeedMs) * 3.6;
+  let bonusAwarded = false;
+  let violationTriggered = false;
+
+  if (nearestDist <= 42 && playerKmh <= 20) {
+    tracker.wasYieldingClose = true;
+  } else if (
+    nearestDist <= 10 &&
+    playerKmh > 25 &&
+    !tracker.resolvedCarIds.has(nearest.id)
+  ) {
+    tracker.resolvedCarIds.add(nearest.id);
+    violationTriggered = true;
+  }
+
+  if (
+    nearestDist >= 52 &&
+    tracker.wasYieldingClose &&
+    !tracker.resolvedCarIds.has(nearest.id)
+  ) {
+    tracker.resolvedCarIds.add(nearest.id);
+    bonusAwarded = true;
+  }
+
+  tracker.lastDistanceMeters = nearestDist;
+
+  return {
+    warningActive: nearestDist <= 65 && !tracker.resolvedCarIds.has(nearest.id),
+    emergencyCar: nearest,
+    distanceMeters: nearestDist,
+    radialVelocityMs,
+    bonusAwarded,
+    violationTriggered,
+  };
 }
 
 /**
@@ -637,25 +789,47 @@ export class AiTrafficManager {
       const lane = usable[(i * 3) % usable.length];
       const dist = ((i * 29) % Math.max(10, Math.floor(lane.totalLength - 16))) + 8;
       const sample = sampleLane(lane, dist);
-      const kind = this.pickKindForLane(kinds[i % kinds.length], lane);
-      const maxSpeedMs =
-        lane.highway === 'primary' || lane.highway === 'secondary' ? 12.5 : 9.8;
+      const isEmergency = i === 0 && this.targetCarCount >= 6;
+      const emergencyKind: EmergencyVehicleKind | null = isEmergency
+        ? 'ambulance'
+        : null;
+      const kind = isEmergency
+        ? lane.allowsWideVehicles
+          ? 'van'
+          : 'sedan'
+        : this.pickKindForLane(kinds[i % kinds.length], lane);
+      const maxSpeedMs = isEmergency
+        ? 14.8
+        : lane.highway === 'primary' || lane.highway === 'secondary'
+          ? 12.5
+          : 9.8;
 
       this.cars.push({
         id: i + 1,
         roadId: lane.roadId,
         laneId: lane.laneId,
         kind,
-        colorHex: CAR_COLORS[i % CAR_COLORS.length],
+        colorHex: isEmergency ? 0xf8fafc : CAR_COLORS[i % CAR_COLORS.length],
         direction: lane.direction,
         distanceAlongRoad: dist,
         speedMs: maxSpeedMs * 0.65,
-        maxSpeedMs: kind === 'bus' ? Math.min(maxSpeedMs, 10.5) : maxSpeedMs,
+        maxSpeedMs: kind === 'bus' && !isEmergency ? Math.min(maxSpeedMs, 10.5) : maxSpeedMs,
         x: sample.x,
         z: sample.z,
         heading: sample.heading,
         braking: false,
+        blinker: 'none',
+        isEmergency,
+        emergencyKind,
+        sirenPhase: 0,
       });
+    }
+  }
+
+  clearCarFromAccident(carId: number, playerPos: Vec2): void {
+    const car = this.cars.find((c) => c.id === carId);
+    if (car) {
+      this.relocateCarNearPlayer(car, playerPos, car.id * 37 + 19);
     }
   }
 
@@ -983,8 +1157,10 @@ export class AiTrafficManager {
         }
       }
 
-      // Lead car ahead
+      // Lead car ahead + IDM gap/relative speed
       let leadCarDist: number | null = null;
+      let leadCarSpeedMs = car.maxSpeedMs;
+      let leadCarHalfLen = 2.1;
       for (let j = 0; j < this.cars.length; j++) {
         if (i === j) continue;
         const other = this.cars[j];
@@ -992,19 +1168,62 @@ export class AiTrafficManager {
         const dz = other.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
         const lat = Math.abs(dx * -fwdZ + dz * fwdX);
-        if (along > 0 && along <= 22 && lat <= 2.3) {
-          leadCarDist = leadCarDist === null ? along : Math.min(leadCarDist, along);
+        if (along > 0 && along <= 26 && lat <= 2.3) {
+          if (leadCarDist === null || along < leadCarDist) {
+            leadCarDist = along;
+            leadCarSpeedMs = other.speedMs;
+            leadCarHalfLen = AI_VEHICLE_SPECS[other.kind].length * 0.5;
+          }
         }
       }
 
-      const targetSpeed = computeAiCarTargetSpeed({
-        maxSpeedMs: car.maxSpeedMs,
-        distanceToRedLightMeters: redLightDist,
-        distanceToTramMeters: tramDist,
-        distanceToLeadCarMeters: leadCarDist,
-      });
+      // Non-emergency cars yield when an IZS vehicle approaches nearby
+      let yieldForIzs = false;
+      if (!car.isEmergency) {
+        for (const other of this.cars) {
+          if (!other.isEmergency) continue;
+          const d = Math.hypot(other.x - car.x, other.z - car.z);
+          if (d <= 26) {
+            yieldForIzs = true;
+            break;
+          }
+        }
+      }
 
-      if (targetSpeed > car.speedMs) {
+      // Approaching lane end / turn -> activate directional blinker
+      car.blinker =
+        car.distanceAlongRoad >= lane.totalLength - 32
+          ? lane.direction === 1
+            ? 'right'
+            : 'left'
+          : 'none';
+      if (car.isEmergency) {
+        car.sirenPhase = ((car.sirenPhase ?? 0) + clampedDt * 2.8) % 1000;
+      }
+
+      const targetSpeed = yieldForIzs
+        ? 0
+        : computeAiCarTargetSpeed({
+            maxSpeedMs: car.maxSpeedMs,
+            distanceToRedLightMeters: car.isEmergency && redLightDist !== null && redLightDist > 6 ? null : redLightDist,
+            distanceToTramMeters: tramDist,
+            distanceToLeadCarMeters: leadCarDist,
+          });
+
+      if (leadCarDist !== null && !yieldForIzs) {
+        const netGap = Math.max(
+          0.3,
+          leadCarDist - AI_VEHICLE_SPECS[car.kind].length * 0.5 - leadCarHalfLen
+        );
+        const idmAccel = computeIdmAcceleration(
+          car.speedMs,
+          targetSpeed,
+          netGap,
+          car.speedMs - leadCarSpeedMs
+        );
+        car.speedMs = Math.max(0, Math.min(targetSpeed, car.speedMs + idmAccel * clampedDt));
+        car.braking = idmAccel < -0.65 || car.speedMs === 0;
+      } else if (targetSpeed > car.speedMs) {
         car.speedMs = Math.min(targetSpeed, car.speedMs + 2.6 * clampedDt);
         car.braking = false;
       } else {
