@@ -54,6 +54,16 @@ export function computeCurveSquealGain(speedMs: number, curveRadiusMeters: numbe
   return Math.min(0.22, sharpness * speedScale * 0.22);
 }
 
+/**
+ * Pure acoustic Doppler frequency shift for approaching/receding IZS emergency sirens.
+ */
+export function computeDopplerFrequencyHz(baseFreqHz: number, radialVelocityMs: number): number {
+  const speedOfSound = 343;
+  const clampedRadial = Math.max(-55, Math.min(55, radialVelocityMs));
+  // Positive radialVelocityMs = approaching -> higher pitch
+  return baseFreqHz * (speedOfSound / (speedOfSound - clampedRadial));
+}
+
 interface GlobalAudioLike {
   AudioContext?: typeof AudioContext;
   webkitAudioContext?: typeof AudioContext;
@@ -83,6 +93,11 @@ export class TramAudioEngine {
   private rumbleGain: GainNode | null = null;
   private squealOsc: OscillatorNode | null = null;
   private squealGain: GainNode | null = null;
+  private sandGain: GainNode | null = null;
+  private slipOsc: OscillatorNode | null = null;
+  private slipGain: GainNode | null = null;
+  private sirenOsc: OscillatorNode | null = null;
+  private sirenGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
   private vehiclePitchMultiplier = 1.0;
@@ -291,6 +306,55 @@ export class TramAudioEngine {
 
     this.squealOsc = squealOsc;
     this.squealGain = squealGain;
+
+    // 4. Continuous sand hiss loop
+    if (this.noiseBuffer) {
+      const sandSrc = ctx.createBufferSource();
+      sandSrc.buffer = this.noiseBuffer;
+      sandSrc.loop = true;
+
+      const sandFilter = ctx.createBiquadFilter();
+      sandFilter.type = 'highpass';
+      sandFilter.frequency.value = 1800;
+
+      const sandGain = ctx.createGain();
+      sandGain.gain.value = 0;
+
+      sandSrc.connect(sandFilter);
+      sandFilter.connect(sandGain);
+      sandGain.connect(master);
+      sandSrc.start();
+      this.sandGain = sandGain;
+    }
+
+    // 5. Wheel slip chatter oscillator
+    const slipOsc = ctx.createOscillator();
+    slipOsc.type = 'sawtooth';
+    slipOsc.frequency.value = 390;
+    const slipFilter = ctx.createBiquadFilter();
+    slipFilter.type = 'bandpass';
+    slipFilter.frequency.value = 720;
+    slipFilter.Q.value = 3.2;
+    const slipGain = ctx.createGain();
+    slipGain.gain.value = 0;
+    slipOsc.connect(slipFilter);
+    slipFilter.connect(slipGain);
+    slipGain.connect(master);
+    slipOsc.start();
+    this.slipOsc = slipOsc;
+    this.slipGain = slipGain;
+
+    // 6. Two-tone IZS siren oscillator (Doppler modulated)
+    const sirenOsc = ctx.createOscillator();
+    sirenOsc.type = 'triangle';
+    sirenOsc.frequency.value = 660;
+    const sirenGain = ctx.createGain();
+    sirenGain.gain.value = 0;
+    sirenOsc.connect(sirenGain);
+    sirenGain.connect(master);
+    sirenOsc.start();
+    this.sirenOsc = sirenOsc;
+    this.sirenGain = sirenGain;
   }
 
   /**
@@ -414,6 +478,153 @@ export class TramAudioEngine {
       src.stop(now + 0.11);
     } catch {
       // Ignore Web Audio scheduling errors
+    }
+  }
+
+  /**
+   * Heavy metallic thud + crunch when a collision occurs.
+   */
+  playCollisionImpact(): void {
+    if (this.disposed || this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master) return;
+
+    try {
+      const now = ctx.currentTime;
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'triangle';
+      thud.frequency.setValueAtTime(115, now);
+      thud.frequency.exponentialRampToValueAtTime(32, now + 0.35);
+      thudGain.gain.setValueAtTime(0.65, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      thud.connect(thudGain);
+      thudGain.connect(master);
+      thud.start(now);
+      thud.stop(now + 0.4);
+
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(1400, now);
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.5, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+        src.connect(filt);
+        filt.connect(nGain);
+        nGain.connect(master);
+        src.start(now);
+        src.stop(now + 0.46);
+      }
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  /**
+   * Sharp electromagnetic metallic rail-clamp clank on magnetic track brake activation.
+   */
+  playMagneticBrakeClamp(): void {
+    if (this.disposed || this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master) return;
+
+    try {
+      const now = ctx.currentTime;
+      for (const freq of [140, 520, 1280]) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.14);
+        gain.gain.setValueAtTime(0.24, now);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.15);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.16);
+      }
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  /**
+   * Crisp cab relay click-clack synchronized with tram turn indicators.
+   */
+  playBlinkerTick(highEdge = true): void {
+    if (this.disposed || this.muted) return;
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || ctx.state !== 'running') return;
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(highEdge ? 1480 : 1120, now);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.025);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.03);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  setSandHissActive(active: boolean): void {
+    if (!this.ctx || !this.sandGain || this.ctx.state !== 'running') return;
+    try {
+      const target = !this.muted && active ? 0.16 : 0;
+      this.sandGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.04);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  setWheelSlipActive(active: boolean): void {
+    if (!this.ctx || !this.slipGain || !this.slipOsc || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      const target = !this.muted && active ? 0.14 : 0;
+      if (active) {
+        const wobble = 360 + Math.sin(now * 28) * 85;
+        this.slipOsc.frequency.setTargetAtTime(wobble, now, 0.03);
+      }
+      this.slipGain.gain.setTargetAtTime(target, now, 0.04);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  updateIzsSiren(
+    distanceMeters: number | null,
+    radialVelocityMs: number,
+    active: boolean
+  ): void {
+    if (!this.ctx || !this.sirenGain || !this.sirenOsc || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      if (!active || this.muted || distanceMeters === null || distanceMeters > 90) {
+        this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
+        return;
+      }
+      const baseHz = Math.floor(now * 2.2) % 2 === 0 ? 660 : 880;
+      const dopplerHz = computeDopplerFrequencyHz(baseHz, radialVelocityMs);
+      const atten = Math.max(0, Math.min(1, 1 - distanceMeters / 90));
+      this.sirenOsc.frequency.setTargetAtTime(dopplerHz, now, 0.03);
+      this.sirenGain.gain.setTargetAtTime(atten * atten * 0.22, now, 0.06);
+    } catch {
+      // Ignore Web Audio errors
     }
   }
 
@@ -735,6 +946,8 @@ export class TramAudioEngine {
       this.tractionOscA?.stop();
       this.tractionOscB?.stop();
       this.squealOsc?.stop();
+      this.slipOsc?.stop();
+      this.sirenOsc?.stop();
       if (this.ctx) {
         void this.ctx.close().catch(() => {});
       }

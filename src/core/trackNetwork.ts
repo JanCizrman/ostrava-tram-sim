@@ -118,6 +118,10 @@ export interface NetworkTramState {
   readonly magneticBrakeActive: boolean;
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
+  readonly wheelSlipActive?: boolean;
+  readonly sandLevel01?: number;
+  readonly sandingActive?: boolean;
+  readonly collisionAverted?: boolean;
 }
 
 export interface RouteStopDistance {
@@ -149,6 +153,10 @@ export function createInitialNetworkTramState(
     magneticBrakeActive: false,
     braking: false,
     emergencyBrake: false,
+    wheelSlipActive: false,
+    sandLevel01: 1.0,
+    sandingActive: false,
+    collisionAverted: false,
   };
 }
 
@@ -1561,7 +1569,8 @@ export class TrackNetwork {
       cfg,
       state.controller,
       state.acceleration,
-      state.comfort
+      state.comfort,
+      state.sandLevel01 ?? 1.0
     );
     let speed = motion.speed;
     let delta = speed * clampedDt;
@@ -1616,6 +1625,10 @@ export class TrackNetwork {
       magneticBrakeActive: motion.magneticBrakeActive,
       braking: motion.braking,
       emergencyBrake: motion.emergencyBrake,
+      wheelSlipActive: motion.wheelSlipActive,
+      sandLevel01: motion.sandLevel01,
+      sandingActive: motion.sandingActive,
+      collisionAverted: motion.collisionAverted,
     };
   }
 

@@ -76,6 +76,10 @@ export interface TramState {
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
   readonly cruiseActive?: boolean;
+  readonly wheelSlipActive?: boolean;
+  readonly sandLevel01?: number;
+  readonly sandingActive?: boolean;
+  readonly collisionAverted?: boolean;
 }
 
 export interface TramControls {
@@ -92,6 +96,9 @@ export interface TramControls {
   readonly inSwitchOrCurveZone?: boolean;
   readonly suppressOverspeedPenalty?: boolean;
   readonly adhesionMultiplier?: number;
+  readonly sandingActive?: boolean;
+  readonly weatherWetOrSnow?: boolean;
+  readonly collisionImminentWithin25m?: boolean;
 }
 
 export interface TramConfig {
@@ -179,6 +186,9 @@ export function createInitialTramState(
     magneticBrakeActive: false,
     braking: false,
     emergencyBrake: false,
+    wheelSlipActive: false,
+    sandLevel01: 1.0,
+    sandingActive: false,
   };
 }
 
@@ -196,6 +206,10 @@ export interface TramMotionStep {
   readonly braking: boolean;
   readonly emergencyBrake: boolean;
   readonly cruiseActive?: boolean;
+  readonly wheelSlipActive: boolean;
+  readonly sandLevel01: number;
+  readonly sandingActive: boolean;
+  readonly collisionAverted: boolean;
 }
 
 export function computeCruiseControllerTarget(
@@ -222,7 +236,8 @@ export function stepTramSpeed(
   cfg: TramConfig,
   prevController = 0,
   prevAcceleration = 0,
-  prevComfort = 100
+  prevComfort = 100,
+  prevSandLevel01 = 1.0
 ): TramMotionStep {
   if (clampedDt <= 0) {
     return {
@@ -240,6 +255,10 @@ export function stepTramSpeed(
         controls.speedLimitKmh ??
         (controls.inSwitchOrCurveZone ? cfg.switchCurveSpeedLimitKmh : cfg.standardSpeedLimitKmh),
       comfort: prevComfort,
+      wheelSlipActive: false,
+      sandLevel01: prevSandLevel01,
+      sandingActive: false,
+      collisionAverted: false,
     };
   }
 
@@ -338,8 +357,26 @@ export function stepTramSpeed(
     }
   }
 
-  // 2. Compute longitudinal forces & mass inertia (F = m * a), modulated by rail adhesion
-  const adhesion = Math.max(0.35, Math.min(1.0, controls.adhesionMultiplier ?? 1.0));
+  // 2. Compute longitudinal forces & mass inertia (F = m * a), modulated by rail adhesion, slip & sanding
+  let sandLevel01 = Math.max(0, Math.min(1, prevSandLevel01));
+  const wantSand = Boolean(controls.sandingActive) || (emergency && Math.abs(speed) > 0.25);
+  const sandingActive = wantSand && sandLevel01 > 0;
+  if (sandingActive) {
+    sandLevel01 = Math.max(0, sandLevel01 - 0.055 * clampedDt);
+  }
+
+  let adhesion = Math.max(0.35, Math.min(1.0, controls.adhesionMultiplier ?? 1.0));
+  const wetOrLowAdhesion = Boolean(controls.weatherWetOrSnow) || adhesion < 0.88;
+  const heavyDemand =
+    Math.abs(controller) >= 0.7 && (Math.abs(speed) > 0.3 || controller >= 0.7);
+  const wheelSlipActive = wetOrLowAdhesion && heavyDemand && !sandingActive && !emergency;
+
+  if (sandingActive) {
+    adhesion = Math.max(adhesion, 0.94);
+  } else if (wheelSlipActive) {
+    adhesion = Math.max(0.28, adhesion * 0.56);
+  }
+
   const effectiveTractionForceN = cfg.maxTractionForceN * (0.25 + 0.75 * adhesion);
   const effectiveServiceBrakeForceN = cfg.maxServiceBrakeForceN * adhesion;
   const effectiveMagBrakeForceN = cfg.magneticTrackBrakeForceN * (0.85 + 0.15 * adhesion);
@@ -459,15 +496,20 @@ export function stepTramSpeed(
   const rawOverspeed = speedKmh > speedLimitKmh + 1.0;
   const overspeed = controls.suppressOverspeedPenalty ? false : rawOverspeed;
 
+  const collisionAverted =
+    magneticBrakeActive &&
+    Boolean(controls.collisionImminentWithin25m) &&
+    Math.abs(currentSpeed) > 0.6;
+
   let comfort = prevComfort;
   if (overspeed) {
     const excess = speedKmh - speedLimitKmh;
     const rate = speedLimitKmh <= 15 ? 1.8 + excess * 0.45 : 0.8 + excess * 0.25;
     comfort -= rate * clampedDt;
   }
-  if (magneticBrakeActive && Math.abs(currentSpeed) > 1.0) {
+  if (magneticBrakeActive && Math.abs(currentSpeed) > 1.0 && !collisionAverted) {
     comfort -= 9.0 * clampedDt;
-  } else if (jerk > 4.5 && Math.abs(currentSpeed) > 0.5) {
+  } else if (jerk > 4.5 && Math.abs(currentSpeed) > 0.5 && !collisionAverted) {
     comfort -= Math.min(4.0, (jerk - 4.5) * 0.6) * clampedDt;
   } else if (!overspeed && !magneticBrakeActive && jerk < 2.0 && Math.abs(speed) > 0.5) {
     comfort += 0.35 * clampedDt;
@@ -488,6 +530,10 @@ export function stepTramSpeed(
     braking,
     emergencyBrake: emergency,
     cruiseActive,
+    wheelSlipActive,
+    sandLevel01,
+    sandingActive,
+    collisionAverted,
   };
 }
 
@@ -511,7 +557,8 @@ export function stepTramPhysics(
     cfg,
     state.controller,
     state.acceleration,
-    state.comfort
+    state.comfort,
+    state.sandLevel01 ?? 1.0
   );
   let speed = motion.speed;
 
@@ -546,6 +593,11 @@ export function stepTramPhysics(
     magneticBrakeActive: motion.magneticBrakeActive,
     braking: motion.braking,
     emergencyBrake: motion.emergencyBrake,
+    cruiseActive: motion.cruiseActive,
+    wheelSlipActive: motion.wheelSlipActive,
+    sandLevel01: motion.sandLevel01,
+    sandingActive: motion.sandingActive,
+    collisionAverted: motion.collisionAverted,
   };
 }
 

@@ -21,6 +21,10 @@ export interface CabInstrumentState {
   readonly braking?: boolean;
   readonly switchAhead?: boolean;
   readonly slipperyRails?: boolean;
+  readonly wheelSlipActive?: boolean;
+  readonly sandingActive?: boolean;
+  readonly blinkerState?: 'none' | 'left' | 'right' | 'hazard';
+  readonly blinkerPhaseOn?: boolean;
   readonly nextStopName?: string | null;
   readonly upcomingSignal: UpcomingTramSignal | null;
 }
@@ -116,6 +120,13 @@ export class StadlerTangoNF2 {
 
   private readonly headlightMat: THREE.MeshStandardMaterial;
   private readonly taillightMat: THREE.MeshStandardMaterial;
+  private readonly leftBlinkerMat: THREE.MeshStandardMaterial;
+  private readonly rightBlinkerMat: THREE.MeshStandardMaterial;
+  private readonly sandDustPoints: THREE.Points;
+  private readonly sandDustGeom: THREE.BufferGeometry;
+  private readonly sandDustMat: THREE.PointsMaterial;
+  private readonly sandDustPos = new Float32Array(18 * 3);
+  private sandDustPhase = 0;
   private readonly spotLight: THREE.SpotLight;
   private readonly spotTarget = new THREE.Object3D();
   private readonly beamCones: THREE.Mesh[] = [];
@@ -225,6 +236,29 @@ export class StadlerTangoNF2 {
       emissive: 0xdc2626,
       emissiveIntensity: 1.3,
     });
+    this.leftBlinkerMat = new THREE.MeshStandardMaterial({
+      color: 0x451a03,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0,
+      roughness: 0.3,
+    });
+    this.rightBlinkerMat = new THREE.MeshStandardMaterial({
+      color: 0x451a03,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0,
+      roughness: 0.3,
+    });
+    this.sandDustGeom = new THREE.BufferGeometry();
+    this.sandDustGeom.setAttribute('position', new THREE.BufferAttribute(this.sandDustPos, 3));
+    this.sandDustMat = new THREE.PointsMaterial({
+      color: 0xe7d3a3,
+      size: 0.24,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.sandDustPoints = new THREE.Points(this.sandDustGeom, this.sandDustMat);
+    this.sandDustPoints.frustumCulled = false;
     const mirrorGlassMat = new THREE.MeshStandardMaterial({
       color: 0xdbeafe,
       roughness: 0.04,
@@ -524,6 +558,26 @@ export class StadlerTangoNF2 {
       );
       sec.add(new THREE.Mesh(mergeBatch(lampGeoms), lampMat));
 
+      // Exterior amber blinkers (local +X = left, -X = right)
+      const leftBlinkGeom = makeTransformedBox(
+        0.18,
+        0.12,
+        0.09,
+        1.06,
+        0.96,
+        dir * (length * 0.5 + 0.98)
+      );
+      const rightBlinkGeom = makeTransformedBox(
+        0.18,
+        0.12,
+        0.09,
+        -1.06,
+        0.96,
+        dir * (length * 0.5 + 0.98)
+      );
+      sec.add(new THREE.Mesh(leftBlinkGeom, this.leftBlinkerMat));
+      sec.add(new THREE.Mesh(rightBlinkGeom, this.rightBlinkerMat));
+
       if (isFront) {
         const coneGeoms = [-0.82, 0.82].map((lx) => {
           const coneGeom = new THREE.ConeGeometry(2.6, 28, 12, 1, true);
@@ -634,6 +688,7 @@ export class StadlerTangoNF2 {
 
     this.frontSection.add(this.spotLight);
     this.frontSection.add(this.spotTarget);
+    this.frontSection.add(this.sandDustPoints);
     this.spotLight.target = this.spotTarget;
 
     const bellows = new THREE.Mesh(new THREE.BoxGeometry(2.15, 2.45, 1.8), darkMask);
@@ -912,11 +967,35 @@ export class StadlerTangoNF2 {
       154
     );
 
-    if (state.slipperyRails) {
+    if (state.wheelSlipActive) {
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(168, 165, 68, 18);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('SKLUZ', 202, 174);
+    } else if (state.sandingActive) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.fillText('PÍSEK', 168, 174);
+    } else if (state.slipperyRails) {
       ctx.fillStyle = '#fbbf24';
       ctx.font = 'bold 13px system-ui, sans-serif';
       ctx.fillText('KLUZKÉ KOLEJE', 168, 174);
     }
+
+    const blinkLeftOn =
+      Boolean(state.blinkerPhaseOn) &&
+      (state.blinkerState === 'left' || state.blinkerState === 'hazard');
+    const blinkRightOn =
+      Boolean(state.blinkerPhaseOn) &&
+      (state.blinkerState === 'right' || state.blinkerState === 'hazard');
+    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = blinkLeftOn ? '#4ade80' : '#1e293b';
+    ctx.fillText('◀', 260, 173);
+    ctx.fillStyle = blinkRightOn ? '#4ade80' : '#1e293b';
+    ctx.fillText('▶', 292, 173);
 
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(344, 18, 148, 156);
@@ -1076,6 +1155,36 @@ export class StadlerTangoNF2 {
 
   setDoorsOpen(open: boolean): void {
     this.updateDoors(0, open ? 'open' : 'closed', true);
+  }
+
+  updateCrisisEffects(
+    dt: number,
+    sandingActive: boolean,
+    blinkerState: 'none' | 'left' | 'right' | 'hazard',
+    blinkerPhaseOn: boolean
+  ): void {
+    const leftOn = blinkerPhaseOn && (blinkerState === 'left' || blinkerState === 'hazard');
+    const rightOn = blinkerPhaseOn && (blinkerState === 'right' || blinkerState === 'hazard');
+    this.leftBlinkerMat.emissiveIntensity = leftOn ? 3.2 : 0;
+    this.leftBlinkerMat.color.setHex(leftOn ? 0xfbbf24 : 0x451a03);
+    this.rightBlinkerMat.emissiveIntensity = rightOn ? 3.2 : 0;
+    this.rightBlinkerMat.color.setHex(rightOn ? 0xfbbf24 : 0x451a03);
+
+    if (sandingActive) {
+      this.sandDustPhase += Math.max(0.001, dt) * 18;
+      this.sandDustMat.opacity = 0.72;
+      for (let i = 0; i < 18; i++) {
+        const i3 = i * 3;
+        const side = i % 2 === 0 ? -0.72 : 0.72;
+        const life = (this.sandDustPhase + i * 0.37) % 1;
+        this.sandDustPos[i3] = side + Math.sin(i * 3.1 + life * 6) * 0.14;
+        this.sandDustPos[i3 + 1] = 0.14 + life * 0.28;
+        this.sandDustPos[i3 + 2] = 3.6 - life * 1.4;
+      }
+      this.sandDustGeom.attributes.position.needsUpdate = true;
+    } else {
+      this.sandDustMat.opacity = 0;
+    }
   }
 
   setTramProfile(modelId: TramModelId): void {

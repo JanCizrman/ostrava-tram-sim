@@ -233,6 +233,14 @@ export class OstravaSceneManager {
   private activeIncidentCollision: CollisionEvent | null = null;
   private izsTracker = createIzsTrackerState();
   private izsWarningActive = false;
+  private sandingHeld = false;
+  private sandingBurstUntilMs = 0;
+  private blinkerState: 'none' | 'left' | 'right' | 'hazard' = 'none';
+  private blinkerTimerSec = 0;
+  private lastBlinkerPhaseOn = false;
+  private readonly awardedBlinkerSwitchIds = new Set<string>();
+  private lastTrackedSwitchId: string | null = null;
+  private avertedNoticeShownForBrake = false;
 
   private tramState!: NetworkTramState;
   private lastPose: ArticulatedPose | null = null;
@@ -415,6 +423,12 @@ export class OstravaSceneManager {
       onToggleDevOverlay: () => this.toggleDevOverlay(),
       onToggleMirror: () => this.toggleSideMirror(),
       onToggleCruiseControl: () => this.toggleCruiseControl(),
+      onActivateSand: () => {
+        this.audio.unlock();
+        this.sandingBurstUntilMs = performance.now() + 2800;
+        this.setTemporaryHint('Pískování aktivováno', 1100);
+      },
+      onToggleBlinker: (mode) => this.toggleBlinker(mode),
     });
     this.hud.setKeyBindings(this.keyBindings);
     if (this.savedTouchMode !== null) {
@@ -731,6 +745,14 @@ export class OstravaSceneManager {
     this.tram.setDerailmentOffset(0, 0);
     this.izsTracker = createIzsTrackerState();
     this.izsWarningActive = false;
+    this.sandingHeld = false;
+    this.sandingBurstUntilMs = 0;
+    this.blinkerState = 'none';
+    this.blinkerTimerSec = 0;
+    this.lastBlinkerPhaseOn = false;
+    this.awardedBlinkerSwitchIds.clear();
+    this.lastTrackedSwitchId = null;
+    this.avertedNoticeShownForBrake = false;
     this.shiftStats = {
       distanceMeters: 0,
       lastPos: null,
@@ -1398,13 +1420,69 @@ export class OstravaSceneManager {
     this.reverseArmed = false;
   }
 
+  private toggleBlinker(mode: 'left' | 'right' | 'hazard'): void {
+    this.audio.unlock();
+    this.blinkerState = this.blinkerState === mode ? 'none' : mode;
+    if (this.blinkerState === 'none') {
+      this.setTemporaryHint('Blinkry vypnuty', 900);
+      return;
+    }
+    this.blinkerTimerSec = 0;
+    if (this.trackNetwork && this.tramState && mode !== 'hazard') {
+      const up = this.trackNetwork.findUpcomingSwitch(this.tramState.position, 55);
+      if (
+        up &&
+        !this.awardedBlinkerSwitchIds.has(up.switchId) &&
+        up.direction === mode
+      ) {
+        this.awardedBlinkerSwitchIds.add(up.switchId);
+        this.shiftStats.blinkerBonuses++;
+        this.timetable.awardBonusPoints(15);
+        this.setTemporaryHint('Vzorné blikání před výhybkou (+15 b.)', 1600);
+      }
+    }
+  }
+
+  private hasImminentObstacleWithin25m(pose: ArticulatedPose): boolean {
+    const fx = Math.sin(pose.frontSection.heading);
+    const fz = Math.cos(pose.frontSection.heading);
+    const check = (ox: number, oz: number): boolean => {
+      const dx = ox - pose.frontSection.x;
+      const dz = oz - pose.frontSection.z;
+      const along = dx * fx + dz * fz;
+      const lat = Math.abs(dx * -fz + dz * fx);
+      return along > 0 && along <= 26 && lat <= 3.5;
+    };
+    if (this.aiTraffic) {
+      for (const c of this.aiTraffic.getCars()) {
+        if (check(c.x, c.z)) return true;
+      }
+      for (const t of this.aiTraffic.getTrams()) {
+        if (check(t.pose.joint.x, t.pose.joint.z)) return true;
+      }
+    }
+    if (this.hazards) {
+      for (const h of this.hazards.getHazards()) {
+        if (h.state === 'active' && check(h.x, h.z)) return true;
+      }
+    }
+    return false;
+  }
+
   private setEmergencyBrake(active: boolean): void {
+    const wasActive = this.controls.emergencyBrake;
     this.controls.emergencyBrake = active;
     if (active) {
       this.controllerNotchIndex = 0;
       this.reverseArmed = false;
       this.cruiseControlActive = false;
       this.cruiseTargetKmh = null;
+      if (!wasActive) {
+        this.avertedNoticeShownForBrake = false;
+        this.audio.playMagneticBrakeClamp();
+      }
+    } else {
+      this.avertedNoticeShownForBrake = false;
     }
   }
 
@@ -1499,6 +1577,12 @@ export class OstravaSceneManager {
       return;
     }
 
+    if (ev.code === kb.activateSand) {
+      ev.preventDefault();
+      this.sandingHeld = true;
+      return;
+    }
+
     if (ev.repeat) {
       return;
     }
@@ -1512,6 +1596,15 @@ export class OstravaSceneManager {
     } else if (ev.code === kb.toggleMirror) {
       ev.preventDefault();
       this.toggleSideMirror();
+    } else if (ev.code === kb.blinkerLeft) {
+      ev.preventDefault();
+      this.toggleBlinker('left');
+    } else if (ev.code === kb.blinkerRight) {
+      ev.preventDefault();
+      this.toggleBlinker('right');
+    } else if (ev.code === kb.blinkerHazard) {
+      ev.preventDefault();
+      this.toggleBlinker('hazard');
     } else if (ev.code === kb.toggleCamera) {
       ev.preventDefault();
       this.toggleCamera();
@@ -1548,7 +1641,10 @@ export class OstravaSceneManager {
       (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft')) ||
       (ev.code === 'KeyB' && this.isFallbackCodeUnbound('KeyB'))
     ) {
-      this.controls.emergencyBrake = false;
+      this.setEmergencyBrake(false);
+    }
+    if (ev.code === this.keyBindings.activateSand) {
+      this.sandingHeld = false;
     }
   };
 
@@ -1611,6 +1707,12 @@ export class OstravaSceneManager {
           ) / 3.6
         : null;
 
+    const sandingRequested = this.sandingHeld || nowMs < this.sandingBurstUntilMs;
+    const collisionImminent25m =
+      this.controls.emergencyBrake && this.lastPose
+        ? this.hasImminentObstacleWithin25m(this.lastPose)
+        : false;
+
     const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
     const currentControls: TramControls = {
       accelerate: false,
@@ -1624,6 +1726,9 @@ export class OstravaSceneManager {
       maxSpeedLimitKmh: slowEval.active && slowEval.limitKmh !== null ? slowEval.limitKmh : undefined,
       adhesionMultiplier:
         notchSpec.value > 0 ? atmPreset.accelAdhesion : atmPreset.brakingAdhesion,
+      sandingActive: sandingRequested,
+      weatherWetOrSnow: atmPreset.isSlippery,
+      collisionImminentWithin25m: collisionImminent25m,
     };
 
     if (nowMs > this.statusHintUntilMs) {
@@ -1636,6 +1741,10 @@ export class OstravaSceneManager {
       dt,
       this.activeTramProfile.physicsOverrides
     );
+    if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
+      this.avertedNoticeShownForBrake = true;
+      this.setTemporaryHint('Nehoda odvrácena! (magnetická brzda bez penalizace)', 2600);
+    }
     const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
     this.lastPose = pose;
     this.tram.updateFromPose(pose);
@@ -1729,6 +1838,11 @@ export class OstravaSceneManager {
           this.izsTracker
         );
         this.izsWarningActive = izsEval.warningActive;
+        this.audio.updateIzsSiren(
+          izsEval.distanceMeters,
+          izsEval.radialVelocityMs,
+          izsEval.emergencyCar !== null
+        );
         if (izsEval.bonusAwarded) {
           this.shiftStats.izsYieldBonuses++;
           this.timetable.awardBonusPoints(30);
@@ -1756,12 +1870,13 @@ export class OstravaSceneManager {
               this.shiftStats.hazardsHit++;
             }
             this.shiftStats.collisionsCount++;
+            this.blinkerState = 'hazard';
             this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
             this.controllerNotchIndex = 0;
             this.cruiseControlActive = false;
             this.cameraController.triggerShake(0.32, 0.55);
             this.timetable.recordViolation(40, hit.cause);
-            this.audio.playDoorWarning();
+            this.audio.playCollisionImpact();
             this.incidentModal.show({
               kind: 'collision',
               title: 'Dopravní nehoda soupravy',
@@ -1779,13 +1894,14 @@ export class OstravaSceneManager {
             );
             if (derailEval.derailed) {
               this.shiftStats.derailmentsCount++;
+              this.blinkerState = 'hazard';
               this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
               this.controllerNotchIndex = 0;
               this.cruiseControlActive = false;
               this.tram.setDerailmentOffset(0.45, 0.16);
               this.cameraController.triggerShake(0.38, 0.7);
               this.timetable.recordViolation(50, derailEval.reason);
-              this.audio.playDoorWarning();
+              this.audio.playCollisionImpact();
               this.incidentModal.show({
                 kind: 'derailment',
                 title: 'Vykolejení tramvaje',
@@ -1855,8 +1971,41 @@ export class OstravaSceneManager {
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcomingSwitch?.locked ? upcomingSwitch.switchId : null, pose.joint);
 
+    // Auto-cancel directional blinker once the upcoming switch passes behind
+    const curSwId = upcomingSwitch?.switchId ?? null;
+    if (
+      (this.blinkerState === 'left' || this.blinkerState === 'right') &&
+      this.lastTrackedSwitchId !== null &&
+      curSwId !== this.lastTrackedSwitchId
+    ) {
+      this.blinkerState = 'none';
+    }
+    this.lastTrackedSwitchId = curSwId;
+
+    this.blinkerTimerSec += rawDt;
+    const blinkerPhaseOn =
+      this.blinkerState !== 'none' && Math.floor(this.blinkerTimerSec * 3.0) % 2 === 0;
+    if (
+      this.blinkerState !== 'none' &&
+      blinkerPhaseOn !== this.lastBlinkerPhaseOn &&
+      !dtPaused &&
+      this.cameraController.getMode() === 'cab'
+    ) {
+      this.audio.playBlinkerTick(blinkerPhaseOn);
+    }
+    this.lastBlinkerPhaseOn = blinkerPhaseOn;
+    this.tram.updateCrisisEffects(
+      dt,
+      Boolean(this.tramState.sandingActive),
+      this.blinkerState,
+      blinkerPhaseOn
+    );
+
     const curveRadiusMeters = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
-    if (menuOpen) {
+    if (dtPaused) {
+      this.audio.setSandHissActive(false);
+      this.audio.setWheelSlipActive(false);
+      this.audio.updateIzsSiren(null, 0, false);
       this.audio.update({
         dt: 0.016,
         speedMs: 0,
@@ -1867,6 +2016,8 @@ export class OstravaSceneManager {
         curveRadiusMeters: Infinity,
       });
     } else {
+      this.audio.setSandHissActive(Boolean(this.tramState.sandingActive));
+      this.audio.setWheelSlipActive(Boolean(this.tramState.wheelSlipActive));
       this.audio.update({
         dt,
         speedMs: this.tramState.speed,
@@ -1993,6 +2144,10 @@ export class OstravaSceneManager {
       braking: this.tramState.braking,
       switchAhead: Boolean(upcomingSwitch && upcomingSwitch.distanceMeters < 65),
       slipperyRails: atmPreset.isSlippery,
+      wheelSlipActive: Boolean(this.tramState.wheelSlipActive),
+      sandingActive: Boolean(this.tramState.sandingActive),
+      blinkerState: this.blinkerState,
+      blinkerPhaseOn,
       nextStopName: tt.nextScheduledStopName ?? stopName,
       upcomingSignal,
     });
@@ -2100,6 +2255,10 @@ export class OstravaSceneManager {
       hazardWarningActive: this.hazardWarningActive,
       izsWarningActive: this.izsWarningActive,
       realismMode: this.realismMode,
+      sandLevel01: this.tramState.sandLevel01 ?? 1.0,
+      sandingActive: Boolean(this.tramState.sandingActive),
+      wheelSlipActive: Boolean(this.tramState.wheelSlipActive),
+      blinkerState: this.blinkerState,
       dispecerTakeover: this.takeoverSession
         ? {
             active: true,
