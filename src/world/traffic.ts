@@ -3,6 +3,7 @@ import {
   type AiCarState,
   type AiTramState,
   type ArticulatedPose,
+  type StopPoint,
   type TrackNetwork,
   type TrafficSignalManager,
   type Vec2,
@@ -30,6 +31,7 @@ export const OSTRAVA_CAR_PALETTE: readonly number[] = [
 export interface WorldTrafficConfig {
   readonly targetCarCount?: number;
   readonly targetTramCount?: number;
+  readonly stops?: readonly StopPoint[];
 }
 
 /**
@@ -47,8 +49,13 @@ export class WorldRoadTrafficController {
   ) {
     this.manager = new AiTrafficManager(network, roads, initialCenter, {
       targetCarCount: config.targetCarCount ?? 26,
-      targetTramCount: config.targetTramCount ?? 4,
+      targetTramCount: config.targetTramCount ?? 5,
+      stops: config.stops,
     });
+  }
+
+  getManager(): AiTrafficManager {
+    return this.manager;
   }
 
   setActiveRoads(roads: readonly OsmRoad[], center: Vec2): void {

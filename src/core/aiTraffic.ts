@@ -1,9 +1,10 @@
-import type { Vec2 } from './trackGraph.ts';
+import type { StopPoint, Vec2 } from './trackGraph.ts';
 import type { NetworkTramPosition, TrackNetwork } from './trackNetwork.ts';
 import type { ArticulatedPose } from './tramPhysics.ts';
 import type { RoadLike, RoadSignalApproach, TrafficSignalManager } from './trafficSignals.ts';
 
 export type AiCarKind = 'sedan' | 'hatchback' | 'van' | 'bus';
+export type AiTramModelId = 't3_solo' | 'vario_lf' | 'stadler_nova';
 
 export interface AiVehicleDimensions {
   readonly width: number;
@@ -38,6 +39,7 @@ export interface AiCarState {
 
 export interface AiTramState {
   id: number;
+  modelId: AiTramModelId;
   lineNumber: string;
   destination: string;
   position: NetworkTramPosition;
@@ -45,7 +47,39 @@ export interface AiTramState {
   maxSpeedMs: number;
   pose: ArticulatedPose;
   waitTimerSec: number;
+  stopDwellTimerSec: number;
+  lastServicedStopId: number | null;
+  bellReplyDelaySec: number;
+  bellReplyReady: boolean;
+  highBeamFlashSec: number;
   braking: boolean;
+}
+
+export function computeSideMirrorAutoState(
+  speedKmh: number,
+  nearStop: boolean,
+  doorsOpen: boolean,
+  currentlyVisible: boolean,
+  manualOverride: boolean | null
+): { readonly visible: boolean; readonly nextManualOverride: boolean | null } {
+  const autoDeploy = (speedKmh < 10 && nearStop) || doorsOpen;
+  const autoRetract = !doorsOpen && speedKmh > 12;
+
+  if (manualOverride !== null) {
+    // Clear manual override once vehicle returns to clear cruise/stop boundary transitions
+    if (manualOverride && autoRetract && !currentlyVisible) {
+      return { visible: false, nextManualOverride: null };
+    }
+    return { visible: manualOverride, nextManualOverride: manualOverride };
+  }
+
+  if (autoDeploy) {
+    return { visible: true, nextManualOverride: null };
+  }
+  if (autoRetract) {
+    return { visible: false, nextManualOverride: null };
+  }
+  return { visible: currentlyVisible, nextManualOverride: null };
 }
 
 export interface AiCarSpeedQuery {
@@ -507,21 +541,54 @@ export class AiTrafficManager {
   private readonly lanesById = new Map<string, DrivableLane>();
   private readonly cars: AiCarState[] = [];
   private readonly trams: AiTramState[] = [];
+  private stops: readonly StopPoint[] = [];
   private readonly targetCarCount: number;
 
   constructor(
     network: TrackNetwork,
     initialRoads: readonly RoadLike[],
     playerFocus: Vec2,
-    options: { targetCarCount?: number; targetTramCount?: number } = {}
+    options: { targetCarCount?: number; targetTramCount?: number; stops?: readonly StopPoint[] } = {}
   ) {
     this.network = network;
     this.trackIndex = new TrackSpatialIndex(network);
     this.targetCarCount = options.targetCarCount ?? 26;
+    this.stops = options.stops ?? [];
     const targetTramCount = options.targetTramCount ?? 4;
 
     this.setActiveRoads(initialRoads, playerFocus);
     this.spawnInitialTrams(playerFocus, targetTramCount);
+  }
+
+  setStops(stops: readonly StopPoint[]): void {
+    this.stops = stops;
+  }
+
+  notifyPlayerBell(playerPos: Vec2, maxRadiusMeters = 35): number {
+    let triggered = 0;
+    for (const tram of this.trams) {
+      const dist = Math.hypot(
+        tram.pose.frontSection.x - playerPos.x,
+        tram.pose.frontSection.z - playerPos.z
+      );
+      if (dist <= maxRadiusMeters && tram.bellReplyDelaySec <= 0 && !tram.bellReplyReady) {
+        tram.bellReplyDelaySec = 0.3 + ((tram.id * 17) % 5) * 0.1; // 0.3..0.7 s
+        tram.highBeamFlashSec = 0.65;
+        triggered++;
+      }
+    }
+    return triggered;
+  }
+
+  consumeAiTramBellReplies(): AiTramState[] {
+    const replies: AiTramState[] = [];
+    for (const tram of this.trams) {
+      if (tram.bellReplyReady) {
+        tram.bellReplyReady = false;
+        replies.push(tram);
+      }
+    }
+    return replies;
   }
 
   setActiveRoads(roads: readonly RoadLike[], playerFocus: Vec2): void {
@@ -596,12 +663,13 @@ export class AiTrafficManager {
     const edges = this.network.getEdges().filter((e) => e.length >= 65);
     if (edges.length === 0) return;
 
-    const lineSpecs = [
-      { lineNumber: '1', destination: 'Výškovice' },
-      { lineNumber: '2', destination: 'Hlavní nádraží' },
-      { lineNumber: '4', destination: 'Martinov' },
-      { lineNumber: '8', destination: 'Poruba, Vřesinská' },
-      { lineNumber: '12', destination: 'Dubina' },
+    const lineSpecs: readonly { lineNumber: string; destination: string; modelId: AiTramModelId }[] = [
+      { lineNumber: '1', destination: 'Výškovice', modelId: 'stadler_nova' },
+      { lineNumber: '2', destination: 'Hlavní nádraží', modelId: 't3_solo' },
+      { lineNumber: '4', destination: 'Martinov', modelId: 'vario_lf' },
+      { lineNumber: '8', destination: 'Poruba, Vřesinská', modelId: 'stadler_nova' },
+      { lineNumber: '11', destination: 'Zábřeh', modelId: 't3_solo' },
+      { lineNumber: '12', destination: 'Dubina', modelId: 'vario_lf' },
     ];
 
     // Spread AI trams across distinct edges far enough from player & from each other
@@ -628,13 +696,19 @@ export class AiTrafficManager {
       const spec = lineSpecs[this.trams.length % lineSpecs.length];
       this.trams.push({
         id: this.trams.length + 1,
+        modelId: spec.modelId,
         lineNumber: spec.lineNumber,
         destination: spec.destination,
         position: pos,
         speedMs: 6.5,
-        maxSpeedMs: 11.8, // ~42.5 km/h
+        maxSpeedMs: spec.modelId === 't3_solo' ? 10.8 : 11.8,
         pose: this.network.computeArticulatedPose(pos),
         waitTimerSec: 0,
+        stopDwellTimerSec: 0,
+        lastServicedStopId: null,
+        bellReplyDelaySec: 0,
+        bellReplyReady: false,
+        highBeamFlashSec: 0,
         braking: false,
       });
     }
@@ -695,6 +769,24 @@ export class AiTrafficManager {
     // 1. Step AI Trams
     for (let i = 0; i < this.trams.length; i++) {
       const tram = this.trams[i];
+
+      if (tram.highBeamFlashSec > 0) {
+        tram.highBeamFlashSec = Math.max(0, tram.highBeamFlashSec - clampedDt);
+      }
+      if (tram.bellReplyDelaySec > 0) {
+        tram.bellReplyDelaySec = Math.max(0, tram.bellReplyDelaySec - clampedDt);
+        if (tram.bellReplyDelaySec === 0) {
+          tram.bellReplyReady = true;
+        }
+      }
+
+      if (tram.stopDwellTimerSec > 0) {
+        tram.stopDwellTimerSec = Math.max(0, tram.stopDwellTimerSec - clampedDt);
+        tram.speedMs = 0;
+        tram.braking = true;
+        continue;
+      }
+
       if (tram.waitTimerSec > 0) {
         tram.waitTimerSec = Math.max(0, tram.waitTimerSec - clampedDt);
         tram.speedMs = 0;
@@ -782,6 +874,35 @@ export class AiTrafficManager {
 
       if (nearDeadEnd) {
         targetSpeed = Math.min(targetSpeed, Math.max(0, (distToEdgeEnd - 13) * 0.6));
+      }
+
+      // Stop dwell check at DPO stops
+      let upcomingStopDist: number | null = null;
+      let upcomingStopId: number | null = null;
+      if (this.stops.length > 0) {
+        for (const s of this.stops) {
+          if (s.id === tram.lastServicedStopId) continue;
+          const dx = s.x - tram.pose.frontSection.x;
+          const dz = s.z - tram.pose.frontSection.z;
+          const along = dx * fwdX + dz * fwdZ;
+          const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+          if (along >= 0 && along <= 36 && lat <= 5.5) {
+            if (upcomingStopDist === null || along < upcomingStopDist) {
+              upcomingStopDist = along;
+              upcomingStopId = s.id;
+            }
+          }
+        }
+      }
+      if (upcomingStopDist !== null) {
+        if (upcomingStopDist <= 4.5 && tram.speedMs <= 1.2 && upcomingStopId !== null) {
+          tram.speedMs = 0;
+          tram.braking = true;
+          tram.stopDwellTimerSec = 5.5;
+          tram.lastServicedStopId = upcomingStopId;
+          continue;
+        }
+        targetSpeed = Math.min(targetSpeed, Math.max(0.8, (upcomingStopDist - 3.5) * 0.35));
       }
 
       const accel = targetSpeed > tram.speedMs ? 1.15 : -2.6;

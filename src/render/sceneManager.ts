@@ -47,6 +47,7 @@ import {
 import { WorldChunkManager } from '../world/chunkManager.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import { computeStopPlatforms, type PlacedPlatform } from '../world/stopPlacement.ts';
+import { WorldAiTramController } from '../world/aiTrams.ts';
 import { WorldRoadTrafficController } from '../world/traffic.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
@@ -58,6 +59,7 @@ import {
 import { ProceduralEnvironmentManager } from './environment.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
+import { SideMirrorRenderer } from './sideMirror.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
@@ -153,7 +155,9 @@ export class OstravaSceneManager {
   private signalManager: TrafficSignalManager | null = null;
   private signalVisuals: TrafficSignalVisualManager | null = null;
   private aiTraffic: WorldRoadTrafficController | null = null;
+  private aiTrams: WorldAiTramController | null = null;
   private aiTrafficVisuals: AiTrafficVisualManager | null = null;
+  private readonly sideMirror: SideMirrorRenderer;
   private readonly pedestrianSim = new PedestrianSimulation();
   private pedestrianVisuals: PedestrianVisualManager | null = null;
   private prevNosePos: Vec2 | null = null;
@@ -289,6 +293,7 @@ export class OstravaSceneManager {
       this.scene,
       this.cameraController.camera
     );
+    this.sideMirror = new SideMirrorRenderer(container);
 
     const storage = this.getSafeLocalStorage();
     const savedProgress = loadSaveData(storage);
@@ -349,6 +354,7 @@ export class OstravaSceneManager {
         this.persistSave();
       },
       onToggleDevOverlay: () => this.toggleDevOverlay(),
+      onToggleMirror: () => this.toggleSideMirror(),
     });
     this.hud.setKeyBindings(this.keyBindings);
     if (this.savedTouchMode !== null) {
@@ -514,9 +520,11 @@ export class OstravaSceneManager {
       initialPose.joint,
       {
         targetCarCount: 28,
-        targetTramCount: 4,
+        targetTramCount: 6,
+        stops: this.stops,
       }
     );
+    this.aiTrams = new WorldAiTramController(this.aiTraffic.getManager(), this.stops);
     this.aiTrafficVisuals = new AiTrafficVisualManager();
     this.scene.add(this.aiTrafficVisuals.group);
     this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams(), initialPose.joint);
@@ -746,6 +754,7 @@ export class OstravaSceneManager {
     this.mainMenu.markStarted();
     this.controls.emergencyBrake = false;
     this.hud.setVisible(false);
+    this.sideMirror.setSuppressed(true);
     this.minimap.setVisible(false);
     this.dispecerScreen.setVisible(true);
   }
@@ -985,9 +994,18 @@ export class OstravaSceneManager {
     this.tram.setCabViewVisibility(mode === 'cab');
   }
 
+  private toggleSideMirror(): void {
+    this.audio.unlock();
+    const open = this.sideMirror.toggleManual();
+    this.setTemporaryHint(open ? 'Boční zrcátko vysunuto' : 'Boční zrcátko zasunuto', 1200);
+  }
+
   private ringBell(): void {
     this.audio.unlock();
     this.audio.playBell();
+    if (this.lastPose && this.aiTrams) {
+      this.aiTrams.triggerPlayerBellGreeting(this.lastPose.frontSection);
+    }
     this.setTemporaryHint('Zvonek tramvaje', 900);
   }
 
@@ -1212,6 +1230,9 @@ export class OstravaSceneManager {
     if (ev.code === kb.toggleHud) {
       ev.preventDefault();
       this.hud.toggleCleanCabMode();
+    } else if (ev.code === kb.toggleMirror) {
+      ev.preventDefault();
+      this.toggleSideMirror();
     } else if (ev.code === kb.toggleCamera) {
       ev.preventDefault();
       this.toggleCamera();
@@ -1372,6 +1393,16 @@ export class OstravaSceneManager {
         this.aiTraffic.getTrams(),
         pose.joint
       );
+      if (this.aiTrams && !menuOpen) {
+        const replies = this.aiTrams.consumeBellReplies();
+        if (replies.length > 0) {
+          this.audio.playAiTramReplyBell();
+          this.setTemporaryHint(
+            `Protijedoucí tramvaj linky ${replies[0].lineNumber} pozdravila!`,
+            1800
+          );
+        }
+      }
     }
 
     const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
@@ -1492,6 +1523,11 @@ export class OstravaSceneManager {
     const speedKmh = Math.abs(this.tramState.speed) * 3.6;
     const nearest = findNearestStop(pose.joint.x, pose.joint.z, this.stops);
     const stopName = nearest?.name ?? 'Náměstí Republiky';
+    const nearStopForMirror = (nearest?.distanceMeters ?? 999) <= 28;
+    this.sideMirror.updateAutoState(speedKmh, nearStopForMirror, tt.doorPhase !== 'closed');
+    this.sideMirror.updateCameraFromPose(pose, this.activeTramProfile.frontNoseOffsetMeters);
+    const suppressMirror = menuOpen || this.hud.isCleanCabMode();
+    this.sideMirror.setSuppressed(suppressMirror);
     const announcement = this.trackNetwork.computeStopAnnouncement(
       this.tramState.position,
       this.tramState.speed,
@@ -1617,6 +1653,7 @@ export class OstravaSceneManager {
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
       tramDisplayName: this.activeTramProfile.displayName,
+      mirrorActive: this.sideMirror.isVisible(),
       dispecerTakeover: this.takeoverSession
         ? {
             active: true,
@@ -1626,10 +1663,19 @@ export class OstravaSceneManager {
         : null,
     });
 
+    if (!suppressMirror) {
+      this.sideMirror.renderIfDue(this.renderer, this.scene, nowMs);
+    }
     this.renderer.info.reset();
     this.postProcessing.render();
     this.lastDrawCalls = this.renderer.info.render.calls;
     this.lastTriangles = this.renderer.info.render.triangles;
+    this.sideMirror.renderOverlay(
+      this.renderer,
+      window.innerWidth,
+      Math.max(1, window.innerHeight),
+      suppressMirror
+    );
 
     const totalTrackLen = this.trackNetwork
       .getEdges()
@@ -1703,6 +1749,7 @@ export class OstravaSceneManager {
     this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
+    this.sideMirror.dispose();
     this.dispecerScreen.dispose();
     this.minimap.dispose();
     this.mainMenu.dispose();

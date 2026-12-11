@@ -9,6 +9,7 @@ import {
   computeAiCarTargetSpeed,
   computeAiTramSafeSpeed,
   computeMinParallelTrackEdgeClearance,
+  computeSideMirrorAutoState,
   type AiTramState,
   type ControlledIntersection,
   type NetworkTramPosition,
@@ -207,5 +208,62 @@ describe('AI traffic collision brake and safe headway', () => {
         expect(car.kind).not.toBe('van');
       }
     }
+  });
+
+  it('triggers AI tram bell reply & high-beam flash within 35 m and stops at DPO stations', () => {
+    const network = TrackNetwork.fromRawTracks([
+      {
+        id: 30,
+        nodeIds: [1, 2],
+        points: [
+          [0, 0],
+          [0, 350],
+        ],
+      },
+    ]);
+    const edge = network.getEdges()[0];
+    const emptySignals = TrafficSignalManager.fromSpecs(network, [] as ControlledIntersection[]);
+    const stops = [{ id: 101, name: 'Stodolní', x: 0, z: 190 }];
+
+    const ai = new AiTrafficManager(network, [], { x: 0, z: 320 }, {
+      targetCarCount: 0,
+      targetTramCount: 1,
+      stops,
+    });
+    const tram = ai.getTrams()[0] as AiTramState;
+    tram.position = { edgeId: edge.id, forward: 1, offsetOnEdge: 170, passedEdges: [] };
+    tram.speedMs = 6.0;
+    tram.pose = network.computeArticulatedPose(tram.position);
+
+    // Player on adjacent track 20m away rings bell -> schedules 0.3..0.7s reply & headlight flash
+    const playerPose = {
+      frontSection: { x: 3.5, z: 190, heading: Math.PI },
+      rearSection: { x: 3.5, z: 201, heading: Math.PI },
+      joint: { x: 3.5, z: 195.5, heading: Math.PI },
+      cabEye: { x: 3.5, z: 185, heading: Math.PI },
+    };
+    const alerted = ai.notifyPlayerBell(playerPose.frontSection, 35);
+    expect(alerted).toBe(1);
+    expect(tram.highBeamFlashSec).toBeGreaterThan(0.5);
+
+    let repliesCount = 0;
+    for (let i = 0; i < 110; i++) {
+      ai.step(0.05, playerPose, emptySignals);
+      repliesCount += ai.consumeAiTramBellReplies().length;
+    }
+    expect(repliesCount).toBe(1);
+    // Tram should have reached & dwelled at Stodolní (z = 190)
+    expect(tram.lastServicedStopId).toBe(101);
+  });
+
+  it('auto-deploys and retracts side mirror cleanly by speed, stop proximity, and doors', () => {
+    // Near stop under 10 km/h -> auto deploy
+    expect(computeSideMirrorAutoState(6, true, false, false, null).visible).toBe(true);
+    // Doors open anywhere -> auto deploy
+    expect(computeSideMirrorAutoState(0, false, true, false, null).visible).toBe(true);
+    // Closed doors and speed > 12 km/h -> auto retract
+    expect(computeSideMirrorAutoState(15, false, false, true, null).visible).toBe(false);
+    // Manual override respected
+    expect(computeSideMirrorAutoState(25, false, false, true, true).visible).toBe(true);
   });
 });

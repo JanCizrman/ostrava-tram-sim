@@ -13,6 +13,8 @@ interface AiTramVisualEntry {
   readonly rearSection: THREE.Group;
   readonly jointSection: THREE.Group;
   readonly brakeMat: THREE.MeshStandardMaterial;
+  readonly tramHeadlightMat: THREE.MeshStandardMaterial;
+  readonly isSolo: boolean;
 }
 
 const MAX_AI_CARS = 64;
@@ -43,6 +45,7 @@ function createAiBuseTexture(lineNumber: string): THREE.CanvasTexture {
 export class AiTrafficVisualManager {
   readonly group = new THREE.Group();
   private readonly tramEntries = new Map<number, AiTramVisualEntry>();
+  private readonly buseTexCache = new Map<string, THREE.CanvasTexture>();
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
@@ -239,10 +242,23 @@ export class AiTrafficVisualManager {
     );
   }
 
+  private nightFactor = 0;
+
   setNightFactor(nightFactor: number): void {
     const n = Math.max(0, Math.min(1, nightFactor));
+    this.nightFactor = n;
     this.headlightMat.emissiveIntensity = 1.2 + n * 1.9;
     this.dpoBusBuseMat.emissiveIntensity = 1.2 + n * 0.9;
+  }
+
+  private getOrCreateBuseTexture(lineNumber: string): THREE.CanvasTexture {
+    let tex = this.buseTexCache.get(lineNumber);
+    if (!tex) {
+      tex = createAiBuseTexture(lineNumber);
+      this.buseTexCache.set(lineNumber, tex);
+      this.textures.push(tex);
+    }
+    return tex;
   }
 
   private createTramEntry(tram: AiTramState): AiTramVisualEntry {
@@ -256,53 +272,125 @@ export class AiTrafficVisualManager {
       emissive: 0xdc2626,
       emissiveIntensity: 0.85,
     });
-    this.materials.push(brakeMat);
+    const tramHeadlightMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: 0xfde68a,
+      emissiveIntensity: 1.4,
+    });
+    this.materials.push(brakeMat, tramHeadlightMat);
 
-    const buseTex = createAiBuseTexture(tram.lineNumber);
-    this.textures.push(buseTex);
+    const buseTex = this.getOrCreateBuseTexture(tram.lineNumber);
     const buseMat = new THREE.MeshBasicMaterial({ map: buseTex, toneMapped: false });
     this.materials.push(buseMat);
 
+    const isT3 = tram.modelId === 't3_solo';
+    const isVario = tram.modelId === 'vario_lf';
+    const isSolo = isT3 || isVario;
+
+    const lowerMat = new THREE.MeshPhysicalMaterial({
+      color: isT3 ? 0x1d4ed8 : isVario ? 0x0284c7 : 0x0099b8,
+      roughness: 0.34,
+      metalness: 0.22,
+      clearcoat: 0.65,
+    });
+    const upperMat = new THREE.MeshPhysicalMaterial({
+      color: isSolo ? 0xf8fafc : 0x0099b8,
+      roughness: 0.36,
+      metalness: 0.14,
+      clearcoat: 0.6,
+    });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: isT3 ? 0xfacc15 : 0x38bdf8,
+      roughness: 0.4,
+    });
+    this.materials.push(lowerMat, upperMat, stripeMat);
+
     const buildCar = (sec: THREE.Group, isFront: boolean): void => {
-      const body = new THREE.Mesh(this.tramBodyGeom, this.dpoBlueMat);
-      body.position.set(0, 1.76, 0);
-      body.castShadow = true;
-      sec.add(body);
+      if (isSolo) {
+        const lower = new THREE.Mesh(this.tramBodyGeom, lowerMat);
+        lower.scale.set(1, 0.48, 1.24);
+        lower.position.set(0, 1.12, 0);
+        lower.castShadow = true;
+        sec.add(lower);
 
-      const win = new THREE.Mesh(this.tramWindowGeom, this.darkMaskMat);
-      win.position.set(0, 2.22, 0);
-      sec.add(win);
+        const upper = new THREE.Mesh(this.tramBodyGeom, upperMat);
+        upper.scale.set(0.99, 0.56, 1.23);
+        upper.position.set(0, 2.35, 0);
+        upper.castShadow = true;
+        sec.add(upper);
 
-      const roof = new THREE.Mesh(this.tramRoofGeom, this.roofMat);
-      roof.position.set(0, 3.08, 0);
-      sec.add(roof);
+        const stripe = new THREE.Mesh(this.tramBodyGeom, stripeMat);
+        stripe.scale.set(1.015, 0.055, 1.24);
+        stripe.position.set(0, 1.72, 0);
+        sec.add(stripe);
 
-      const dir = isFront ? 1 : -1;
-      for (const lx of [-0.78, 0.78]) {
-        const lamp = new THREE.Mesh(this.lampGeom, isFront ? this.headlightMat : brakeMat);
-        lamp.position.set(lx, 0.96, dir * 5.38);
-        sec.add(lamp);
+        const win = new THREE.Mesh(this.tramWindowGeom, this.darkMaskMat);
+        win.scale.set(1.0, 0.92, 1.2);
+        win.position.set(0, 2.26, 0);
+        sec.add(win);
+
+        const roof = new THREE.Mesh(this.tramRoofGeom, this.roofMat);
+        roof.scale.set(1, 1, 1.22);
+        roof.position.set(0, 3.08, 0);
+        sec.add(roof);
+
+        const frontZ = 6.68;
+        for (const lx of [-0.68, 0.68]) {
+          const head = new THREE.Mesh(this.lampGeom, tramHeadlightMat);
+          head.position.set(lx, 0.98, frontZ);
+          sec.add(head);
+
+          const tail = new THREE.Mesh(this.lampGeom, brakeMat);
+          tail.position.set(lx, 0.98, -frontZ);
+          sec.add(tail);
+        }
+        const buse = new THREE.Mesh(this.tramBuseGeom, buseMat);
+        buse.position.set(0, 2.88, frontZ + 0.01);
+        sec.add(buse);
+      } else {
+        const body = new THREE.Mesh(this.tramBodyGeom, lowerMat);
+        body.position.set(0, 1.76, 0);
+        body.castShadow = true;
+        sec.add(body);
+
+        const win = new THREE.Mesh(this.tramWindowGeom, this.darkMaskMat);
+        win.position.set(0, 2.22, 0);
+        sec.add(win);
+
+        const roof = new THREE.Mesh(this.tramRoofGeom, this.roofMat);
+        roof.position.set(0, 3.08, 0);
+        sec.add(roof);
+
+        const dir = isFront ? 1 : -1;
+        for (const lx of [-0.78, 0.78]) {
+          const lamp = new THREE.Mesh(this.lampGeom, isFront ? tramHeadlightMat : brakeMat);
+          lamp.position.set(lx, 0.96, dir * 5.38);
+          sec.add(lamp);
+        }
+
+        const buse = new THREE.Mesh(this.tramBuseGeom, buseMat);
+        buse.position.set(0, 2.86, dir * 5.39);
+        if (!isFront) {
+          buse.rotation.y = Math.PI;
+        }
+        sec.add(buse);
       }
-
-      const buse = new THREE.Mesh(this.tramBuseGeom, buseMat);
-      buse.position.set(0, 2.86, dir * 5.39);
-      if (!isFront) {
-        buse.rotation.y = Math.PI;
-      }
-      sec.add(buse);
     };
 
-    buildCar(frontSection, true);
-    buildCar(rearSection, false);
-
-    const bellows = new THREE.Mesh(this.tramBellowsGeom, this.darkMaskMat);
-    bellows.position.set(0, 1.8, 0);
-    jointSection.add(bellows);
-
-    root.add(frontSection, rearSection, jointSection);
+    if (isSolo) {
+      buildCar(frontSection, true);
+      root.add(frontSection);
+    } else {
+      buildCar(frontSection, true);
+      buildCar(rearSection, false);
+      const bellows = new THREE.Mesh(this.tramBellowsGeom, this.darkMaskMat);
+      bellows.position.set(0, 1.8, 0);
+      jointSection.add(bellows);
+      root.add(frontSection, rearSection, jointSection);
+    }
     this.group.add(root);
 
-    return { root, frontSection, rearSection, jointSection, brakeMat };
+    return { root, frontSection, rearSection, jointSection, brakeMat, tramHeadlightMat, isSolo };
   }
 
   private setCarPart(
@@ -433,16 +521,23 @@ export class AiTrafficVisualManager {
       entry.root.visible = visible;
       if (!visible) continue;
 
-      entry.frontSection.position.set(tram.pose.frontSection.x, 0, tram.pose.frontSection.z);
-      entry.frontSection.rotation.y = tram.pose.frontSection.heading;
+      if (entry.isSolo) {
+        entry.frontSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
+        entry.frontSection.rotation.y = tram.pose.frontSection.heading;
+      } else {
+        entry.frontSection.position.set(tram.pose.frontSection.x, 0, tram.pose.frontSection.z);
+        entry.frontSection.rotation.y = tram.pose.frontSection.heading;
 
-      entry.rearSection.position.set(tram.pose.rearSection.x, 0, tram.pose.rearSection.z);
-      entry.rearSection.rotation.y = tram.pose.rearSection.heading;
+        entry.rearSection.position.set(tram.pose.rearSection.x, 0, tram.pose.rearSection.z);
+        entry.rearSection.rotation.y = tram.pose.rearSection.heading;
 
-      entry.jointSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
-      entry.jointSection.rotation.y = tram.pose.joint.heading;
+        entry.jointSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
+        entry.jointSection.rotation.y = tram.pose.joint.heading;
+      }
 
       entry.brakeMat.emissiveIntensity = tram.braking ? 2.4 : 0.75;
+      entry.tramHeadlightMat.emissiveIntensity =
+        tram.highBeamFlashSec > 0 ? 4.4 : 1.2 + this.nightFactor * 1.9;
     }
   }
 
@@ -450,6 +545,7 @@ export class AiTrafficVisualManager {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();
+    this.buseTexCache.clear();
     this.tramEntries.clear();
     this.group.clear();
   }

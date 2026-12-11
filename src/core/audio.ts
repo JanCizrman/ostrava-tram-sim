@@ -334,6 +334,46 @@ export class TramAudioEngine {
   }
 
   /**
+   * Distant softer reply chime from an oncoming AI DPO tram returning the driver's greeting.
+   */
+  playAiTramReplyBell(): void {
+    if (this.disposed || this.muted) {
+      return;
+    }
+    this.unlock();
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master) {
+      return;
+    }
+
+    try {
+      const now = ctx.currentTime;
+      for (const offset of [0, 0.13]) {
+        const t0 = now + offset;
+        for (const p of [
+          { freq: 1175, amp: 0.22, decay: 0.45 },
+          { freq: 1760, amp: 0.16, decay: 0.34 },
+        ]) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(p.freq, t0);
+          gain.gain.setValueAtTime(0.0001, t0);
+          gain.gain.linearRampToValueAtTime(p.amp, t0 + 0.006);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t0 + p.decay);
+          osc.connect(gain);
+          gain.connect(master);
+          osc.start(t0);
+          osc.stop(t0 + p.decay + 0.02);
+        }
+      }
+    } catch {
+      // Ignore Web Audio scheduling errors
+    }
+  }
+
+  /**
    * Soft pneumatic/electric sliding door opening sound.
    */
   playDoorOpen(): void {
