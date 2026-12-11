@@ -86,6 +86,7 @@ export interface TramControls {
   readonly doorsOpen?: boolean;
   readonly passengerCount?: number;
   readonly speedLimitKmh?: number;
+  readonly maxSpeedLimitKmh?: number;
   readonly inSwitchOrCurveZone?: boolean;
   readonly suppressOverspeedPenalty?: boolean;
   readonly adhesionMultiplier?: number;

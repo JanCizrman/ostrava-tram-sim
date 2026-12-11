@@ -45,6 +45,8 @@ import {
   type Vec2,
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
+import { WorldHazardManager } from '../world/hazards.ts';
+import { OstravaLandmarksManager } from '../world/landmarks.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import { computeStopPlatforms, type PlacedPlatform } from '../world/stopPlacement.ts';
 import { WorldAiTramController } from '../world/aiTrams.ts';
@@ -56,7 +58,9 @@ import {
   disposeChunkGroup,
   setChunkAtmosphere,
 } from './chunkMeshBuilder.ts';
+import { ElpBoardManager } from './elpBoards.ts';
 import { ProceduralEnvironmentManager } from './environment.ts';
+import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
 import { SideMirrorRenderer } from './sideMirror.ts';
@@ -157,7 +161,13 @@ export class OstravaSceneManager {
   private aiTraffic: WorldRoadTrafficController | null = null;
   private aiTrams: WorldAiTramController | null = null;
   private aiTrafficVisuals: AiTrafficVisualManager | null = null;
+  private hazards: WorldHazardManager | null = null;
+  private landmarks: OstravaLandmarksManager | null = null;
+  private readonly elpBoards = new ElpBoardManager();
+  private readonly pantographSparks = new PantographSparkSystem();
   private readonly sideMirror: SideMirrorRenderer;
+  private slowZoneActive = false;
+  private hazardWarningActive = false;
   private readonly pedestrianSim = new PedestrianSimulation();
   private pedestrianVisuals: PedestrianVisualManager | null = null;
   private prevNosePos: Vec2 | null = null;
@@ -278,6 +288,8 @@ export class OstravaSceneManager {
 
     this.scene.add(this.worldGroup);
     this.scene.add(this.weatherParticles.points);
+    this.scene.add(this.elpBoards.group);
+    this.scene.add(this.pantographSparks.group);
 
     this.tram = new StadlerTangoNF2();
     this.scene.add(this.tram.root);
@@ -532,6 +544,14 @@ export class OstravaSceneManager {
     this.pedestrianSim.registerPlatforms(this.placedPlatforms);
     this.pedestrianVisuals = new PedestrianVisualManager();
     this.scene.add(this.pedestrianVisuals.group);
+
+    this.hazards = new WorldHazardManager();
+    this.scene.add(this.hazards.group);
+    this.hazards.regenerateForShift(this.trackNetwork, startPos, 1);
+
+    this.landmarks = new OstravaLandmarksManager(this.stops);
+    this.scene.add(this.landmarks.group);
+    this.landmarks.updateVisibility(initialPose.joint);
     const initPedRes = this.pedestrianSim.step(0.016, {
       tramPos: initialPose.joint,
       tramNosePos: initialPose.cabEye,
@@ -633,6 +653,11 @@ export class OstravaSceneManager {
     this.applyAtmosphere(selection.timeOfDay);
     this.lastAnnouncedDepartureStop = '';
     this.audio.resetAnnouncementHistory();
+    this.hazards?.regenerateForShift(
+      this.trackNetwork,
+      shift.spawnPosition,
+      Number(selection.lineId) || 1
+    );
     this.hasStartedShift = true;
     this.mainMenu.markStarted();
 
@@ -828,6 +853,7 @@ export class OstravaSceneManager {
     this.tram.setNightLightingFactor(preset.nightFactor);
     this.tram.setWipersActive(preset.wipersActive);
     this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
+    this.landmarks?.setNightFactor(preset.nightFactor);
     this.weatherParticles.configure(preset.precipitation, gfx.particleMultiplier);
 
     if (preset.nightFactor >= 0.65 && this.headlightMode === 'off') {
@@ -1005,6 +1031,21 @@ export class OstravaSceneManager {
     this.audio.playBell();
     if (this.lastPose && this.aiTrams) {
       this.aiTrams.triggerPlayerBellGreeting(this.lastPose.frontSection);
+    }
+    if (this.lastPose && this.hazards && this.tramState) {
+      const clearRes = this.hazards.notifyBell(
+        this.lastPose.frontSection,
+        this.lastPose.frontSection.heading,
+        this.tramState.speed
+      );
+      if (clearRes.clearedCount > 0) {
+        this.timetable.awardBonusPoints(clearRes.bonusPoints);
+        this.setTemporaryHint(
+          `Překážka uvolnila trať! (+${clearRes.bonusPoints} b.)`,
+          2200
+        );
+        return;
+      }
     }
     this.setTemporaryHint('Zvonek tramvaje', 900);
   }
@@ -1317,6 +1358,11 @@ export class OstravaSceneManager {
       this.reverseArmed = false;
     }
 
+    const slowEval = this.hazards
+      ? this.hazards.evaluateSlowZone(this.tramState.position, this.trackNetwork)
+      : { active: false, limitKmh: null, upcomingMeters: null, zone: null };
+    this.slowZoneActive = slowEval.active;
+
     const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
     const currentControls: TramControls = {
       accelerate: false,
@@ -1326,6 +1372,7 @@ export class OstravaSceneManager {
       allowReverse: this.reverseArmed,
       doorsOpen: doorsOpenNow,
       passengerCount: this.tramState.passengerCount,
+      maxSpeedLimitKmh: slowEval.active && slowEval.limitKmh !== null ? slowEval.limitKmh : undefined,
       adhesionMultiplier:
         notchSpec.value > 0 ? atmPreset.accelAdhesion : atmPreset.brakingAdhesion,
     };
@@ -1521,6 +1568,37 @@ export class OstravaSceneManager {
     }
 
     const speedKmh = Math.abs(this.tramState.speed) * 3.6;
+
+    if (this.hazards) {
+      const hazRes = this.hazards.step(pose.frontSection, pose.frontSection.heading, dt);
+      this.hazardWarningActive = hazRes.warningActive;
+    }
+
+    const pantoTriggered = this.pantographSparks.update({
+      dt,
+      pantographX: pose.frontSection.x,
+      pantographY: 4.55,
+      pantographZ: pose.frontSection.z,
+      atmosphere: this.atmosphere,
+      speedKmh,
+      controller: this.tramState.controller,
+      inSwitchZone: this.tramState.inSwitchOrCurveZone,
+    });
+    if (pantoTriggered && !menuOpen) {
+      this.audio.playPantographSpark();
+    }
+
+    this.landmarks?.updateVisibility(pose.joint);
+    this.elpBoards.update({
+      nowMs,
+      playerPos: pose.joint,
+      platforms: this.placedPlatforms,
+      orderedStops,
+      lineNumber: this.activeLineNumber,
+      destination: this.activeBuseDestination,
+      speedMs: this.tramState.speed,
+    });
+
     const nearest = findNearestStop(pose.joint.x, pose.joint.z, this.stops);
     const stopName = nearest?.name ?? 'Náměstí Republiky';
     const nearStopForMirror = (nearest?.distanceMeters ?? 999) <= 28;
@@ -1654,6 +1732,8 @@ export class OstravaSceneManager {
       minimapVisible: this.minimap.isVisible(),
       tramDisplayName: this.activeTramProfile.displayName,
       mirrorActive: this.sideMirror.isVisible(),
+      slowZoneActive: this.slowZoneActive,
+      hazardWarningActive: this.hazardWarningActive,
       dispecerTakeover: this.takeoverSession
         ? {
             active: true,
@@ -1757,6 +1837,10 @@ export class OstravaSceneManager {
     this.signalVisuals?.dispose();
     this.aiTrafficVisuals?.dispose();
     this.pedestrianVisuals?.dispose();
+    this.hazards?.dispose();
+    this.landmarks?.dispose();
+    this.elpBoards.dispose();
+    this.pantographSparks.dispose();
     this.weatherParticles.dispose();
     this.envManager.dispose();
     this.postProcessing.dispose();

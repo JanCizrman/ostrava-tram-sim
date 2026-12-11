@@ -374,6 +374,45 @@ export class TramAudioEngine {
   }
 
   /**
+   * Crisp brief electric arc crackle when the pantograph sparks in rain or snow.
+   */
+  playPantographSpark(): void {
+    if (this.disposed || this.muted) {
+      return;
+    }
+    this.unlock();
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || !this.noiseBuffer) {
+      return;
+    }
+
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(4200, now);
+      filter.Q.value = 1.6;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.28, now + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(master);
+      src.start(now);
+      src.stop(now + 0.11);
+    } catch {
+      // Ignore Web Audio scheduling errors
+    }
+  }
+
+  /**
    * Soft pneumatic/electric sliding door opening sound.
    */
   playDoorOpen(): void {

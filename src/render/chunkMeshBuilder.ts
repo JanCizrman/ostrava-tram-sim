@@ -913,18 +913,26 @@ function buildStopMeshes(
   shelterPostInst.userData.nearDetail = true;
 
   const totemPostInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.14, 2.8, 0.14),
+    new THREE.BoxGeometry(0.14, 2.95, 0.14),
     sharedMaterials.shelterAccent,
     n
   );
   totemPostInst.name = 'chunk-stop-totem-posts';
 
   const totemSignInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.12, 0.55, 0.48),
-    sharedMaterials.platformEdge,
+    new THREE.BoxGeometry(0.14, 0.62, 0.52),
+    sharedMaterials.shelterAccent,
     n
   );
   totemSignInst.name = 'chunk-stop-totem-signs';
+
+  const totemTimetableInst = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.15, 0.48, 0.34),
+    sharedMaterials.platformEdge,
+    n
+  );
+  totemTimetableInst.name = 'chunk-stop-totem-timetables';
+  totemTimetableInst.userData.nearDetail = true;
 
   const parentMat = new THREE.Matrix4();
   const localMat = new THREE.Matrix4();
@@ -972,13 +980,16 @@ function buildStopMeshes(
       shelterPostInst.setMatrixAt(i * 2 + j, parentMat.clone().multiply(localMat));
     }
 
-    // 6-7. Stop totem post + DPO sign plate near front end of platform
+    // 6-8. Stop totem post + DPO sign plate + timetable case near front end of platform
     const totemZ = Math.max(2.5, p.length * 0.5 - 0.85);
-    localMat.compose(new THREE.Vector3(0.45, 1.4, totemZ), new THREE.Quaternion(), scale);
+    localMat.compose(new THREE.Vector3(0.45, 1.48, totemZ), new THREE.Quaternion(), scale);
     totemPostInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
 
-    localMat.compose(new THREE.Vector3(0.45, 2.45, totemZ), new THREE.Quaternion(), scale);
+    localMat.compose(new THREE.Vector3(0.45, 2.65, totemZ), new THREE.Quaternion(), scale);
     totemSignInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
+
+    localMat.compose(new THREE.Vector3(0.45, 1.45, totemZ), new THREE.Quaternion(), scale);
+    totemTimetableInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
   }
 
   for (const inst of [
@@ -989,6 +1000,7 @@ function buildStopMeshes(
     shelterPostInst,
     totemPostInst,
     totemSignInst,
+    totemTimetableInst,
   ]) {
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);

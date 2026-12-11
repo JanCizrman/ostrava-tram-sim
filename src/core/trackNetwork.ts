@@ -1534,6 +1534,14 @@ export class TrackNetwork {
       }
     }
 
+    const effectiveLimitCap = controls.maxSpeedLimitKmh;
+    if (effectiveLimitCap !== undefined && effectiveLimitCap < effectiveLimitKmh) {
+      if (effectiveLimitCap < state.speedLimitKmh) {
+        speedLimitGraceRemainingSec = Math.max(speedLimitGraceRemainingSec, 2.0);
+      }
+      effectiveLimitKmh = effectiveLimitCap;
+    }
+
     const inSwitchOrCurveZone =
       controls.inSwitchOrCurveZone ??
       (effectiveLimitKmh < cfg.standardSpeedLimitKmh || rawInfo.inSwitchZone);
