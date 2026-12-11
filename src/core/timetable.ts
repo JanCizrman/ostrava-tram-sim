@@ -51,6 +51,9 @@ export interface TimetableSnapshot {
   readonly passengerCount: number;
   readonly driverScore: number;
   readonly stopsServiced: number;
+  readonly onTimeStopsServiced: number;
+  readonly delayedStopsServiced: number;
+  readonly totalPassengersServiced: number;
   readonly violationsCount: number;
   readonly lastViolationText: string | null;
   readonly stopCycleMessage: string;
@@ -134,6 +137,9 @@ export class ShiftTimetable {
   private passengerCount: number;
   private driverScore = 100;
   private stopsServiced = 0;
+  private onTimeStopsServiced = 0;
+  private delayedStopsServiced = 0;
+  private totalPassengersServiced = 0;
   private violationsCount = 0;
   private lastViolationText: string | null = null;
   private lastViolationTimeSec = -Infinity;
@@ -145,6 +151,7 @@ export class ShiftTimetable {
   private pendingBoardingStop: { stopId: number; name: string; arrivalDeviationSec: number } | null =
     null;
   private livePassengerAppliedForStop = false;
+  private lastSnapshot: TimetableSnapshot | null = null;
 
   constructor(
     options: {
@@ -159,14 +166,24 @@ export class ShiftTimetable {
     this.passengerCount = options.initialPassengers ?? 28;
   }
 
-  resetShift(lineLabel: string, orderedStops: readonly RouteStopDistance[]): void {
+  resetShift(
+    lineLabel: string,
+    orderedStops: readonly RouteStopDistance[],
+    initialPassengers?: number
+  ): void {
     this.lineLabel = lineLabel;
     this.elapsedShiftSec = 0;
     this.doorPhase = 'closed';
     this.boardingRemainingSec = 0;
     this.doorClosingRemainingSec = 0;
+    if (initialPassengers !== undefined && Number.isFinite(initialPassengers)) {
+      this.passengerCount = Math.max(0, Math.min(220, Math.round(initialPassengers)));
+    }
     this.driverScore = 100;
     this.stopsServiced = 0;
+    this.onTimeStopsServiced = 0;
+    this.delayedStopsServiced = 0;
+    this.totalPassengersServiced = 0;
     this.violationsCount = 0;
     this.lastViolationText = null;
     this.lastViolationTimeSec = -Infinity;
@@ -175,6 +192,7 @@ export class ShiftTimetable {
     this.pendingBoardingStop = null;
     this.livePassengerAppliedForStop = false;
     this.lastScheduleDeviationSec = 0;
+    this.lastSnapshot = null;
     this.scheduledStops = this.buildScheduleEntries(orderedStops, 0);
   }
 
@@ -189,6 +207,13 @@ export class ShiftTimetable {
       this.livePassengerAppliedForStop = true;
     }
     return this.passengerCount;
+  }
+
+  recordBoardedPassengers(count: number): void {
+    const added = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
+    if (added > 0) {
+      this.totalPassengersServiced += added;
+    }
   }
 
   recordViolation(pointsPenalty: number, reason: string): void {
@@ -399,11 +424,17 @@ export class ShiftTimetable {
         if (!this.livePassengerAppliedForStop) {
           const netDelta = (Math.abs(completed.stopId) % 15) - 4;
           this.passengerCount = Math.max(6, Math.min(145, this.passengerCount + netDelta));
+          this.totalPassengersServiced += Math.max(6, (Math.abs(completed.stopId) % 10) + 6);
         }
         this.livePassengerAppliedForStop = false;
 
         // Punctuality + comfort score update
         const absDev = Math.abs(completed.arrivalDeviationSec);
+        if (absDev <= 15) {
+          this.onTimeStopsServiced++;
+        } else {
+          this.delayedStopsServiced++;
+        }
         const punctualityPts = absDev <= 10 ? 5 : absDev <= 30 ? 2 : -4;
         const comfortFactor = comfort >= 85 ? 2 : comfort >= 65 ? 0 : -4;
         this.driverScore = Math.max(
@@ -490,7 +521,7 @@ export class ShiftTimetable {
         ? this.lastViolationText
         : null;
 
-    return {
+    const snapshot: TimetableSnapshot = {
       lineLabel: this.lineLabel,
       elapsedShiftSec: this.elapsedShiftSec,
       doorPhase: this.doorPhase,
@@ -509,9 +540,53 @@ export class ShiftTimetable {
       passengerCount: this.passengerCount,
       driverScore: Math.round(this.driverScore),
       stopsServiced: this.stopsServiced,
+      onTimeStopsServiced: this.onTimeStopsServiced,
+      delayedStopsServiced: this.delayedStopsServiced,
+      totalPassengersServiced: this.totalPassengersServiced,
       violationsCount: this.violationsCount,
       lastViolationText: activeViolationText,
       stopCycleMessage,
+    };
+    this.lastSnapshot = snapshot;
+    return snapshot;
+  }
+
+  getSnapshot(): TimetableSnapshot {
+    if (this.lastSnapshot) {
+      return {
+        ...this.lastSnapshot,
+        passengerCount: this.passengerCount,
+        driverScore: Math.round(this.driverScore),
+        stopsServiced: this.stopsServiced,
+        onTimeStopsServiced: this.onTimeStopsServiced,
+        delayedStopsServiced: this.delayedStopsServiced,
+        totalPassengersServiced: this.totalPassengersServiced,
+        violationsCount: this.violationsCount,
+      };
+    }
+    return {
+      lineLabel: this.lineLabel,
+      elapsedShiftSec: this.elapsedShiftSec,
+      doorPhase: this.doorPhase,
+      doorsOpen: this.doorPhase !== 'closed',
+      stopCyclePhase: 'driving',
+      boardingRemainingSec: this.boardingRemainingSec,
+      boardingTotalSec: this.boardingTotalSec,
+      activeStopId: null,
+      activeStopName: null,
+      nextScheduledStopName: null,
+      nextScheduledStopDistanceMeters: null,
+      scheduleDeviationSec: this.lastScheduleDeviationSec,
+      formattedDeviation: formatScheduleDeviation(this.lastScheduleDeviationSec),
+      passengerCount: this.passengerCount,
+      driverScore: Math.round(this.driverScore),
+      stopsServiced: this.stopsServiced,
+      onTimeStopsServiced: this.onTimeStopsServiced,
+      delayedStopsServiced: this.delayedStopsServiced,
+      totalPassengersServiced: this.totalPassengersServiced,
+      violationsCount: this.violationsCount,
+      lastViolationText: null,
+      stopCycleMessage: 'Volná trať DPO Ostrava',
     };
   }
 }

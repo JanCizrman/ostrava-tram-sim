@@ -7,25 +7,36 @@ import {
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
+  calculateTakeoverRewardCzk,
   createInitialNetworkTramState,
+  extractSavedProgressSummary,
   findNearestStop,
   formatHeadlightLabel,
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
   getControllerNotchSpec,
+  getTramDriveProfile,
   loadKeyBindings,
+  loadSaveData,
   nextHeadlightMode,
   nextTimeOfDay,
+  resetSaveData,
+  resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
+  saveGameData,
   stepControllerNotch,
   type ArticulatedPose,
+  type DpoLineDirection,
   type HeadlightMode,
   type KeyBindingMap,
   type NetworkTramState,
+  type OstravaSaveData,
   type StopPoint,
   type TimeOfDay,
   type TramControls,
+  type TramDriveProfile,
+  type TramModelId,
   type UpcomingTramSignal,
   type Vec2,
 } from '../core/index.ts';
@@ -37,7 +48,7 @@ import { TramCameraController } from './cameraController.ts';
 import { buildChunkGroup, disposeChunkGroup, setChunkNightFactor } from './chunkMeshBuilder.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { TramHud, type DriveMode } from '../ui/hud.ts';
-import { DispecerScreen } from '../ui/dispecer/dispecerScreen.ts';
+import { DispecerScreen, type DispecerTakeoverRequest } from '../ui/dispecer/dispecerScreen.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
@@ -141,6 +152,23 @@ export class OstravaSceneManager {
   private hasStartedShift = false;
   private activeGameMode: '3d' | 'dispecer' = '3d';
   private minimapBeforeDispecer = true;
+  private activeTramProfile: TramDriveProfile = getTramDriveProfile('stadler_nova');
+  private takeoverSession: {
+    vehicleId: string;
+    vehicleName: string;
+    modelId: TramModelId;
+    lineLabel: string;
+    distanceDrivenMeters: number;
+    lastPos: Vec2 | null;
+  } | null = null;
+  private best3DScore = 0;
+  private savedTouchMode: boolean | null = null;
+  private hasSavedDispecerProgress = false;
+  private lastAutosaveMs = 0;
+  private networkReadyResolve: (() => void) | null = null;
+  private readonly networkReadyPromise = new Promise<void>((resolve) => {
+    this.networkReadyResolve = resolve;
+  });
   private statusHint = '';
   private statusHintUntilMs = 0;
   private readonly controls: {
@@ -213,7 +241,16 @@ export class OstravaSceneManager {
       window.innerWidth / Math.max(1, window.innerHeight)
     );
 
-    this.keyBindings = loadKeyBindings(this.getSafeLocalStorage());
+    const storage = this.getSafeLocalStorage();
+    const savedProgress = loadSaveData(storage);
+    if (savedProgress) {
+      this.best3DScore = savedProgress.best3DScore;
+      this.timeOfDay = savedProgress.settings.timeOfDay;
+      this.audio.setMasterVolume(savedProgress.settings.masterVolume);
+      this.savedTouchMode = savedProgress.settings.touchMode;
+    }
+
+    this.keyBindings = loadKeyBindings(storage);
     this.hud = new TramHud(container, {
       onToggleCamera: () => this.toggleCamera(),
       onToggleDoors: () => this.toggleDoors(),
@@ -241,38 +278,70 @@ export class OstravaSceneManager {
         this.audio.unlock();
         this.setEmergencyBrake(active);
       },
+      onReturnToDispecer: () => this.returnFromTakeoverToDispecer(),
+      onTouchModeChange: (enabled) => {
+        this.savedTouchMode = enabled;
+        this.persistSave();
+      },
     });
     this.hud.setKeyBindings(this.keyBindings);
+    if (this.savedTouchMode !== null) {
+      this.hud.setTouchMode(this.savedTouchMode);
+    }
 
     this.minimap = new TramMinimap(container);
     this.dispecerScreen = new DispecerScreen(container, {
       onOpenMenu: () => this.toggleMenu(),
       onSwitchTo3D: () => this.exitDispecerMode(),
+      onTakeoverVehicle: (req) => void this.startTakeoverShift(req),
+      onProgressChanged: () => {
+        this.hasSavedDispecerProgress = true;
+        this.persistSave(true);
+      },
+      onResetProgress: () => this.handleResetProgress(),
     });
+    if (savedProgress?.dispecer) {
+      this.hasSavedDispecerProgress = this.dispecerScreen.importState(savedProgress.dispecer);
+    }
+
     this.mainMenu = new MainMenu(
       container,
       {
         keyBindings: this.keyBindings,
         volume01: this.audio.getMasterVolume(),
         timeOfDay: this.timeOfDay,
+        savedProgress: extractSavedProgressSummary(savedProgress),
       },
       {
         onStartShift: (sel) => {
+          this.takeoverSession = null;
+          this.applyTramProfile('stadler_nova');
           this.exitDispecerMode();
           void this.startLineShift(sel);
         },
-        onStartDispecer: () => this.enterDispecerMode(),
+        onStartDispecer: () => {
+          this.hasSavedDispecerProgress = true;
+          this.enterDispecerMode();
+          this.persistSave(true);
+        },
         onResume: () => this.setTemporaryHint('Směna pokračuje', 1000),
-        onSelectTimeOfDay: (time) => this.applyTimeOfDay(time),
+        onSelectTimeOfDay: (time) => {
+          this.applyTimeOfDay(time);
+          this.persistSave();
+        },
         onKeyBindingsChange: (bindings) => {
           this.keyBindings = { ...bindings };
           this.hud.setKeyBindings(this.keyBindings);
         },
-        onVolumeChange: (vol01) => this.audio.setMasterVolume(vol01),
+        onVolumeChange: (vol01) => {
+          this.audio.setMasterVolume(vol01);
+          this.persistSave();
+        },
         onTestBell: () => {
           this.audio.unlock();
           this.audio.playBell();
         },
+        onResetProgress: () => this.handleResetProgress(),
       }
     );
 
@@ -290,10 +359,17 @@ export class OstravaSceneManager {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('pointerdown', this.onFirstGesture);
+    window.addEventListener('beforeunload', this.onBeforeUnload);
   }
 
   private readonly onWindowBlur = (): void => {
     this.controls.emergencyBrake = false;
+  };
+
+  private readonly onBeforeUnload = (): void => {
+    if (this.hasStartedShift || this.hasSavedDispecerProgress) {
+      this.persistSave();
+    }
   };
 
   async start(): Promise<void> {
@@ -322,6 +398,7 @@ export class OstravaSceneManager {
           ];
 
     this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
+    this.networkReadyResolve?.();
     const startPos = this.trackNetwork.findInitialSpawnPosition({ x: 205, z: -222 }, 48);
     this.tramState = createInitialNetworkTramState(startPos, 28);
 
@@ -400,7 +477,10 @@ export class OstravaSceneManager {
     }
   }
 
-  private async startLineShift(selection: MainMenuStartSelection): Promise<void> {
+  private async startLineShift(
+    selection: MainMenuStartSelection,
+    initialPassengers = 24
+  ): Promise<void> {
     this.audio.unlock();
     if (!this.trackNetwork) return;
 
@@ -414,7 +494,7 @@ export class OstravaSceneManager {
     this.activeLineNumber = shift.lineNumber;
     this.activeBuseDestination = shift.buseDestination;
 
-    this.tramState = createInitialNetworkTramState(shift.spawnPosition, 24);
+    this.tramState = createInitialNetworkTramState(shift.spawnPosition, initialPassengers);
     this.controllerNotchIndex = 0;
     this.reverseArmed = false;
     this.controls.emergencyBrake = false;
@@ -428,7 +508,7 @@ export class OstravaSceneManager {
       4500
     );
     const ordered = trackOrdered.length > 0 ? trackOrdered : shift.orderedRouteStops;
-    this.timetable.resetShift(shift.lineLabel, ordered);
+    this.timetable.resetShift(shift.lineLabel, ordered, initialPassengers);
 
     this.driveMode = selection.driveMode;
     this.reachableStops = this.trackNetwork.getReachableStops(shift.spawnPosition, this.stops);
@@ -460,6 +540,104 @@ export class OstravaSceneManager {
     );
   }
 
+  private applyTramProfile(modelId: TramModelId): void {
+    this.activeTramProfile = getTramDriveProfile(modelId);
+    this.tram.setTramProfile(modelId);
+  }
+
+  private async startTakeoverShift(req: DispecerTakeoverRequest): Promise<void> {
+    if (!this.trackNetwork) {
+      await this.networkReadyPromise;
+    }
+    this.hasSavedDispecerProgress = true;
+    this.applyTramProfile(req.modelId);
+    const lineId = resolveDispecerLineTo3DLineId({
+      numberLabel: req.lineNumber,
+      stopIds: [...req.lineStopIds],
+    });
+    const direction: DpoLineDirection = req.direction === -1 ? 'reverse' : 'forward';
+    const initialPassengers = Math.max(
+      8,
+      Math.min(this.activeTramProfile.capacity, req.passengersOnBoard || 24)
+    );
+
+    this.takeoverSession = {
+      vehicleId: req.vehicleId,
+      vehicleName: req.vehicleName,
+      modelId: req.modelId,
+      lineLabel: req.lineName,
+      distanceDrivenMeters: 0,
+      lastPos: null,
+    };
+
+    this.exitDispecerMode();
+    await this.startLineShift(
+      {
+        lineId,
+        direction,
+        timeOfDay: this.timeOfDay,
+        driveMode: 'navigation',
+      },
+      initialPassengers
+    );
+    this.setTemporaryHint(
+      `Převzato řízení: ${this.activeTramProfile.displayName} (${req.vehicleName}) • Linka ${req.lineNumber}`,
+      3600
+    );
+    this.persistSave(true);
+  }
+
+  private returnFromTakeoverToDispecer(): void {
+    if (!this.takeoverSession) {
+      this.enterDispecerMode();
+      return;
+    }
+
+    const tt = this.timetable.getSnapshot();
+    const reward = calculateTakeoverRewardCzk({
+      onTimeStopsServiced: tt.onTimeStopsServiced,
+      delayedStopsServiced: tt.delayedStopsServiced,
+      passengersServiced: tt.totalPassengersServiced,
+      violationsCount: tt.violationsCount,
+      distanceDrivenMeters: this.takeoverSession.distanceDrivenMeters,
+    });
+    this.best3DScore = Math.max(this.best3DScore, Math.round(tt.driverScore));
+    const session = this.takeoverSession;
+    this.takeoverSession = null;
+
+    this.enterDispecerMode();
+    this.dispecerScreen.creditTakeoverEarnings(
+      reward.totalCzk,
+      tt.totalPassengersServiced,
+      session.vehicleId
+    );
+  }
+
+  private persistSave(includeDispecer = this.hasSavedDispecerProgress): void {
+    const data: OstravaSaveData = {
+      version: 1,
+      savedAtIso: new Date().toISOString(),
+      dispecer: includeDispecer ? this.dispecerScreen.exportState() : null,
+      best3DScore: this.best3DScore,
+      settings: {
+        touchMode: this.savedTouchMode,
+        timeOfDay: this.timeOfDay,
+        masterVolume: this.audio.getMasterVolume(),
+      },
+    };
+    saveGameData(this.getSafeLocalStorage(), data);
+    this.mainMenu.setSavedProgress(extractSavedProgressSummary(data));
+  }
+
+  private handleResetProgress(): void {
+    resetSaveData(this.getSafeLocalStorage());
+    this.best3DScore = 0;
+    this.hasSavedDispecerProgress = false;
+    this.takeoverSession = null;
+    this.dispecerScreen.resetGame();
+    this.mainMenu.setSavedProgress(extractSavedProgressSummary(null));
+  }
+
   private enterDispecerMode(): void {
     this.audio.unlock();
     if (this.activeGameMode !== 'dispecer') {
@@ -487,7 +665,11 @@ export class OstravaSceneManager {
     if (this.mainMenu.isVisible() && !this.hasStartedShift) {
       return;
     }
-    this.mainMenu.setVisible(!this.mainMenu.isVisible());
+    const nextOpen = !this.mainMenu.isVisible();
+    if (nextOpen) {
+      this.persistSave();
+    }
+    this.mainMenu.setVisible(nextOpen);
     this.controls.emergencyBrake = false;
   }
 
@@ -501,6 +683,7 @@ export class OstravaSceneManager {
     this.audio.unlock();
     const next = nextTimeOfDay(this.timeOfDay);
     this.applyTimeOfDay(next);
+    this.persistSave();
     this.setTemporaryHint(`Denní doba: ${LIGHTING_PRESETS[next].label}`, 1500);
   }
 
@@ -880,6 +1063,10 @@ export class OstravaSceneManager {
         inSwitchZone: false,
       });
       this.dispecerScreen.stepAndRender(rawDt, nowMs, menuOpen);
+      if (nowMs - this.lastAutosaveMs >= 30_000 && (this.hasStartedShift || this.hasSavedDispecerProgress)) {
+        this.lastAutosaveMs = nowMs;
+        this.persistSave();
+      }
       return;
     }
 
@@ -911,11 +1098,26 @@ export class OstravaSceneManager {
       this.statusHint = '';
     }
 
-    this.tramState = this.trackNetwork.stepTram(this.tramState, currentControls, dt);
+    this.tramState = this.trackNetwork.stepTram(
+      this.tramState,
+      currentControls,
+      dt,
+      this.activeTramProfile.physicsOverrides
+    );
     const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
     this.lastPose = pose;
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
+
+    if (this.takeoverSession && dt > 0) {
+      if (this.takeoverSession.lastPos) {
+        this.takeoverSession.distanceDrivenMeters += Math.hypot(
+          pose.joint.x - this.takeoverSession.lastPos.x,
+          pose.joint.z - this.takeoverSession.lastPos.z
+        );
+      }
+      this.takeoverSession.lastPos = { x: pose.joint.x, z: pose.joint.z };
+    }
 
     if (this.signalManager) {
       this.signalManager.step(dt, this.trackNetwork.getSwitches());
@@ -971,6 +1173,9 @@ export class OstravaSceneManager {
       pose,
     });
     const pedNetDelta = pedRes.boardedDelta - pedRes.alightedDelta;
+    if (pedRes.boardedDelta > 0) {
+      this.timetable.recordBoardedPassengers(pedRes.boardedDelta);
+    }
     const livePassengerCount =
       pedNetDelta !== 0
         ? this.timetable.applyLivePassengerDelta(pedNetDelta)
@@ -1071,6 +1276,24 @@ export class OstravaSceneManager {
       routeEdgeIds: this.trackNetwork.getRouteEdgeIdsAhead(this.tramState.position, 400),
     });
 
+    if (Math.round(tt.driverScore) > this.best3DScore) {
+      this.best3DScore = Math.round(tt.driverScore);
+    }
+    if (nowMs - this.lastAutosaveMs >= 30_000 && (this.hasStartedShift || this.hasSavedDispecerProgress)) {
+      this.lastAutosaveMs = nowMs;
+      this.persistSave();
+    }
+
+    const takeoverEarnings = this.takeoverSession
+      ? calculateTakeoverRewardCzk({
+          onTimeStopsServiced: tt.onTimeStopsServiced,
+          delayedStopsServiced: tt.delayedStopsServiced,
+          passengersServiced: tt.totalPassengersServiced,
+          violationsCount: tt.violationsCount,
+          distanceDrivenMeters: this.takeoverSession.distanceDrivenMeters,
+        }).totalCzk
+      : 0;
+
     this.hud.update({
       speedKmh,
       speedLimitKmh: this.tramState.speedLimitKmh,
@@ -1116,6 +1339,14 @@ export class OstravaSceneManager {
       timeOfDay: this.timeOfDay,
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
+      tramDisplayName: this.activeTramProfile.displayName,
+      dispecerTakeover: this.takeoverSession
+        ? {
+            active: true,
+            earningsCzk: takeoverEarnings,
+            vehicleLabel: this.takeoverSession.vehicleName,
+          }
+        : null,
     });
 
     const totalTrackLen = this.trackNetwork
@@ -1180,6 +1411,7 @@ export class OstravaSceneManager {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('pointerdown', this.onFirstGesture);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
     this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();

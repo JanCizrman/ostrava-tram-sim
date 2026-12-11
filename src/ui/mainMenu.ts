@@ -3,12 +3,14 @@ import {
   KEY_ACTION_DEFINITIONS,
   LIGHTING_PRESETS,
   assignKeyBinding,
+  formatCzkAmount,
   formatKeyCodeLabel,
   resetKeyBindings,
   saveKeyBindings,
   type DpoLineDirection,
   type KeyActionId,
   type KeyBindingMap,
+  type SavedProgressSummary,
   type TimeOfDay,
 } from '../core/index.ts';
 
@@ -30,12 +32,14 @@ export interface MainMenuCallbacks {
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
   readonly onVolumeChange: (volume01: number) => void;
   readonly onTestBell: () => void;
+  readonly onResetProgress: () => void;
 }
 
 export interface MainMenuInitialState {
   readonly keyBindings: KeyBindingMap;
   readonly volume01: number;
   readonly timeOfDay?: TimeOfDay;
+  readonly savedProgress?: SavedProgressSummary;
 }
 
 function renderCockySvg(
@@ -86,6 +90,10 @@ export class MainMenu {
   private readonly timeButtons = new Map<TimeOfDay, HTMLButtonElement>();
   private readonly startBtn: HTMLButtonElement;
   private readonly startDispecerBtn: HTMLButtonElement;
+  private readonly dispecerSaveBadgeEl: HTMLElement;
+  private readonly resetProgressBtn: HTMLButtonElement;
+  private readonly bestScoreBadgeEl: HTMLElement;
+  private readonly resetConfirmModalEl: HTMLElement;
   private readonly resumeBtn: HTMLButtonElement;
   private readonly keybindRowsEl: HTMLElement;
   private readonly keybindNoticeEl: HTMLElement;
@@ -104,6 +112,7 @@ export class MainMenu {
   private listeningAction: KeyActionId | null = null;
   private visible = true;
   private hasStartedOnce = false;
+  private savedProgress: SavedProgressSummary;
 
   constructor(
     container: HTMLElement,
@@ -113,6 +122,12 @@ export class MainMenu {
     this.callbacks = callbacks;
     this.keyBindings = { ...initial.keyBindings };
     this.selectedTime = initial.timeOfDay ?? 'day';
+    this.savedProgress = initial.savedProgress ?? {
+      hasDispecerSave: false,
+      budgetCzk: 0,
+      day: 1,
+      best3DScore: 0,
+    };
 
     this.backdrop = document.createElement('div');
     this.backdrop.setAttribute('data-role', 'main-menu');
@@ -161,7 +176,10 @@ export class MainMenu {
                     <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;">Režim 1 • Aktivní</div>
                     <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#f8fafc;">Směna DPO &amp; Volná jízda</h2>
                   </div>
-                  <span style="padding:3px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(34,197,94,0.2);border:1px solid rgba(74,222,128,0.5);color:#86efac;">Hratelné</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span data-role="menu-best-score" style="display:none;padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(250,204,21,0.18);border:1px solid rgba(250,204,21,0.45);color:#fde047;"></span>
+                    <span style="padding:3px 9px;border-radius:999px;font-size:0.7rem;font-weight:700;background:rgba(34,197,94,0.2);border:1px solid rgba(74,222,128,0.5);color:#86efac;">Hratelné</span>
+                  </div>
                 </div>
 
                 <div data-role="line-cards" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px;"></div>
@@ -203,7 +221,7 @@ export class MainMenu {
                     <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:700;">Režim 2 • Tycoon</div>
                     <h2 style="margin:2px 0 0;font-size:1.05rem;font-weight:800;color:#f8fafc;">Dispečer DPO (Ostrava Tycoon)</h2>
                   </div>
-                  <span style="padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;white-space:nowrap;">Nový režim</span>
+                  <span data-role="dispecer-save-badge" style="padding:3px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;white-space:nowrap;">Nový režim</span>
                 </div>
                 <p style="margin:0;font-size:0.78rem;line-height:1.45;color:#cbd5e1;">
                   Řiďte celý tramvajový provoz Ostravy z dispečinku na 2.5D izometrické mapě. Stavějte nové tratě a zastávky, nakupujte tramvaje T3, VarioLF a Stadler nOVA a zvládejte špičky i velké ostravské akce.
@@ -219,9 +237,14 @@ export class MainMenu {
                     <b style="color:#f8fafc;">Obchod, vozovna a správa linek</b><br/>Rozšiřování vozového parku a vypravování posil
                   </div>
                 </div>
-                <button type="button" data-role="menu-start-dispecer" style="margin-top:auto;padding:10px 14px;border-radius:9px;border:none;font-size:0.84rem;font-weight:800;background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;cursor:pointer;box-shadow:0 6px 18px rgba(2,132,199,0.35);">
-                  Spustit Dispečer DPO
-                </button>
+                <div style="margin-top:auto;display:flex;flex-direction:column;gap:7px;">
+                  <button type="button" data-role="menu-start-dispecer" style="padding:10px 14px;border-radius:9px;border:none;font-size:0.84rem;font-weight:800;background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;cursor:pointer;box-shadow:0 6px 18px rgba(2,132,199,0.35);">
+                    Spustit Dispečer DPO
+                  </button>
+                  <button type="button" data-role="menu-reset-progress" style="padding:7px 12px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);background:rgba(127,29,29,0.28);color:#fecaca;font-size:0.76rem;font-weight:700;cursor:pointer;">
+                    Nová hra / Reset postupu
+                  </button>
+                </div>
               </div>
             </div>
           </section>
@@ -336,6 +359,17 @@ export class MainMenu {
           </section>
         </div>
       </div>
+
+      <div data-role="menu-reset-confirm" style="position:fixed;inset:0;z-index:280;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.8);backdrop-filter:blur(6px);padding:16px;">
+        <div style="width:min(420px,92vw);padding:20px;border-radius:14px;background:#0f172a;border:1px solid rgba(248,113,113,0.55);box-shadow:0 20px 50px rgba(0,0,0,0.72);">
+          <h3 style="margin:0 0 8px;font-size:1rem;font-weight:800;color:#f8fafc;">Nová hra / Reset postupu</h3>
+          <p style="margin:0 0 16px;font-size:0.82rem;line-height:1.45;color:#cbd5e1;">Opravdu chcete smazat uložený postup a začít novou hru?</p>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" data-role="menu-reset-cancel" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(30,41,59,0.85);color:#e2e8f0;font-weight:700;cursor:pointer;">Zrušit</button>
+            <button type="button" data-role="menu-reset-confirm-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#dc2626;color:#ffffff;font-weight:800;cursor:pointer;">Ano, resetovat</button>
+          </div>
+        </div>
+      </div>
     `;
 
     container.appendChild(this.backdrop);
@@ -356,6 +390,10 @@ export class MainMenu {
     this.modeFreeBtn = this.backdrop.querySelector('[data-role="mode-free"]')!;
     this.startBtn = this.backdrop.querySelector('[data-role="menu-start"]')!;
     this.startDispecerBtn = this.backdrop.querySelector('[data-role="menu-start-dispecer"]')!;
+    this.dispecerSaveBadgeEl = this.backdrop.querySelector('[data-role="dispecer-save-badge"]')!;
+    this.resetProgressBtn = this.backdrop.querySelector('[data-role="menu-reset-progress"]')!;
+    this.bestScoreBadgeEl = this.backdrop.querySelector('[data-role="menu-best-score"]')!;
+    this.resetConfirmModalEl = this.backdrop.querySelector('[data-role="menu-reset-confirm"]')!;
     this.resumeBtn = this.backdrop.querySelector('[data-role="menu-resume"]')!;
     this.keybindRowsEl = this.backdrop.querySelector('[data-role="keybind-rows"]')!;
     this.keybindNoticeEl = this.backdrop.querySelector('[data-role="keybind-notice"]')!;
@@ -408,6 +446,21 @@ export class MainMenu {
       this.callbacks.onStartDispecer();
     });
 
+    this.resetProgressBtn.addEventListener('click', () => {
+      this.resetConfirmModalEl.style.display = 'flex';
+    });
+    this.backdrop
+      .querySelector<HTMLButtonElement>('[data-role="menu-reset-cancel"]')!
+      .addEventListener('click', () => {
+        this.resetConfirmModalEl.style.display = 'none';
+      });
+    this.backdrop
+      .querySelector<HTMLButtonElement>('[data-role="menu-reset-confirm-btn"]')!
+      .addEventListener('click', () => {
+        this.resetConfirmModalEl.style.display = 'none';
+        this.callbacks.onResetProgress();
+      });
+
     this.resumeBtn.addEventListener('click', () => {
       this.setVisible(false);
       this.callbacks.onResume();
@@ -435,6 +488,7 @@ export class MainMenu {
 
     this.setActiveTab('modes');
     this.renderModesTab();
+    this.renderSavedProgress();
     this.renderControlsTab();
   }
 
@@ -532,6 +586,35 @@ export class MainMenu {
   markStarted(): void {
     this.hasStartedOnce = true;
     this.resumeBtn.style.display = 'inline-block';
+  }
+
+  setSavedProgress(summary: SavedProgressSummary): void {
+    this.savedProgress = summary;
+    this.renderSavedProgress();
+  }
+
+  private renderSavedProgress(): void {
+    if (this.savedProgress.hasDispecerSave) {
+      const budgetText = formatCzkAmount(this.savedProgress.budgetCzk);
+      this.dispecerSaveBadgeEl.textContent = `Pokračovat (Rozpočet ${budgetText})`;
+      this.dispecerSaveBadgeEl.style.background = 'rgba(14,116,144,0.38)';
+      this.dispecerSaveBadgeEl.style.borderColor = 'rgba(56,189,248,0.65)';
+      this.dispecerSaveBadgeEl.style.color = '#bae6fd';
+      this.startDispecerBtn.textContent = `Pokračovat (Rozpočet ${budgetText})`;
+    } else {
+      this.dispecerSaveBadgeEl.textContent = 'Nový režim';
+      this.dispecerSaveBadgeEl.style.background = 'rgba(16,185,129,0.2)';
+      this.dispecerSaveBadgeEl.style.borderColor = 'rgba(52,211,153,0.5)';
+      this.dispecerSaveBadgeEl.style.color = '#6ee7b7';
+      this.startDispecerBtn.textContent = 'Spustit Dispečer DPO';
+    }
+
+    if (this.savedProgress.best3DScore > 0) {
+      this.bestScoreBadgeEl.style.display = 'inline-block';
+      this.bestScoreBadgeEl.textContent = `Nejlepší skóre: ${this.savedProgress.best3DScore} b.`;
+    } else {
+      this.bestScoreBadgeEl.style.display = 'none';
+    }
   }
 
   private renderModesTab(): void {

@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import {
   getCockyDots,
+  getTramDriveProfile,
   type ArticulatedPose,
   type DoorPhase,
   type HeadlightMode,
+  type TramModelId,
   type UpcomingTramSignal,
 } from '../core/index.ts';
 
@@ -38,6 +40,12 @@ export class StadlerTangoNF2 {
   private readonly frontWindshield: THREE.Mesh;
   private readonly doorLeaves: SlidingDoorLeaf[] = [];
   private readonly doorSignalLedMat: THREE.MeshStandardMaterial;
+  private readonly bodyMat: THREE.MeshStandardMaterial;
+  private readonly upperBodyMat: THREE.MeshStandardMaterial;
+  private readonly roofMat: THREE.MeshStandardMaterial;
+  private readonly maskMat: THREE.MeshStandardMaterial;
+  private readonly stripeMat: THREE.MeshStandardMaterial;
+  private readonly accentStripeMeshes: THREE.Mesh[] = [];
   private doorOpenProgress = 0;
   private doorBlinkTimer = 0;
 
@@ -71,6 +79,11 @@ export class StadlerTangoNF2 {
       roughness: 0.35,
       metalness: 0.25,
     });
+    const upperBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x0099b8,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
     const darkMask = new THREE.MeshStandardMaterial({
       color: 0x111827,
       roughness: 0.28,
@@ -81,6 +94,16 @@ export class StadlerTangoNF2 {
       roughness: 0.55,
       metalness: 0.15,
     });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.38,
+      metalness: 0.15,
+    });
+    this.bodyMat = dpoTurquoise;
+    this.upperBodyMat = upperBodyMat;
+    this.roofMat = roofWhite;
+    this.maskMat = darkMask;
+    this.stripeMat = stripeMat;
     const glassMat = new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       roughness: 0.12,
@@ -210,11 +233,23 @@ export class StadlerTangoNF2 {
 
       const upperHeader = new THREE.Mesh(
         new THREE.BoxGeometry(width, 0.51, length),
-        dpoTurquoise
+        upperBodyMat
       );
       upperHeader.position.set(0, 2.8, 0);
       upperHeader.castShadow = true;
       sec.add(upperHeader);
+
+      // Optional DPO accent waist stripe (visible on Tatra T3 & VarioLF liveries)
+      for (const side of [-1, 1]) {
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(0.03, 0.16, length - 0.08),
+          stripeMat
+        );
+        stripe.position.set(side * (width * 0.5 + 0.015), 1.05, 0);
+        stripe.visible = false;
+        sec.add(stripe);
+        this.accentStripeMeshes.push(stripe);
+      }
 
       const upperWindowStrip = new THREE.Mesh(
         new THREE.BoxGeometry(width + 0.03, 0.24, length - 0.15),
@@ -744,5 +779,18 @@ export class StadlerTangoNF2 {
 
   setDoorsOpen(open: boolean): void {
     this.updateDoors(0, open ? 'open' : 'closed', true);
+  }
+
+  setTramProfile(modelId: TramModelId): void {
+    const profile = getTramDriveProfile(modelId);
+    const { livery } = profile;
+    this.bodyMat.color.setHex(livery.bodyHex);
+    this.upperBodyMat.color.setHex(livery.upperHex);
+    this.roofMat.color.setHex(livery.roofHex);
+    this.maskMat.color.setHex(livery.maskHex);
+    this.stripeMat.color.setHex(livery.stripeHex);
+    for (const stripe of this.accentStripeMeshes) {
+      stripe.visible = livery.showAccentStripe;
+    }
   }
 }

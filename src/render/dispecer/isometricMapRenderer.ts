@@ -35,10 +35,10 @@ import {
 
 export type DispecerMapTool = 'inspect' | 'build_track' | 'build_stop';
 
-export interface DispecerMapHit {
-  readonly kind: 'stop' | 'track';
-  readonly id: string;
-}
+export type DispecerMapHit =
+  | { readonly kind: 'stop'; readonly id: string }
+  | { readonly kind: 'track'; readonly id: string }
+  | { readonly kind: 'vehicle'; readonly id: string; readonly screenX: number; readonly screenY: number };
 
 interface PlacedBox {
   readonly x: number;
@@ -110,6 +110,7 @@ export class IsometricOstravaMapRenderer {
   private cameraInitialized = false;
 
   private hoverHit: DispecerMapHit | null = null;
+  private selectedVehicleId: string | null = null;
   private latestSnapshot: DispecerSnapshot | null = null;
   private activeTool: DispecerMapTool = 'inspect';
   private cityLayout: OstravaCityLayout | null = null;
@@ -127,9 +128,9 @@ export class IsometricOstravaMapRenderer {
   private pinchStartZoom = 1.0;
   private pinchStartWorld = { wx: 15, wy: 15 };
 
-  private readonly onClickHit: (hit: DispecerMapHit) => void;
+  private readonly onClickHit: (hit: DispecerMapHit | null) => void;
 
-  constructor(canvas: HTMLCanvasElement, onClickHit: (hit: DispecerMapHit) => void) {
+  constructor(canvas: HTMLCanvasElement, onClickHit: (hit: DispecerMapHit | null) => void) {
     this.canvas = canvas;
     const context = canvas.getContext('2d');
     if (!context) {
@@ -149,6 +150,10 @@ export class IsometricOstravaMapRenderer {
   setTool(tool: DispecerMapTool): void {
     this.activeTool = tool;
     this.canvas.style.cursor = tool === 'inspect' ? 'grab' : 'crosshair';
+  }
+
+  setSelectedVehicleId(vehicleId: string | null): void {
+    this.selectedVehicleId = vehicleId;
   }
 
   resize(width: number, height: number): void {
@@ -298,9 +303,7 @@ export class IsometricOstravaMapRenderer {
         ev.clientY <= rect.bottom
       ) {
         const hit = this.pickHit(ev.clientX - rect.left, ev.clientY - rect.top);
-        if (hit) {
-          this.onClickHit(hit);
-        }
+        this.onClickHit(hit);
       }
     }
     this.wasPinching = false;
@@ -330,6 +333,11 @@ export class IsometricOstravaMapRenderer {
       if (trackHit) return trackHit;
     }
 
+    if (this.activeTool === 'inspect') {
+      const vehHit = this.findNearestVehicle(snap, sx, sy);
+      if (vehHit) return vehHit;
+    }
+
     let bestStop: { id: string; distSq: number } | null = null;
     const stopRadius = 26 * Math.max(0.85, this.cam.zoom * 0.95);
     for (const stop of snap.stops) {
@@ -342,6 +350,31 @@ export class IsometricOstravaMapRenderer {
     if (bestStop) return { kind: 'stop', id: bestStop.id };
 
     return this.findNearestTrack(snap, sx, sy, false);
+  }
+
+  private findNearestVehicle(
+    snap: DispecerSnapshot,
+    sx: number,
+    sy: number
+  ): DispecerMapHit | null {
+    const z = this.cam.zoom;
+    const radius = Math.max(24, 28 * z);
+    const maxDistSq = radius * radius;
+    let best: { id: string; distSq: number; screenX: number; screenY: number } | null = null;
+
+    for (const veh of snap.vehicles) {
+      if (veh.lineId === null) continue;
+      const pos = worldToScreen(veh.x, veh.y, this.cam);
+      const bodyDistSq = (sx - pos.x) ** 2 + (sy - (pos.y - 3 * z)) ** 2;
+      const badgeDistSq = (sx - pos.x) ** 2 + (sy - (pos.y - 19 * z)) ** 2;
+      const dSq = Math.min(bodyDistSq, badgeDistSq);
+      if (dSq <= maxDistSq && (!best || dSq < best.distSq)) {
+        best = { id: veh.id, distSq: dSq, screenX: pos.x, screenY: pos.y };
+      }
+    }
+    return best
+      ? { kind: 'vehicle', id: best.id, screenX: best.screenX, screenY: best.screenY }
+      : null;
   }
 
   private findNearestTrack(
@@ -921,6 +954,16 @@ export class IsometricOstravaMapRenderer {
     const angle = worldDirToScreenAngle(Math.cos(veh.headingRad), Math.sin(veh.headingRad));
 
     ctx.save();
+
+    const isSelected = veh.id === this.selectedVehicleId;
+    const isHovered = this.hoverHit?.kind === 'vehicle' && this.hoverHit.id === veh.id;
+    if (isSelected || isHovered) {
+      ctx.strokeStyle = isSelected ? '#facc15' : 'rgba(56, 189, 248, 0.9)';
+      ctx.lineWidth = (isSelected ? 2.6 : 1.8) * z;
+      ctx.beginPath();
+      ctx.ellipse(pos.x, pos.y, 19 * z, 11 * z, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Subtle boarding ring + animated boarding/alighting pedestrians when stopped at platform
     if (veh.dwellRemainingMin > 0.01) {

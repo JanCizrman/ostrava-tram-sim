@@ -121,3 +121,25 @@ export interface ActionResult {
   readonly ok: boolean;
   readonly message: string;
 }
+
+export interface DispecerSavedState {
+  readonly budgetCzk: number;
+  readonly reputation: number;
+  readonly day: number;
+  readonly timeMinutes: number;
+  readonly speed: GameSpeed;
+  readonly depot: DepotState;
+  readonly builtStopIds: readonly string[];
+  readonly upgradedStopIds: readonly string[];
+  readonly builtTrackIds: readonly string[];
+  readonly vehicles: readonly DispecerVehicle[];
+  readonly lines: readonly DispecerLine[];
+  readonly stats: DispecerStats;
+  readonly vehicleSeq: number;
+  readonly lineSeq: number;
+  readonly eventSeq: number;
+  readonly nextEventCooldownMin: number;
+  readonly activeEvent: DispecerEvent | null;
+  readonly gameOver: boolean;
+  readonly gameOverReason: string | null;
+}

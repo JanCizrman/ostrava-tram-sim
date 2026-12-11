@@ -3,6 +3,7 @@ import {
   DEFAULT_KEY_BINDINGS,
   LIGHTING_PRESETS,
   classifyScheduleDeviation,
+  formatCzkAmount,
   formatHeadlightLabel,
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
@@ -67,6 +68,12 @@ export interface HudSnapshot {
   readonly timeOfDay: TimeOfDay;
   readonly headlightMode: HeadlightMode;
   readonly minimapVisible: boolean;
+  readonly tramDisplayName?: string;
+  readonly dispecerTakeover?: {
+    readonly active: boolean;
+    readonly earningsCzk: number;
+    readonly vehicleLabel: string;
+  } | null;
 }
 
 export interface TramHudCallbacks {
@@ -84,6 +91,8 @@ export interface TramHudCallbacks {
   readonly onControllerStepDown: () => void;
   readonly onControllerNeutral: () => void;
   readonly onEmergencyBrakeChange: (active: boolean) => void;
+  readonly onReturnToDispecer?: () => void;
+  readonly onTouchModeChange?: (enabled: boolean) => void;
 }
 
 const HUD_STYLE_ID = 'tsw-hud-styles';
@@ -680,6 +689,9 @@ export class TramHud {
   private readonly root: HTMLDivElement;
 
   // Top BUSE bar + context strip
+  private readonly takeoverBarEl: HTMLElement;
+  private readonly takeoverStatusTextEl: HTMLElement;
+  private readonly returnToDispecerBtn: HTMLButtonElement;
   private readonly lineLabelEl: HTMLElement;
   private readonly nextStopEl: HTMLElement;
   private readonly deviationBadgeEl: HTMLElement;
@@ -704,6 +716,7 @@ export class TramHud {
   private readonly speedLimitTagEl: HTMLElement;
   private readonly upcomingLimitEl: HTMLElement;
   private readonly doorsBtn: HTMLButtonElement;
+  private readonly tramFooterEl: HTMLElement;
 
   // Top-right signal & telemetry card
   private readonly cockyTlEl: SVGCircleElement;
@@ -748,11 +761,13 @@ export class TramHud {
   private readonly touchBellBtn: HTMLButtonElement;
   private readonly touchCamBtn: HTMLButtonElement;
 
+  private readonly callbacks: TramHudCallbacks;
   private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
   private helpOpen = false;
   private touchMode = false;
 
   constructor(container: HTMLElement, callbacks: TramHudCallbacks) {
+    this.callbacks = callbacks;
     ensureHudStyles();
 
     this.root = document.createElement('div');
@@ -767,6 +782,10 @@ export class TramHud {
     this.root.innerHTML = `
       <!-- 1. TOP CENTER BUSE STRIP + CONTEXT -->
       <div class="tsw-top-wrap">
+        <div class="tsw-glass" data-role="dispecer-takeover-bar" style="display:none;align-items:center;gap:10px;padding:6px 12px;border-radius:999px;border:1px solid rgba(56,189,248,0.55);background:rgba(12,24,42,0.88);pointer-events:auto;">
+          <span data-role="takeover-status-text" style="font-size:12px;font-weight:800;color:#e0f2fe;letter-spacing:0.01em;white-space:nowrap;">Režim Dispečer • Výdělek: +0 Kč</span>
+          <button type="button" data-role="return-to-dispecer-btn" style="cursor:pointer;padding:4px 10px;border-radius:999px;border:1px solid rgba(45,212,191,0.65);background:rgba(13,148,136,0.34);color:#99f6e4;font-size:11.5px;font-weight:800;white-space:nowrap;">Zpět do Dispečera</button>
+        </div>
         <div class="tsw-glass tsw-buse-bar" data-role="buse-bar">
           <span class="tsw-buse-item">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -865,7 +884,7 @@ export class TramHud {
           <button type="button" class="tsw-doors-btn" data-role="doors-btn">
             DVEŘE ZAVŘENY
           </button>
-          <div class="tsw-tram-footer">DPO OSTRAVA • Stadler Tango NF2</div>
+          <div class="tsw-tram-footer" data-role="tram-footer">DPO OSTRAVA • Stadler Tango NF2</div>
         </div>
       </div>
 
@@ -976,6 +995,9 @@ export class TramHud {
 
     container.appendChild(this.root);
 
+    this.takeoverBarEl = this.root.querySelector('[data-role="dispecer-takeover-bar"]')!;
+    this.takeoverStatusTextEl = this.root.querySelector('[data-role="takeover-status-text"]')!;
+    this.returnToDispecerBtn = this.root.querySelector('[data-role="return-to-dispecer-btn"]')!;
     this.lineLabelEl = this.root.querySelector('[data-role="line-label"]')!;
     this.nextStopEl = this.root.querySelector('[data-role="next-stop"]')!;
     this.deviationBadgeEl = this.root.querySelector('[data-role="deviation"]')!;
@@ -1002,6 +1024,7 @@ export class TramHud {
     this.speedLimitTagEl = this.root.querySelector('[data-role="speed-limit-tag"]')!;
     this.upcomingLimitEl = this.root.querySelector('[data-role="upcoming-limit"]')!;
     this.doorsBtn = this.root.querySelector('[data-role="doors-btn"]')!;
+    this.tramFooterEl = this.root.querySelector('[data-role="tram-footer"]')!;
 
     this.cockyTlEl = this.root.querySelector('[data-role="cocky-tl"]')!;
     this.cockyTcEl = this.root.querySelector('[data-role="cocky-tc"]')!;
@@ -1048,8 +1071,13 @@ export class TramHud {
       ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
     this.setTouchMode(autoTouch);
 
+    this.returnToDispecerBtn.addEventListener('click', () => {
+      this.callbacks.onReturnToDispecer?.();
+    });
+
     this.touchToggleBtn.addEventListener('click', () => {
       this.setTouchMode(!this.touchMode);
+      this.callbacks.onTouchModeChange?.(this.touchMode);
     });
     this.touchStepUpBtn.addEventListener('click', callbacks.onControllerStepUp);
     this.touchNeutralBtn.addEventListener('click', callbacks.onControllerNeutral);
@@ -1134,6 +1162,17 @@ export class TramHud {
   }
 
   update(snapshot: HudSnapshot): void {
+    // 0. Dispečer 3D takeover indicator
+    if (snapshot.dispecerTakeover?.active) {
+      this.takeoverBarEl.style.display = 'inline-flex';
+      this.takeoverStatusTextEl.textContent = `Režim Dispečer • Výdělek: +${formatCzkAmount(snapshot.dispecerTakeover.earningsCzk)}`;
+    } else {
+      this.takeoverBarEl.style.display = 'none';
+    }
+    if (snapshot.tramDisplayName) {
+      this.tramFooterEl.textContent = `DPO OSTRAVA • ${snapshot.tramDisplayName}`;
+    }
+
     // 1. Top BUSE strip
     this.lineLabelEl.textContent =
       snapshot.driveMode === 'free'

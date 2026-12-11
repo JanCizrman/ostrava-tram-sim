@@ -24,4 +24,6 @@ export * from './lightingPresets.ts';
 export * from './keybindings.ts';
 export * from './articulatedKinematics.ts';
 export * from './pedestrians.ts';
+export * from './tramProfiles.ts';
+export * from './saveManager.ts';
 export * from './dispecer/index.ts';

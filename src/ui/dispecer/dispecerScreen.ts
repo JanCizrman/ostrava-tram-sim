@@ -1,8 +1,13 @@
 import {
   DispecerEngine,
+  TRAM_CATALOG,
+  getTramDriveProfile,
   type ActionResult,
+  type DispecerSavedState,
   type DispecerSnapshot,
+  type DispecerVehicle,
   type GameSpeed,
+  type TramModelId,
 } from '../../core/index.ts';
 import {
   IsometricOstravaMapRenderer,
@@ -11,9 +16,24 @@ import {
 } from '../../render/dispecer/isometricMapRenderer.ts';
 import { DispecerShopModal, formatCzk, type ShopModalTab } from './dispecerShopModal.ts';
 
+export interface DispecerTakeoverRequest {
+  readonly vehicleId: string;
+  readonly vehicleName: string;
+  readonly modelId: TramModelId;
+  readonly lineId: string | null;
+  readonly lineNumber: string;
+  readonly lineName: string;
+  readonly lineStopIds: readonly string[];
+  readonly direction: 1 | -1;
+  readonly passengersOnBoard: number;
+}
+
 export interface DispecerScreenCallbacks {
   readonly onOpenMenu: () => void;
   readonly onSwitchTo3D: () => void;
+  readonly onTakeoverVehicle: (payload: DispecerTakeoverRequest) => void;
+  readonly onProgressChanged: () => void;
+  readonly onResetProgress: () => void;
 }
 
 export class DispecerScreen {
@@ -34,6 +54,8 @@ export class DispecerScreen {
   private readonly toastEl: HTMLElement;
   private readonly statsModalEl: HTMLElement;
   private readonly gameOverEl: HTMLElement;
+  private readonly vehicleCardEl: HTMLElement;
+  private readonly resetConfirmEl: HTMLElement;
 
   private readonly toolButtons = new Map<DispecerMapTool, HTMLButtonElement>();
   private readonly speedButtons = new Map<GameSpeed, HTMLButtonElement>();
@@ -42,6 +64,8 @@ export class DispecerScreen {
   private toastUntilMs = 0;
   private visible = false;
   private statsOpen = false;
+  private resetConfirmOpen = false;
+  private selectedVehicleId: string | null = null;
 
   constructor(container: HTMLElement, callbacks: DispecerScreenCallbacks) {
     this.callbacks = callbacks;
@@ -94,8 +118,9 @@ export class DispecerScreen {
 
       <!-- Top-right mode buttons & event banner -->
       <div style="position:fixed;top:14px;right:16px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:220;max-width:min(360px,42vw);">
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
           <button type="button" data-role="disp-to-3d" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(45,212,191,0.55);background:rgba(17,33,54,0.9);color:#5eead4;font-size:0.78rem;font-weight:700;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(15,23,42,0.28);">3D Simulátor</button>
+          <button type="button" data-role="disp-reset-progress" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(248,113,113,0.48);background:rgba(69,10,10,0.75);color:#fecaca;font-size:0.78rem;font-weight:700;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(15,23,42,0.28);">Nová hra</button>
           <button type="button" data-role="disp-menu" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(148,163,184,0.4);background:rgba(17,33,54,0.9);color:#e2e8f0;font-size:0.78rem;font-weight:700;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(15,23,42,0.28);">Menu [Esc]</button>
         </div>
         <div data-role="disp-event-banner" style="display:none;padding:10px 14px;border-radius:11px;background:rgba(17,33,54,0.92);border:1px solid rgba(251,146,60,0.75);backdrop-filter:blur(10px);box-shadow:0 10px 26px rgba(15,23,42,0.38);font-size:0.78rem;"></div>
@@ -154,8 +179,23 @@ export class DispecerScreen {
         </div>
       </div>
 
+      <!-- Floating Vehicle Inspection & 3D Takeover Card -->
+      <div data-role="disp-vehicle-card" style="position:fixed;display:none;width:270px;padding:12px 14px;border-radius:13px;background:rgba(15,23,42,0.94);border:1px solid rgba(56,189,248,0.6);backdrop-filter:blur(12px);box-shadow:0 16px 38px rgba(2,6,23,0.62);z-index:240;pointer-events:auto;"></div>
+
       <!-- Stats popover -->
       <div data-role="disp-stats-modal" style="position:fixed;inset:0;z-index:255;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);backdrop-filter:blur(8px);padding:16px;"></div>
+
+      <!-- Reset progress confirmation modal -->
+      <div data-role="disp-reset-confirm" style="position:fixed;inset:0;z-index:265;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.78);backdrop-filter:blur(8px);padding:16px;">
+        <div style="width:min(420px,92vw);padding:20px;border-radius:14px;background:#0f172a;border:1px solid rgba(248,113,113,0.55);box-shadow:0 20px 50px rgba(0,0,0,0.7);">
+          <h3 style="margin:0 0 8px;font-size:1rem;font-weight:800;color:#f8fafc;">Nová hra / Reset postupu</h3>
+          <p style="margin:0 0 16px;font-size:0.82rem;line-height:1.45;color:#cbd5e1;">Opravdu chcete smazat uložený postup a začít novou hru?</p>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" data-role="disp-reset-cancel" style="padding:8px 14px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:rgba(30,41,59,0.85);color:#e2e8f0;font-weight:700;cursor:pointer;">Zrušit</button>
+            <button type="button" data-role="disp-reset-confirm-btn" style="padding:8px 14px;border-radius:8px;border:none;background:#dc2626;color:#ffffff;font-weight:800;cursor:pointer;">Ano, resetovat</button>
+          </div>
+        </div>
+      </div>
 
       <!-- Game Over modal -->
       <div data-role="disp-gameover" style="position:fixed;inset:0;z-index:270;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.86);backdrop-filter:blur(10px);padding:16px;"></div>
@@ -173,19 +213,32 @@ export class DispecerScreen {
     this.toastEl = this.root.querySelector('[data-role="disp-toast"]')!;
     this.statsModalEl = this.root.querySelector('[data-role="disp-stats-modal"]')!;
     this.gameOverEl = this.root.querySelector('[data-role="disp-gameover"]')!;
+    this.vehicleCardEl = this.root.querySelector('[data-role="disp-vehicle-card"]')!;
+    this.resetConfirmEl = this.root.querySelector('[data-role="disp-reset-confirm"]')!;
 
     this.renderer = new IsometricOstravaMapRenderer(this.canvas, (hit) => this.handleMapHit(hit));
 
+    const runAction = (res: ActionResult): ActionResult => {
+      if (res.ok) {
+        this.callbacks.onProgressChanged();
+      }
+      return res;
+    };
+
     this.shopModal = new DispecerShopModal(this.root, {
-      onBuyTram: (modelId, lineId) => this.engine.buyTram(modelId, lineId),
-      onUpgradeDepot: () => this.engine.upgradeDepot(),
-      onBuildTrack: (segId) => this.engine.buildTrack(segId),
-      onBuildStop: (stopId) => this.engine.buildStop(stopId),
-      onUpgradeStop: (stopId) => this.engine.upgradeStop(stopId),
-      onCreateLine: (num, name, color, stopIds) => this.engine.createLine(num, name, color, stopIds),
-      onUpdateLineStops: (lineId, stopIds) => this.engine.updateLineStops(lineId, stopIds),
-      onAssignVehicle: (vehId, lineId) => this.engine.assignVehicleToLine(vehId, lineId),
-      onDispatchReinforcement: (lineId) => this.engine.dispatchReinforcement(lineId),
+      onBuyTram: (modelId, lineId) => runAction(this.engine.buyTram(modelId, lineId)),
+      onUpgradeDepot: () => runAction(this.engine.upgradeDepot()),
+      onBuildTrack: (segId) => runAction(this.engine.buildTrack(segId)),
+      onBuildStop: (stopId) => runAction(this.engine.buildStop(stopId)),
+      onUpgradeStop: (stopId) => runAction(this.engine.upgradeStop(stopId)),
+      onCreateLine: (num, name, color, stopIds) =>
+        runAction(this.engine.createLine(num, name, color, stopIds)),
+      onUpdateLineStops: (lineId, stopIds) =>
+        runAction(this.engine.updateLineStops(lineId, stopIds)),
+      onAssignVehicle: (vehId, lineId) =>
+        runAction(this.engine.assignVehicleToLine(vehId, lineId)),
+      onDispatchReinforcement: (lineId) =>
+        runAction(this.engine.dispatchReinforcement(lineId)),
       onNotify: (res) => this.showToast(res),
       onClose: () => this.shopModal.close(),
     });
@@ -236,9 +289,7 @@ export class DispecerScreen {
     this.minimapCanvas.addEventListener('pointermove', (ev) => {
       if (this.minimapDragging) panFromMinimap(ev);
     });
-    window.addEventListener('pointerup', () => {
-      this.minimapDragging = false;
-    });
+    window.addEventListener('pointerup', this.onWindowPointerUp);
 
     this.root
       .querySelector<HTMLButtonElement>('[data-role="disp-menu"]')!
@@ -246,6 +297,18 @@ export class DispecerScreen {
     this.root
       .querySelector<HTMLButtonElement>('[data-role="disp-to-3d"]')!
       .addEventListener('click', () => this.callbacks.onSwitchTo3D());
+    this.root
+      .querySelector<HTMLButtonElement>('[data-role="disp-reset-progress"]')!
+      .addEventListener('click', () => this.toggleResetConfirm(true));
+    this.root
+      .querySelector<HTMLButtonElement>('[data-role="disp-reset-cancel"]')!
+      .addEventListener('click', () => this.toggleResetConfirm(false));
+    this.root
+      .querySelector<HTMLButtonElement>('[data-role="disp-reset-confirm-btn"]')!
+      .addEventListener('click', () => {
+        this.toggleResetConfirm(false);
+        this.callbacks.onResetProgress();
+      });
 
     this.root
       .querySelector<HTMLButtonElement>('[data-zoom-btn="in"]')!
@@ -292,9 +355,16 @@ export class DispecerScreen {
     });
   }
 
+  private readonly onWindowPointerUp = (): void => {
+    this.minimapDragging = false;
+  };
+
   private setTool(tool: DispecerMapTool): void {
     this.activeTool = tool;
     this.renderer.setTool(tool);
+    if (tool !== 'inspect') {
+      this.closeVehicleCard();
+    }
     this.refreshButtonStyles();
   }
 
@@ -336,12 +406,28 @@ export class DispecerScreen {
     }
   }
 
-  private handleMapHit(hit: DispecerMapHit): void {
+  private handleMapHit(hit: DispecerMapHit | null): void {
+    if (!hit) {
+      this.closeVehicleCard();
+      return;
+    }
+
     const snap = this.engine.getSnapshot();
+    if (hit.kind === 'vehicle') {
+      const veh = snap.vehicles.find((v) => v.id === hit.id);
+      if (veh) {
+        this.openVehicleCard(veh, snap, hit.screenX, hit.screenY);
+      }
+      return;
+    }
+
+    this.closeVehicleCard();
+
     if (hit.kind === 'track') {
       const seg = snap.tracks.find((t) => t.id === hit.id);
       if (seg && !seg.built) {
         const res = this.engine.buildTrack(seg.id);
+        if (res.ok) this.callbacks.onProgressChanged();
         this.showToast(res);
       }
       return;
@@ -351,23 +437,131 @@ export class DispecerScreen {
       const stop = snap.stops.find((s) => s.id === hit.id);
       if (!stop) return;
       if (!stop.built) {
-        this.showToast(this.engine.buildStop(stop.id));
+        const res = this.engine.buildStop(stop.id);
+        if (res.ok) this.callbacks.onProgressChanged();
+        this.showToast(res);
       } else if (this.activeTool === 'build_stop' && !stop.upgraded) {
-        this.showToast(this.engine.upgradeStop(stop.id));
+        const res = this.engine.upgradeStop(stop.id);
+        if (res.ok) this.callbacks.onProgressChanged();
+        this.showToast(res);
       } else {
         this.openShop('stops');
       }
     }
   }
 
-  private showToast(res: ActionResult): void {
+  private openVehicleCard(
+    veh: DispecerVehicle,
+    snap: DispecerSnapshot,
+    screenX: number,
+    screenY: number
+  ): void {
+    this.selectedVehicleId = veh.id;
+    this.renderer.setSelectedVehicleId(veh.id);
+
+    const profile = getTramDriveProfile(veh.modelId);
+    const spec = TRAM_CATALOG[veh.modelId];
+    const line = snap.lines.find((l) => l.id === veh.lineId) ?? null;
+    const capacity = spec?.capacity ?? profile.capacity;
+    const pct = Math.max(0, Math.min(100, Math.round((veh.passengersOnBoard / Math.max(1, capacity)) * 100)));
+
+    this.vehicleCardEl.innerHTML = `
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <div style="min-width:0;">
+          <div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:0.06em;color:#38bdf8;font-weight:800;">${profile.displayName}</div>
+          <div style="font-size:0.92rem;font-weight:800;color:#f8fafc;">${veh.name}</div>
+        </div>
+        <button type="button" data-role="vc-close" aria-label="Zavřít kartu vozu" style="padding:2px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(30,41,59,0.85);color:#cbd5e1;font-size:0.78rem;font-weight:700;cursor:pointer;">✕</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:7px;padding:6px 9px;border-radius:8px;background:rgba(2,6,23,0.58);border:1px solid rgba(148,163,184,0.22);margin-bottom:9px;font-size:0.77rem;">
+        <span style="display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border-radius:5px;background:${line?.color ?? '#475569'};color:#ffffff;font-weight:800;">${line?.numberLabel ?? '—'}</span>
+        <span style="color:#e2e8f0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${line?.name ?? 'Ve vozovně'}</span>
+      </div>
+      <div style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:#cbd5e1;margin-bottom:4px;">
+          <span>Obsazenost cestujícími</span>
+          <b data-role="vc-occupancy-text" style="color:#f8fafc;font-variant-numeric:tabular-nums;">${veh.passengersOnBoard} / ${capacity} (${pct} %)</b>
+        </div>
+        <div style="height:6px;border-radius:999px;background:rgba(30,41,59,0.9);overflow:hidden;">
+          <div data-role="vc-occupancy-bar" style="height:100%;width:${pct}%;background:linear-gradient(90deg,#38bdf8,#2dd4bf);transition:width 0.15s ease;"></div>
+        </div>
+      </div>
+      <button type="button" data-role="disp-takeover-3d" style="width:100%;padding:9px 12px;border-radius:9px;border:none;background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#ffffff;font-size:0.82rem;font-weight:800;cursor:pointer;box-shadow:0 6px 18px rgba(2,132,199,0.38);">
+        Převzít řízení (3D)
+      </button>
+    `;
+
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const left = Math.max(16, Math.min(vw - 286, Math.round(screenX + 18)));
+    const top = Math.max(76, Math.min(vh - 245, Math.round(screenY - 90)));
+    this.vehicleCardEl.style.left = `${left}px`;
+    this.vehicleCardEl.style.top = `${top}px`;
+    this.vehicleCardEl.style.display = 'block';
+
+    this.vehicleCardEl
+      .querySelector<HTMLButtonElement>('[data-role="vc-close"]')
+      ?.addEventListener('click', () => this.closeVehicleCard());
+
+    this.vehicleCardEl
+      .querySelector<HTMLButtonElement>('[data-role="disp-takeover-3d"]')
+      ?.addEventListener('click', () => {
+        const latest = this.engine.getSnapshot();
+        const currentVeh = latest.vehicles.find((v) => v.id === veh.id) ?? veh;
+        const currentLine = latest.lines.find((l) => l.id === currentVeh.lineId) ?? line;
+        this.closeVehicleCard();
+        this.callbacks.onTakeoverVehicle({
+          vehicleId: currentVeh.id,
+          vehicleName: currentVeh.name,
+          modelId: currentVeh.modelId,
+          lineId: currentVeh.lineId,
+          lineNumber: currentLine?.numberLabel ?? '1',
+          lineName: currentLine?.name ?? 'Linka 1',
+          lineStopIds: currentLine?.stopIds ?? ['hlavni_nadrazi', 'stodolni', 'namesti_republiky', 'karolina'],
+          direction: currentVeh.direction,
+          passengersOnBoard: currentVeh.passengersOnBoard,
+        });
+      });
+  }
+
+  private updateOpenVehicleCard(snap: DispecerSnapshot): void {
+    if (!this.selectedVehicleId || this.vehicleCardEl.style.display === 'none') return;
+    const veh = snap.vehicles.find((v) => v.id === this.selectedVehicleId);
+    if (!veh) {
+      this.closeVehicleCard();
+      return;
+    }
+    const capacity = TRAM_CATALOG[veh.modelId]?.capacity ?? 110;
+    const pct = Math.max(0, Math.min(100, Math.round((veh.passengersOnBoard / Math.max(1, capacity)) * 100)));
+    const textEl = this.vehicleCardEl.querySelector<HTMLElement>('[data-role="vc-occupancy-text"]');
+    const barEl = this.vehicleCardEl.querySelector<HTMLElement>('[data-role="vc-occupancy-bar"]');
+    if (textEl) {
+      textEl.textContent = `${veh.passengersOnBoard} / ${capacity} (${pct} %)`;
+    }
+    if (barEl) {
+      barEl.style.width = `${pct}%`;
+    }
+  }
+
+  private closeVehicleCard(): void {
+    this.selectedVehicleId = null;
+    this.renderer.setSelectedVehicleId(null);
+    this.vehicleCardEl.style.display = 'none';
+  }
+
+  private toggleResetConfirm(open: boolean): void {
+    this.resetConfirmOpen = open;
+    this.resetConfirmEl.style.display = open ? 'flex' : 'none';
+  }
+
+  private showToast(res: ActionResult, durationMs = 2800): void {
     this.toastEl.textContent = res.message;
     this.toastEl.style.borderColor = res.ok
       ? 'rgba(45,212,191,0.7)'
       : 'rgba(248,113,113,0.75)';
     this.toastEl.style.color = res.ok ? '#f8fafc' : '#fecaca';
     this.toastEl.style.display = 'block';
-    this.toastUntilMs = performance.now() + 2800;
+    this.toastUntilMs = performance.now() + durationMs;
   }
 
   openShop(tab: ShopModalTab): void {
@@ -379,12 +573,20 @@ export class DispecerScreen {
   }
 
   closeModalsOnEscape(): boolean {
+    if (this.resetConfirmOpen) {
+      this.toggleResetConfirm(false);
+      return true;
+    }
     if (this.shopModal.isVisible()) {
       this.shopModal.close();
       return true;
     }
     if (this.statsOpen) {
       this.toggleStats(false);
+      return true;
+    }
+    if (this.selectedVehicleId) {
+      this.closeVehicleCard();
       return true;
     }
     return false;
@@ -494,6 +696,7 @@ export class DispecerScreen {
     }
 
     this.shopModal.updateSnapshot(snap);
+    this.updateOpenVehicleCard(snap);
     this.renderer.render(snap, nowMs);
     this.renderer.renderMinimap(this.minimapCanvas, snap, nowMs);
   }
@@ -514,9 +717,7 @@ export class DispecerScreen {
     this.gameOverEl
       .querySelector('[data-role="disp-restart"]')
       ?.addEventListener('click', () => {
-        this.engine.reset();
-        this.gameOverEl.style.display = 'none';
-        this.refreshButtonStyles();
+        this.callbacks.onResetProgress();
       });
   }
 
@@ -524,7 +725,42 @@ export class DispecerScreen {
     return this.engine.getSnapshot();
   }
 
+  exportState(): DispecerSavedState {
+    return this.engine.exportState();
+  }
+
+  importState(saved: DispecerSavedState): boolean {
+    const ok = this.engine.importState(saved);
+    if (ok) {
+      this.closeVehicleCard();
+      this.refreshButtonStyles();
+    }
+    return ok;
+  }
+
+  resetGame(): void {
+    this.engine.reset();
+    this.closeVehicleCard();
+    this.toggleResetConfirm(false);
+    this.toggleStats(false);
+    this.shopModal.close();
+    this.gameOverEl.style.display = 'none';
+    this.refreshButtonStyles();
+  }
+
+  creditTakeoverEarnings(
+    amountCzk: number,
+    passengersServiced: number,
+    vehicleId?: string
+  ): ActionResult {
+    const res = this.engine.creditTakeoverEarnings(amountCzk, passengersServiced, vehicleId);
+    this.showToast(res, 4500);
+    this.callbacks.onProgressChanged();
+    return res;
+  }
+
   dispose(): void {
+    window.removeEventListener('pointerup', this.onWindowPointerUp);
     this.shopModal.dispose();
     this.renderer.dispose();
     this.root.remove();

@@ -23,6 +23,7 @@ import type {
   DepotState,
   DispecerEvent,
   DispecerLine,
+  DispecerSavedState,
   DispecerSnapshot,
   DispecerStats,
   DispecerStop,
@@ -33,6 +34,7 @@ import type {
   StopZoneType,
   TramModelId,
 } from './types.ts';
+import { formatCzkAmount } from './takeoverReward.ts';
 
 export const GAME_MINUTES_PER_REAL_SEC = 0.6; // At 1x speed: 1 game min ≈ 1.67 real sec
 const EVENT_COOLDOWN_MIN = 90;
@@ -708,5 +710,177 @@ export class DispecerEngine {
       gameOver: this.gameOver,
       gameOverReason: this.gameOverReason,
     };
+  }
+
+  creditTakeoverEarnings(
+    amountCzk: number,
+    passengersServiced = 0,
+    vehicleId?: string
+  ): ActionResult {
+    const credited = Math.max(0, Math.round(Number.isFinite(amountCzk) ? amountCzk : 0));
+    const pax = Math.max(0, Math.round(Number.isFinite(passengersServiced) ? passengersServiced : 0));
+
+    this.budgetCzk += credited;
+    this.stats.totalRevenueCzk += credited;
+    this.stats.todayRevenueCzk += credited;
+
+    if (pax > 0) {
+      this.stats.totalPassengersCarried += pax;
+      this.stats.todayPassengersCarried += pax;
+      if (vehicleId) {
+        const veh = this.vehicles.find((v) => v.id === vehicleId);
+        if (veh) {
+          veh.totalPassengersCarried += pax;
+        }
+      }
+    }
+
+    if (credited > 0) {
+      this.reputation = Math.min(5.0, this.reputation + Math.min(0.15, credited / 50_000));
+    }
+
+    return {
+      ok: true,
+      message: `Jízda dokončena: +${formatCzkAmount(credited)} připsáno do rozpočtu DPO`,
+    };
+  }
+
+  exportState(): DispecerSavedState {
+    return {
+      budgetCzk: Math.round(this.budgetCzk),
+      reputation: Math.round(this.reputation * 1000) / 1000,
+      day: this.day,
+      timeMinutes: this.timeMinutes,
+      speed: this.speed,
+      depot: { ...this.depot },
+      builtStopIds: this.stops.filter((s) => s.built).map((s) => s.id),
+      upgradedStopIds: this.stops.filter((s) => s.upgraded).map((s) => s.id),
+      builtTrackIds: this.tracks.filter((t) => t.built).map((t) => t.id),
+      vehicles: this.vehicles.map((v) => ({ ...v })),
+      lines: this.lines.map((l) => ({ ...l, stopIds: [...l.stopIds] })),
+      stats: { ...this.stats },
+      vehicleSeq: this.vehicleSeq,
+      lineSeq: this.lineSeq,
+      eventSeq: this.eventSeq,
+      nextEventCooldownMin: this.nextEventCooldownMin,
+      activeEvent: this.activeEvent ? { ...this.activeEvent } : null,
+      gameOver: this.gameOver,
+      gameOverReason: this.gameOverReason,
+    };
+  }
+
+  importState(saved: DispecerSavedState): boolean {
+    if (!saved || typeof saved !== 'object') {
+      return false;
+    }
+
+    const baseStops = createInitialOstravaStops();
+    const baseTracks = createInitialOstravaTracks();
+    const builtStopSet = new Set(saved.builtStopIds ?? []);
+    const upgradedStopSet = new Set(saved.upgradedStopIds ?? []);
+    const builtTrackSet = new Set(saved.builtTrackIds ?? []);
+
+    for (const stop of baseStops) {
+      if (upgradedStopSet.has(stop.id)) {
+        stop.built = true;
+        stop.upgraded = true;
+        stop.capacity = BASE_STOP_CAPACITY + STOP_UPGRADE_CAPACITY_BONUS;
+      } else if (builtStopSet.has(stop.id)) {
+        stop.built = true;
+      }
+    }
+
+    for (const track of baseTracks) {
+      if (builtTrackSet.has(track.id)) {
+        track.built = true;
+      }
+    }
+
+    const validStopIds = new Set(baseStops.map((s) => s.id));
+    const restoredLines: DispecerLine[] = [];
+    for (const line of saved.lines ?? []) {
+      const filteredStops = (line.stopIds ?? []).filter((id) => validStopIds.has(id));
+      if (filteredStops.length >= 2) {
+        restoredLines.push({
+          id: line.id,
+          name: line.name,
+          numberLabel: line.numberLabel,
+          color: line.color,
+          stopIds: filteredStops,
+        });
+      }
+    }
+    if (restoredLines.length === 0) {
+      restoredLines.push({
+        id: 'line_1',
+        name: 'Linka 1 • Hlavní nádraží – Karolina',
+        numberLabel: '1',
+        color: '#2dd4bf',
+        stopIds: ['hlavni_nadrazi', 'stodolni', 'namesti_republiky', 'karolina'],
+      });
+    }
+
+    const validLineIds = new Set(restoredLines.map((l) => l.id));
+    const restoredVehicles: DispecerVehicle[] = [];
+    let maxVehicleNum = 0;
+    for (const veh of saved.vehicles ?? []) {
+      if (!TRAM_CATALOG[veh.modelId]) continue;
+      const lineId = veh.lineId && validLineIds.has(veh.lineId) ? veh.lineId : null;
+      const matchNum = /^veh_(\d+)$/.exec(veh.id);
+      if (matchNum) {
+        maxVehicleNum = Math.max(maxVehicleNum, Number(matchNum[1]));
+      }
+      restoredVehicles.push({
+        ...veh,
+        lineId,
+      });
+    }
+
+    const validSpeeds: readonly GameSpeed[] = [0, 1, 2, 5];
+    const safeSpeed: GameSpeed = validSpeeds.includes(saved.speed) ? saved.speed : 1;
+    const safeLevel = Math.max(1, Math.min(2, Math.round(saved.depot?.level || 1)));
+    const minCap =
+      safeLevel >= 2 ? DEPOT_BASE_CAPACITY + DEPOT_LEVEL2_CAPACITY_BONUS : DEPOT_BASE_CAPACITY;
+
+    this.stops = baseStops;
+    this.tracks = baseTracks;
+    this.lines = restoredLines;
+    this.vehicles = restoredVehicles;
+    this.budgetCzk = Number.isFinite(saved.budgetCzk)
+      ? Math.max(0, Math.round(saved.budgetCzk))
+      : STARTING_BUDGET_CZK;
+    this.reputation = Number.isFinite(saved.reputation)
+      ? Math.max(0, Math.min(5, saved.reputation))
+      : STARTING_REPUTATION;
+    this.day = Number.isFinite(saved.day) ? Math.max(1, Math.floor(saved.day)) : 1;
+    this.timeMinutes = Number.isFinite(saved.timeMinutes)
+      ? Math.max(0, Math.min(1439.999, saved.timeMinutes))
+      : STARTING_TIME_MINUTES;
+    this.speed = safeSpeed;
+    this.depot = {
+      name: saved.depot?.name || 'Vozovna Křivá',
+      level: safeLevel,
+      capacity: Math.max(minCap, Math.round(saved.depot?.capacity || minCap)),
+    };
+    this.stats = {
+      totalRevenueCzk: Math.max(0, saved.stats?.totalRevenueCzk ?? 0),
+      totalExpensesCzk: Math.max(0, saved.stats?.totalExpensesCzk ?? 0),
+      totalPassengersCarried: Math.max(0, saved.stats?.totalPassengersCarried ?? 0),
+      todayRevenueCzk: Math.max(0, saved.stats?.todayRevenueCzk ?? 0),
+      todayExpensesCzk: Math.max(0, saved.stats?.todayExpensesCzk ?? 0),
+      todayPassengersCarried: Math.max(0, saved.stats?.todayPassengersCarried ?? 0),
+      overflowCount: Math.max(0, saved.stats?.overflowCount ?? 0),
+    };
+    this.vehicleSeq = Math.max(maxVehicleNum, Math.floor(saved.vehicleSeq || 0));
+    this.lineSeq = Math.max(restoredLines.length, Math.floor(saved.lineSeq || 1));
+    this.eventSeq = Math.max(0, Math.floor(saved.eventSeq || 0));
+    this.nextEventCooldownMin = Number.isFinite(saved.nextEventCooldownMin)
+      ? Math.max(1, saved.nextEventCooldownMin)
+      : 45;
+    this.activeEvent = saved.activeEvent ? { ...saved.activeEvent } : null;
+    this.gameOver = Boolean(saved.gameOver);
+    this.gameOverReason = saved.gameOver ? (saved.gameOverReason ?? null) : null;
+
+    return true;
   }
 }
