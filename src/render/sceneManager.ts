@@ -1324,6 +1324,7 @@ export class OstravaSceneManager {
     this.groundMat.roughness = preset.snowCover > 0.5 ? 0.72 : 0.94 - preset.wetness * 0.45;
 
     setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
+    this.postProcessing.setBloomAtmosphere(preset.bloomStrength, preset.bloomThreshold);
     this.tram.setNightLightingFactor(preset.nightFactor);
     if (preset.precipitation !== 'none' && this.wiperState.mode === 'off') {
       this.wiperState.mode = 'interval';
@@ -1368,6 +1369,7 @@ export class OstravaSceneManager {
     );
 
     const atmPreset = getAtmospherePreset(this.atmosphere);
+    this.postProcessing.setBloomAtmosphere(atmPreset.bloomStrength, atmPreset.bloomThreshold);
     this.envManager.applyAtmosphere(this.scene, atmPreset, gfx.envMapEnabled);
     this.weatherParticles.configure(atmPreset.precipitation, gfx.particleMultiplier);
   }

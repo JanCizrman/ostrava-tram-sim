@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { PedestrianAgent } from '../core/index.ts';
 import type { PlacedPlatform } from '../world/stopPlacement.ts';
 import { Y_PLATFORM_TOP, Y_SIDEWALK } from './surfaceLayers.ts';
+import { getSharedTextureLibrary } from './textures.ts';
 
 const MAX_PEDESTRIANS = 128;
 
@@ -82,11 +83,16 @@ export class PedestrianVisualManager {
       color: 0x3b2a22,
       roughness: 0.85,
     });
+    const contactTex = getSharedTextureLibrary().contactShadow;
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x0f172a,
+      color: 0xffffff,
+      map: contactTex,
       transparent: true,
-      opacity: 0.26,
+      opacity: contactTex ? 0.72 : 0.26,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
 
     this.materials.push(clothMat, skinMat, hairMat, shadowMat);

@@ -6,6 +6,8 @@ import {
   type Vec2,
 } from '../core/index.ts';
 import { DPO_BUS_LIVERY } from '../world/traffic.ts';
+import { Y_ROAD_ASPHALT, Y_TRACK_BALLAST } from './surfaceLayers.ts';
+import { getSharedTextureLibrary } from './textures.ts';
 
 interface AiTramVisualEntry {
   readonly root: THREE.Group;
@@ -77,6 +79,8 @@ export class AiTrafficVisualManager {
   private readonly brakelightsInst: THREE.InstancedMesh;
   private readonly blinkersInst: THREE.InstancedMesh;
   private readonly izsBeaconInst: THREE.InstancedMesh;
+  private readonly carShadowInst: THREE.InstancedMesh;
+  private readonly tramShadowInst: THREE.InstancedMesh;
   private readonly izsPointLight: THREE.PointLight;
   private readonly blinkerMat: THREE.MeshStandardMaterial;
   private readonly izsBeaconMat: THREE.MeshStandardMaterial;
@@ -216,11 +220,27 @@ export class AiTrafficVisualManager {
     this.izsBeaconMat = new THREE.MeshStandardMaterial({
       color: 0x3b82f6,
       emissive: 0x2563eb,
-      emissiveIntensity: 3.4,
+      emissiveIntensity: 3.1,
     });
     const beaconGeom = new THREE.BoxGeometry(0.46, 0.16, 0.24);
     this.blinkersInst = makeInst(this.lampGeom, this.blinkerMat, MAX_AI_CARS * 2, false, 'ai-car-blinkers');
     this.izsBeaconInst = makeInst(beaconGeom, this.izsBeaconMat, 8, false, 'ai-izs-beacons');
+
+    const contactShadowTex = getSharedTextureLibrary().contactShadow;
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      color: 0x090d16,
+      map: contactShadowTex,
+      transparent: true,
+      opacity: contactShadowTex ? 0.65 : 0.28,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const shadowUnitGeom = new THREE.PlaneGeometry(1, 1);
+    shadowUnitGeom.rotateX(-Math.PI * 0.5);
+    this.carShadowInst = makeInst(shadowUnitGeom, contactShadowMat, MAX_AI_CARS, false, 'ai-car-shadows');
+    this.tramShadowInst = makeInst(shadowUnitGeom, contactShadowMat, 48, false, 'ai-tram-shadows');
 
     this.izsPointLight = new THREE.PointLight(0x3b82f6, 0, 26, 1.6);
     this.group.add(this.izsPointLight);
@@ -244,10 +264,12 @@ export class AiTrafficVisualManager {
       this.darkMaskMat,
       this.roofMat,
       this.blinkerMat,
-      this.izsBeaconMat
+      this.izsBeaconMat,
+      contactShadowMat
     );
     this.geometries.push(
       beaconGeom,
+      shadowUnitGeom,
       sedanBodyGeom,
       sedanCabinGeom,
       vanBodyGeom,
@@ -272,7 +294,7 @@ export class AiTrafficVisualManager {
   setNightFactor(nightFactor: number): void {
     const n = Math.max(0, Math.min(1, nightFactor));
     this.nightFactor = n;
-    this.headlightMat.emissiveIntensity = 1.2 + n * 1.9;
+    this.headlightMat.emissiveIntensity = 1.6 + n * 1.4;
     this.dpoBusBuseMat.emissiveIntensity = 1.2 + n * 0.9;
   }
 
@@ -447,6 +469,7 @@ export class AiTrafficVisualManager {
     let sedanCount = 0;
     let vanCount = 0;
     let busCount = 0;
+    let carShadowCount = 0;
     let wheelIdx = 0;
     let lampIdx = 0;
     let blinkerIdx = 0;
@@ -467,6 +490,15 @@ export class AiTrafficVisualManager {
       const spec = AI_VEHICLE_SPECS[car.kind];
       const halfL = spec.length * 0.5;
       const width = spec.width;
+
+      if (carShadowCount < MAX_AI_CARS) {
+        this.partDummy.position.set(0, Y_ROAD_ASPHALT + 0.012, 0);
+        this.partDummy.rotation.set(0, 0, 0);
+        this.partDummy.scale.set(width * 1.45, 1, spec.length * 1.18);
+        this.partDummy.updateMatrix();
+        this.partDummy.matrix.premultiply(this.dummy.matrix);
+        this.carShadowInst.setMatrixAt(carShadowCount++, this.partDummy.matrix);
+      }
 
       if (car.kind === 'bus') {
         if (busCount < 24) {
@@ -566,6 +598,17 @@ export class AiTrafficVisualManager {
     finalize(this.brakelightsInst, lampIdx);
     finalize(this.blinkersInst, blinkerIdx);
     finalize(this.izsBeaconInst, beaconIdx);
+    finalize(this.carShadowInst, carShadowCount);
+
+    let tramShadowCount = 0;
+    const pushTramShadow = (x: number, z: number, heading: number, len: number): void => {
+      if (tramShadowCount >= 48) return;
+      this.dummy.position.set(x, Y_TRACK_BALLAST + 0.015, z);
+      this.dummy.rotation.set(0, heading, 0);
+      this.dummy.scale.set(2.85, 1, len);
+      this.dummy.updateMatrix();
+      this.tramShadowInst.setMatrixAt(tramShadowCount++, this.dummy.matrix);
+    };
 
     for (const tram of trams) {
       let entry = this.tramEntries.get(tram.id);
@@ -583,21 +626,25 @@ export class AiTrafficVisualManager {
       if (entry.isSolo) {
         entry.frontSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
         entry.frontSection.rotation.y = tram.pose.frontSection.heading;
+        pushTramShadow(tram.pose.joint.x, tram.pose.joint.z, tram.pose.frontSection.heading, 14.5);
       } else {
         entry.frontSection.position.set(tram.pose.frontSection.x, 0, tram.pose.frontSection.z);
         entry.frontSection.rotation.y = tram.pose.frontSection.heading;
+        pushTramShadow(tram.pose.frontSection.x, tram.pose.frontSection.z, tram.pose.frontSection.heading, 11.8);
 
         entry.rearSection.position.set(tram.pose.rearSection.x, 0, tram.pose.rearSection.z);
         entry.rearSection.rotation.y = tram.pose.rearSection.heading;
+        pushTramShadow(tram.pose.rearSection.x, tram.pose.rearSection.z, tram.pose.rearSection.heading, 11.8);
 
         entry.jointSection.position.set(tram.pose.joint.x, 0, tram.pose.joint.z);
         entry.jointSection.rotation.y = tram.pose.joint.heading;
       }
 
-      entry.brakeMat.emissiveIntensity = tram.braking ? 2.4 : 0.75;
+      entry.brakeMat.emissiveIntensity = tram.braking ? 2.2 : 0.75;
       entry.tramHeadlightMat.emissiveIntensity =
-        tram.highBeamFlashSec > 0 ? 4.4 : 1.2 + this.nightFactor * 1.9;
+        tram.highBeamFlashSec > 0 ? 3.4 : 1.6 + this.nightFactor * 1.3;
     }
+    finalize(this.tramShadowInst, tramShadowCount);
   }
 
   dispose(): void {

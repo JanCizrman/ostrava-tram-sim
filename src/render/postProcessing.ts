@@ -80,6 +80,14 @@ export class PostProcessingPipeline {
     this.composer.setSize(width, height);
   }
 
+  setBloomAtmosphere(strength: number, threshold: number): void {
+    if (!this.bloomPass || !this.bloomPass.enabled) {
+      return;
+    }
+    this.bloomPass.strength = Math.max(0, Math.min(0.9, strength));
+    this.bloomPass.threshold = Math.max(0.85, Math.min(1.5, threshold));
+  }
+
   resize(width: number, height: number, pixelRatio: number): void {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);

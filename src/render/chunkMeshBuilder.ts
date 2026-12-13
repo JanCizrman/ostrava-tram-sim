@@ -52,10 +52,11 @@ const sharedMaterials = {
     polygonOffsetUnits: -2,
   }),
   crossingPanel: new THREE.MeshStandardMaterial({
-    color: 0x64748b,
-    map: texLib.asphalt.map,
-    normalMap: texLib.asphalt.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
+    color: 0xd8dee9,
+    map: texLib.crossingPanel.map,
+    normalMap: texLib.crossingPanel.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: texLib.crossingPanel.roughnessMap,
     roughness: 0.82,
     metalness: 0.08,
     polygonOffset: true,
@@ -232,10 +233,10 @@ export function setChunkAtmosphere(
   const w = Math.max(0, Math.min(1, wetness));
   const s = Math.max(0, Math.min(1, snowCover));
 
-  sharedMaterials.streetLampBulb.emissiveIntensity = 0.15 + n * 2.85;
-  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.55;
-  sharedMaterials.buildingWalls.emissiveIntensity = n * 1.45;
-  sharedMaterials.pedSignalGreen.emissiveIntensity = 0.8 + n * 1.4;
+  sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 2.6;
+  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.45;
+  sharedMaterials.buildingWalls.emissiveIntensity = n * 1.35;
+  sharedMaterials.pedSignalGreen.emissiveIntensity = 0.8 + n * 1.2;
 
   // Wetness makes asphalt, sidewalks, and platforms strongly reflective
   sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.72;
@@ -1121,7 +1122,8 @@ function buildBuildingsMesh(
           wallUv.push(horiz / 10.0, (py + 0.6) / 12.0);
 
           const hFactor = Math.max(0, Math.min(1, py / buildingHeight));
-          const ao = 0.84 + 0.2 * hFactor;
+          const plinthAo = py < 1.3 ? 0.64 + 0.36 * Math.max(0, py / 1.3) : 1.0;
+          const ao = (0.86 + 0.18 * hFactor) * plinthAo;
           const dirShade = 0.95 + 0.05 * (nx * 0.6 + nz * 0.8);
           const shade = ao * dirShade;
           wallCol.push(

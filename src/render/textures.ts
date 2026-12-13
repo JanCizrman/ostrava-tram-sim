@@ -128,6 +128,24 @@ function buildRoughnessCanvasFromHeight(
   return outCanvas;
 }
 
+function drawWrappedCircle(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  x: number,
+  y: number,
+  r: number
+): void {
+  for (let ox = -size; ox <= size; ox += size) {
+    if (x + ox + r < 0 || x + ox - r > size) continue;
+    for (let oy = -size; oy <= size; oy += size) {
+      if (y + oy + r < 0 || y + oy - r > size) continue;
+      ctx.beginPath();
+      ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
 function generateAsphaltSet(aniso: number): PbrTextureSet {
   const size = 512;
   const albedo = makeCanvas(size);
@@ -138,58 +156,46 @@ function generateAsphaltSet(aniso: number): PbrTextureSet {
   const hctx = height.getContext('2d')!;
   const rand = mulberry32(101);
 
-  actx.fillStyle = '#333942';
+  actx.fillStyle = '#383e47';
   actx.fillRect(0, 0, size, size);
   hctx.fillStyle = '#808080';
   hctx.fillRect(0, 0, size, size);
 
-  // Subtle tire wear bands along U
+  // Smooth, subtle tire wear tracks along U (periodic at edges: 0 and 1 match)
   const grad = actx.createLinearGradient(0, 0, size, 0);
-  grad.addColorStop(0, 'rgba(20,24,30,0.22)');
-  grad.addColorStop(0.25, 'rgba(15,18,24,0.32)');
-  grad.addColorStop(0.5, 'rgba(42,48,58,0.12)');
-  grad.addColorStop(0.75, 'rgba(15,18,24,0.32)');
-  grad.addColorStop(1, 'rgba(20,24,30,0.22)');
+  grad.addColorStop(0, 'rgba(24,28,34,0.16)');
+  grad.addColorStop(0.25, 'rgba(18,22,28,0.28)');
+  grad.addColorStop(0.5, 'rgba(46,52,62,0.10)');
+  grad.addColorStop(0.75, 'rgba(18,22,28,0.28)');
+  grad.addColorStop(1, 'rgba(24,28,34,0.16)');
   actx.fillStyle = grad;
   actx.fillRect(0, 0, size, size);
 
-  // Mineral aggregate grit
-  for (let i = 0; i < 14000; i++) {
+  // Soft seamless bitumen patches (wrapped across tile borders)
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 16 + rand() * 28;
+    const dark = rand() < 0.5;
+    actx.fillStyle = dark ? 'rgba(22,25,30,0.08)' : 'rgba(72,79,89,0.07)';
+    drawWrappedCircle(actx, size, x, y, r);
+  }
+
+  // Fine mineral aggregate grit (no jagged black cracks)
+  for (let i = 0; i < 16000; i++) {
     const x = Math.floor(rand() * size);
     const y = Math.floor(rand() * size);
-    const s = rand() < 0.8 ? 1 : 2;
-    const tone = 42 + Math.floor(rand() * 38);
+    const s = rand() < 0.78 ? 1 : 2;
+    const tone = 48 + Math.floor(rand() * 34);
     actx.fillStyle = `rgb(${tone},${tone + 2},${tone + 5})`;
     actx.fillRect(x, y, s, s);
-    const hv = 108 + Math.floor(rand() * 44);
+    const hv = 112 + Math.floor(rand() * 36);
     hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
     hctx.fillRect(x, y, s, s);
   }
 
-  // Fine bitumen cracks
-  actx.strokeStyle = 'rgba(16,18,22,0.55)';
-  hctx.strokeStyle = 'rgb(65,65,65)';
-  for (let c = 0; c < 6; c++) {
-    let cx = rand() * size;
-    let cy = rand() * size;
-    actx.lineWidth = 1.2;
-    hctx.lineWidth = 1.5;
-    actx.beginPath();
-    hctx.beginPath();
-    actx.moveTo(cx, cy);
-    hctx.moveTo(cx, cy);
-    for (let seg = 0; seg < 10; seg++) {
-      cx += (rand() - 0.5) * 34;
-      cy += 14 + rand() * 24;
-      actx.lineTo(cx, cy);
-      hctx.lineTo(cx, cy);
-    }
-    actx.stroke();
-    hctx.stroke();
-  }
-
-  const normal = buildNormalCanvasFromHeight(height, 2.0);
-  const rough = buildRoughnessCanvasFromHeight(height, 0.86, 0.22);
+  const normal = buildNormalCanvasFromHeight(height, 1.55);
+  const rough = buildRoughnessCanvasFromHeight(height, 0.84, 0.18);
   return {
     map: wrapTexture(albedo, 1, 1, true, aniso),
     roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
@@ -295,49 +301,48 @@ function generateGrassSet(aniso: number, snow: boolean): PbrTextureSet {
   const hctx = height.getContext('2d')!;
   const rand = mulberry32(snow ? 405 : 404);
 
-  actx.fillStyle = snow ? '#dbe6f2' : '#4a5c3d';
+  actx.fillStyle = snow ? '#dbe6f2' : '#4b5f3d';
   actx.fillRect(0, 0, size, size);
   hctx.fillStyle = '#7e7e7e';
   hctx.fillRect(0, 0, size, size);
 
-  // Soft natural blotches
-  for (let i = 0; i < 420; i++) {
+  // Multi-octave periodic meadow / snow drift blotches (wrapped across borders for zero seams)
+  for (let i = 0; i < 320; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const rad = 14 + rand() * 34;
+    const rad = 18 + rand() * 44;
     if (snow) {
-      const shade = 212 + Math.floor(rand() * 36);
-      actx.fillStyle = `rgba(${shade},${shade + 5},${Math.min(255, shade + 12)},0.26)`;
+      const shade = 214 + Math.floor(rand() * 34);
+      actx.fillStyle = `rgba(${shade},${shade + 5},${Math.min(255, shade + 12)},0.18)`;
     } else {
-      const g = 78 + Math.floor(rand() * 38);
-      actx.fillStyle = `rgba(${g - 18},${g},${g - 24},0.22)`;
+      const g = 74 + Math.floor(rand() * 38);
+      const warmShift = Math.floor((rand() - 0.4) * 14);
+      actx.fillStyle = `rgba(${g - 16 + warmShift},${g},${g - 24},0.16)`;
     }
-    actx.beginPath();
-    actx.arc(x, y, rad, 0, Math.PI * 2);
-    actx.fill();
+    drawWrappedCircle(actx, size, x, y, rad);
   }
 
-  // Fine blades / snow drift texture
-  for (let i = 0; i < 9000; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
+  // Fine blades / snow grain wrapped safely
+  for (let i = 0; i < 8500; i++) {
+    const x = rand() * (size - 4) + 2;
+    const y = rand() * (size - 6) + 3;
     if (snow) {
       const v = 225 + Math.floor(rand() * 30);
-      actx.fillStyle = `rgba(${v},${v + 2},255,0.45)`;
+      actx.fillStyle = `rgba(${v},${v + 2},255,0.4)`;
       actx.fillRect(x, y, 2, 2);
     } else {
-      const g = 75 + Math.floor(rand() * 52);
+      const g = 76 + Math.floor(rand() * 46);
       actx.fillStyle = `rgb(${g - 16},${g},${g - 26})`;
-      actx.fillRect(x, y, 1.5, 4);
+      actx.fillRect(x, y, 1.5, 3.5);
     }
-    const hv = 100 + Math.floor(rand() * 65);
+    const hv = 104 + Math.floor(rand() * 54);
     hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
     hctx.fillRect(x, y, 2, 3);
   }
 
-  const normal = buildNormalCanvasFromHeight(height, snow ? 1.1 : 1.9);
-  const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.72 : 0.92, 0.16);
-  const rep = snow ? 140 : 180;
+  const normal = buildNormalCanvasFromHeight(height, snow ? 0.95 : 1.5);
+  const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.74 : 0.93, 0.14);
+  const rep = snow ? 120 : 150;
   return {
     map: wrapTexture(albedo, rep, rep, true, aniso),
     roughnessMap: wrapTexture(rough, rep, rep, false, aniso),
@@ -601,9 +606,90 @@ function generateRoofSet(aniso: number, snow: boolean): PbrTextureSet {
   };
 }
 
+function generateCrossingPanelSet(aniso: number): PbrTextureSet {
+  const size = 256;
+  const albedo = makeCanvas(size);
+  const height = makeCanvas(size);
+  if (!albedo || !height) return { map: null, roughnessMap: null, normalMap: null };
+
+  const actx = albedo.getContext('2d')!;
+  const hctx = height.getContext('2d')!;
+  const rand = mulberry32(909);
+
+  // Concrete outer frames + dark ribbed vulcanized rubber inner BKP panels
+  actx.fillStyle = '#94a3b8';
+  actx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#b4b4b4';
+  hctx.fillRect(0, 0, size, size);
+
+  // Rubber central panels
+  actx.fillStyle = '#334155';
+  actx.fillRect(18, 0, size - 36, size);
+  hctx.fillStyle = '#a0a0a0';
+  hctx.fillRect(18, 0, size - 36, size);
+
+  // Longitudinal anti-slip ribs
+  for (let x = 26; x < size - 26; x += 12) {
+    actx.fillStyle = '#1e293b';
+    actx.fillRect(x, 0, 4, size);
+    hctx.fillStyle = '#707070';
+    hctx.fillRect(x, 0, 4, size);
+  }
+
+  // Transverse panel seams
+  for (let y = 0; y < size; y += 64) {
+    actx.fillStyle = '#475569';
+    actx.fillRect(0, y, size, 3);
+    hctx.fillStyle = '#4a4a4a';
+    hctx.fillRect(0, y, size, 3);
+  }
+
+  for (let i = 0; i < 1600; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    actx.fillStyle = rand() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)';
+    actx.fillRect(x, y, 2, 2);
+  }
+
+  const normal = buildNormalCanvasFromHeight(height, 2.2);
+  const rough = buildRoughnessCanvasFromHeight(height, 0.82, 0.16);
+  return {
+    map: wrapTexture(albedo, 1, 1, true, aniso),
+    roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
+    normalMap: wrapTexture(normal, 1, 1, false, aniso),
+  };
+}
+
+function generateContactShadowTexture(): THREE.CanvasTexture | null {
+  const size = 128;
+  const canvas = makeCanvas(size);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  const grad = ctx.createRadialGradient(
+    size * 0.5,
+    size * 0.5,
+    size * 0.08,
+    size * 0.5,
+    size * 0.5,
+    size * 0.48
+  );
+  grad.addColorStop(0, 'rgba(8, 12, 22, 0.72)');
+  grad.addColorStop(0.55, 'rgba(8, 12, 22, 0.36)');
+  grad.addColorStop(1, 'rgba(8, 12, 22, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class ProceduralTextureLibrary {
   readonly asphalt: PbrTextureSet;
   readonly ballast: PbrTextureSet;
+  readonly crossingPanel: PbrTextureSet;
   readonly rail: PbrTextureSet;
   readonly grass: PbrTextureSet;
   readonly snowGround: PbrTextureSet;
@@ -613,11 +699,13 @@ export class ProceduralTextureLibrary {
   readonly buildingFacade: PbrTextureSet;
   readonly buildingRoof: PbrTextureSet;
   readonly snowRoof: PbrTextureSet;
+  readonly contactShadow: THREE.CanvasTexture | null;
   private readonly allTextures: THREE.CanvasTexture[] = [];
 
   constructor(maxAnisotropy = 8) {
     this.asphalt = generateAsphaltSet(maxAnisotropy);
     this.ballast = generateBallastSet(maxAnisotropy);
+    this.crossingPanel = generateCrossingPanelSet(maxAnisotropy);
     this.rail = generateRailSet(maxAnisotropy);
     this.grass = generateGrassSet(maxAnisotropy, false);
     this.snowGround = generateGrassSet(maxAnisotropy, true);
@@ -627,10 +715,12 @@ export class ProceduralTextureLibrary {
     this.buildingFacade = generateBuildingFacadeSet(maxAnisotropy);
     this.buildingRoof = generateRoofSet(maxAnisotropy, false);
     this.snowRoof = generateRoofSet(maxAnisotropy, true);
+    this.contactShadow = generateContactShadowTexture();
 
     const sets = [
       this.asphalt,
       this.ballast,
+      this.crossingPanel,
       this.rail,
       this.grass,
       this.snowGround,
@@ -646,6 +736,9 @@ export class ProceduralTextureLibrary {
       if (s.roughnessMap) this.allTextures.push(s.roughnessMap);
       if (s.normalMap) this.allTextures.push(s.normalMap);
       if (s.emissiveMap) this.allTextures.push(s.emissiveMap);
+    }
+    if (this.contactShadow) {
+      this.allTextures.push(this.contactShadow);
     }
   }
 

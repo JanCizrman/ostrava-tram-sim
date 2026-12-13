@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Y_TRACK_BALLAST } from './surfaceLayers.ts';
+import { getSharedTextureLibrary } from './textures.ts';
 import {
   getCockyDots,
   getTramDriveProfile,
@@ -845,6 +847,34 @@ export class StadlerTangoNF2 {
     this.frontSection.add(this.sandDustPoints);
     this.spotLight.target = this.spotTarget;
 
+    // Contact shadows (fake AO) beneath sections and joint to ground the tram on ballast/rails
+    const contactShadowTex = getSharedTextureLibrary().contactShadow;
+    const contactShadowMat = new THREE.MeshBasicMaterial({
+      color: 0x090d16,
+      map: contactShadowTex,
+      transparent: true,
+      opacity: contactShadowTex ? 0.68 : 0.28,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const sectionShadowGeom = new THREE.PlaneGeometry(2.85, 11.8);
+    sectionShadowGeom.rotateX(-Math.PI * 0.5);
+    const frontShadow = new THREE.Mesh(sectionShadowGeom, contactShadowMat);
+    frontShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    this.frontSection.add(frontShadow);
+
+    const rearShadow = new THREE.Mesh(sectionShadowGeom, contactShadowMat);
+    rearShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    this.rearSection.add(rearShadow);
+
+    const jointShadowGeom = new THREE.PlaneGeometry(2.5, 2.8);
+    jointShadowGeom.rotateX(-Math.PI * 0.5);
+    const jointShadow = new THREE.Mesh(jointShadowGeom, contactShadowMat);
+    jointShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    this.jointSection.add(jointShadow);
+
     // Hollow walkable articulated bellows tunnel (outer box shell + inward walls merged into 1 mesh)
     const bellowsGeom = mergeBatch([
       makeTransformedBox(0.12, 2.45, 1.8, -1.02, 1.82, 0),
@@ -1194,18 +1224,18 @@ export class StadlerTangoNF2 {
     const n = this.nightFactor;
 
     if (mode === 'off') {
-      this.headlightMat.emissiveIntensity = 0.15;
+      this.headlightMat.emissiveIntensity = 0.1;
       this.spotLight.intensity = 0;
       this.beamMat.opacity = 0;
     } else if (mode === 'low') {
-      this.headlightMat.emissiveIntensity = 1.8 + n * 1.4;
+      this.headlightMat.emissiveIntensity = 1.8 + n * 1.1;
       this.spotLight.intensity = 65 * (0.2 + n * 1.0);
       this.spotLight.distance = 85;
       this.spotLight.angle = Math.PI * 0.22;
       this.spotTarget.position.set(0, 0.1, 30);
       this.beamMat.opacity = 0.04 + n * 0.13;
     } else {
-      this.headlightMat.emissiveIntensity = 2.8 + n * 1.6;
+      this.headlightMat.emissiveIntensity = 2.3 + n * 1.1;
       this.spotLight.intensity = 155 * (0.35 + n * 1.1);
       this.spotLight.distance = 155;
       this.spotLight.angle = Math.PI * 0.27;
@@ -1217,8 +1247,8 @@ export class StadlerTangoNF2 {
       cone.visible = mode !== 'off' && n > 0.1;
     }
 
-    this.buseMat.emissiveIntensity = 1.3 + n * 1.1;
-    this.interiorGlowMat.emissiveIntensity = n * 0.72;
+    this.buseMat.emissiveIntensity = 1.2 + n * 0.9;
+    this.interiorGlowMat.emissiveIntensity = n * 0.65;
     for (const l of this.interiorLights) {
       l.intensity = n * 5.2;
     }

@@ -19,6 +19,8 @@ export interface AtmospherePreset {
   readonly hemiIntensity: number;
   readonly exposure: number;
   readonly nightFactor: number;
+  readonly bloomThreshold: number;
+  readonly bloomStrength: number;
   readonly precipitation: PrecipitationType;
   readonly brakingAdhesion: number;
   readonly accelAdhesion: number;
@@ -52,8 +54,10 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
     hemiSkyHex: 0xdbeafe,
     hemiGroundHex: 0x475569,
     hemiIntensity: 1.05,
-    exposure: 1.05,
+    exposure: 0.96,
     nightFactor: 0.0,
+    bloomThreshold: 1.02,
+    bloomStrength: 0.22,
     precipitation: 'none',
     brakingAdhesion: 1.0,
     accelAdhesion: 1.0,
@@ -79,6 +83,8 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
     hemiIntensity: 0.62,
     exposure: 0.94,
     nightFactor: 0.68,
+    bloomThreshold: 0.95,
+    bloomStrength: 0.48,
     precipitation: 'none',
     brakingAdhesion: 1.0,
     accelAdhesion: 1.0,
@@ -104,6 +110,8 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
     hemiIntensity: 0.34,
     exposure: 0.9,
     nightFactor: 1.0,
+    bloomThreshold: 0.95,
+    bloomStrength: 0.58,
     precipitation: 'none',
     brakingAdhesion: 1.0,
     accelAdhesion: 1.0,
@@ -129,6 +137,8 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
     hemiIntensity: 0.78,
     exposure: 0.92,
     nightFactor: 0.35,
+    bloomThreshold: 0.98,
+    bloomStrength: 0.28,
     precipitation: 'rain',
     brakingAdhesion: 0.68,
     accelAdhesion: 0.78,
@@ -152,8 +162,10 @@ export const ATMOSPHERE_PRESETS: Record<AtmosphereId, AtmospherePreset> = {
     hemiSkyHex: 0xe2e8f0,
     hemiGroundHex: 0x94a3b8,
     hemiIntensity: 0.98,
-    exposure: 1.0,
+    exposure: 0.94,
     nightFactor: 0.28,
+    bloomThreshold: 1.05,
+    bloomStrength: 0.20,
     precipitation: 'snow',
     brakingAdhesion: 0.74,
     accelAdhesion: 0.8,
@@ -359,6 +371,10 @@ export function interpolateAtmosphereByClock(
     hemiIntensity: a.hemiIntensity + (b.hemiIntensity - a.hemiIntensity) * t,
     exposure: a.exposure + (b.exposure - a.exposure) * t,
     nightFactor,
+    bloomThreshold: a.bloomThreshold + (b.bloomThreshold - a.bloomThreshold) * t,
+    bloomStrength: weatherOverride
+      ? Math.max(weatherOverride.bloomStrength, a.bloomStrength + (b.bloomStrength - a.bloomStrength) * t)
+      : a.bloomStrength + (b.bloomStrength - a.bloomStrength) * t,
     precipitation: weatherOverride ? weatherOverride.precipitation : 'none',
     brakingAdhesion: weatherOverride ? weatherOverride.brakingAdhesion : 1.0,
     accelAdhesion: weatherOverride ? weatherOverride.accelAdhesion : 1.0,
