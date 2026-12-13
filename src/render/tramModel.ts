@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Y_TRACK_BALLAST } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import { getTramLiveryTextures } from './vehicleTextures.ts';
 import {
   getCockyDots,
   getTramDriveProfile,
@@ -109,6 +110,10 @@ export class StadlerTangoNF2 {
   private readonly roofMat: THREE.MeshStandardMaterial;
   private readonly maskMat: THREE.MeshStandardMaterial;
   private readonly stripeMat: THREE.MeshPhysicalMaterial;
+  private readonly sideLiveryMat: THREE.MeshPhysicalMaterial;
+  private readonly bellowsMat: THREE.MeshStandardMaterial;
+  private readonly bellowsGroup = new THREE.Group();
+  private readonly couplerGroup = new THREE.Group();
   private readonly accentStripeMeshes: THREE.Mesh[] = [];
   private readonly interiorPassengerInsts: {
     readonly inst: THREE.InstancedMesh;
@@ -221,6 +226,30 @@ export class StadlerTangoNF2 {
     this.roofMat = roofWhite;
     this.maskMat = darkMask;
     this.stripeMat = stripeMat;
+
+    const initialTex = getTramLiveryTextures('stadler_nova');
+    if (initialTex.roofMap) {
+      roofWhite.map = initialTex.roofMap;
+      roofWhite.needsUpdate = true;
+    }
+    this.sideLiveryMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: initialTex.sideMap,
+      roughness: 0.28,
+      metalness: 0.16,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.15,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.bellowsMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: initialTex.bellowsMap,
+      roughness: 0.78,
+      metalness: 0.12,
+      side: THREE.DoubleSide,
+    });
 
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0x0f172a,
@@ -486,6 +515,25 @@ export class StadlerTangoNF2 {
             makeTransformedBox(0.12, 1.98, pier.len, side * (width * 0.5 - 0.06), 1.56, pier.zCenter),
             true
           );
+          const decalGeom = makeTransformedPlane(
+            pier.len - 0.04,
+            1.94,
+            side * (width * 0.5 + 0.004),
+            1.56,
+            pier.zCenter,
+            0,
+            side === 1 ? Math.PI * 0.5 : -Math.PI * 0.5
+          );
+          // Remap plane UVs into clean non-door section of sideMap
+          const uv = decalGeom.getAttribute('uv');
+          const u0 = pier.zCenter < -2 ? 0.02 : pier.zCenter > 2 ? 0.72 : 0.31;
+          const u1 = pier.zCenter < -2 ? 0.17 : pier.zCenter > 2 ? 0.96 : 0.57;
+          for (let ui = 0; ui < uv.count; ui++) {
+            const rawU = uv.getX(ui);
+            const rawV = uv.getY(ui);
+            uv.setXY(ui, u0 + rawU * (u1 - u0), 0.06 + rawV * 0.88);
+          }
+          pushStatic(this.sideLiveryMat, decalGeom);
           pushStatic(
             this.interiorGlowMat,
             makeTransformedBox(
@@ -875,16 +923,35 @@ export class StadlerTangoNF2 {
     jointShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
     this.jointSection.add(jointShadow);
 
-    // Hollow walkable articulated bellows tunnel (outer box shell + inward walls merged into 1 mesh)
-    const bellowsGeom = mergeBatch([
-      makeTransformedBox(0.12, 2.45, 1.8, -1.02, 1.82, 0),
-      makeTransformedBox(0.12, 2.45, 1.8, 1.02, 1.82, 0),
-      makeTransformedBox(2.15, 0.14, 1.8, 0, 0.62, 0),
-      makeTransformedBox(2.15, 0.18, 1.8, 0, 2.95, 0),
+    // Dynamic articulated accordion bellows (stretches cleanly across curve chord)
+    const bellowsShellParts: THREE.BufferGeometry[] = [];
+    const pleatCount = 5;
+    for (let p = 0; p < pleatCount; p++) {
+      const zOff = ((p / (pleatCount - 1)) - 0.5) * 1.45;
+      const wExpand = p % 2 === 0 ? 2.18 : 2.04;
+      const hExpand = p % 2 === 0 ? 2.46 : 2.34;
+      bellowsShellParts.push(makeTransformedBox(0.12, hExpand, 0.34, -wExpand * 0.5, 1.82, zOff));
+      bellowsShellParts.push(makeTransformedBox(0.12, hExpand, 0.34, wExpand * 0.5, 1.82, zOff));
+      bellowsShellParts.push(makeTransformedBox(wExpand + 0.1, 0.14, 0.34, 0, 1.82 + hExpand * 0.5 - 0.06, zOff));
+    }
+    bellowsShellParts.push(makeTransformedBox(2.14, 0.16, 1.85, 0, 0.62, 0));
+    const bellowsMesh = new THREE.Mesh(mergeBatch(bellowsShellParts), this.bellowsMat);
+    bellowsMesh.castShadow = true;
+    this.bellowsGroup.add(bellowsMesh);
+    this.jointSection.add(this.bellowsGroup);
+
+    // Metallic coupler + hanging jumper cable for T3+T3 coupled sets
+    const couplerParts = mergeBatch([
+      makeTransformedBox(0.16, 0.14, 2.2, 0, 0.54, 0),
+      makeTransformedBox(0.42, 0.22, 0.35, 0, 0.54, 0.72),
+      makeTransformedBox(0.42, 0.22, 0.35, 0, 0.54, -0.72),
+      makeTransformedBox(0.06, 0.24, 1.65, 0.22, 0.42, 0),
     ]);
-    const bellows = new THREE.Mesh(bellowsGeom, darkMask);
-    bellows.castShadow = true;
-    this.jointSection.add(bellows);
+    const couplerMesh = new THREE.Mesh(couplerParts, bogieMat);
+    couplerMesh.castShadow = true;
+    this.couplerGroup.add(couplerMesh);
+    this.couplerGroup.visible = false;
+    this.jointSection.add(this.couplerGroup);
 
     this.interior = new TramInterior(this.frontSection, this.rearSection, this.seatMat);
     this.root.add(this.frontSection, this.rearSection, this.jointSection);
@@ -1275,15 +1342,35 @@ export class StadlerTangoNF2 {
     this.rearSection.position.set(rear.x, 0, rear.z);
     this.rearSection.rotation.set(rear.pitch, rear.heading, rear.roll);
 
-    const fConnX = front.x - Math.sin(front.heading) * 5.8;
-    const fConnZ = front.z - Math.cos(front.heading) * 5.8;
-    const rConnX = rear.x + Math.sin(rear.heading) * 5.8;
-    const rConnZ = rear.z + Math.cos(rear.heading) * 5.8;
-    let dH = front.heading - rear.heading;
-    while (dH > Math.PI) dH -= Math.PI * 2;
-    while (dH <= -Math.PI) dH += Math.PI * 2;
+    const fConnX = front.x - Math.sin(front.heading) * 5.35;
+    const fConnZ = front.z - Math.cos(front.heading) * 5.35;
+    const rConnX = rear.x + Math.sin(rear.heading) * 5.35;
+    const rConnZ = rear.z + Math.cos(rear.heading) * 5.35;
+    this.updateJointBridge(fConnX, fConnZ, rConnX, rConnZ, front.heading, rear.heading);
+  }
+
+  private updateJointBridge(
+    fConnX: number,
+    fConnZ: number,
+    rConnX: number,
+    rConnZ: number,
+    frontHeading: number,
+    rearHeading: number
+  ): void {
+    const dx = fConnX - rConnX;
+    const dz = fConnZ - rConnZ;
+    const chordLen = Math.hypot(dx, dz);
     this.jointSection.position.set((fConnX + rConnX) * 0.5, 0, (fConnZ + rConnZ) * 0.5);
-    this.jointSection.rotation.y = rear.heading + dH * 0.5;
+    if (chordLen > 0.05) {
+      this.jointSection.rotation.y = Math.atan2(dx, dz);
+    } else {
+      let dH = frontHeading - rearHeading;
+      while (dH > Math.PI) dH -= Math.PI * 2;
+      while (dH <= -Math.PI) dH += Math.PI * 2;
+      this.jointSection.rotation.y = rearHeading + dH * 0.5;
+    }
+    const stretchZ = Math.max(0.85, (chordLen + 0.48) / 1.85);
+    this.bellowsGroup.scale.set(1, 1, stretchZ);
   }
 
   clearFreePose(): void {
@@ -1309,8 +1396,18 @@ export class StadlerTangoNF2 {
     this.rearSection.position.set(pose.rearSection.x, 0, pose.rearSection.z);
     this.rearSection.rotation.y = pose.rearSection.heading;
 
-    this.jointSection.position.set(pose.joint.x, 0, pose.joint.z);
-    this.jointSection.rotation.y = pose.joint.heading;
+    const fConnX = pose.frontSection.x + rx - Math.sin(fh + this.derailYawOffset) * 5.35;
+    const fConnZ = pose.frontSection.z + rz - Math.cos(fh + this.derailYawOffset) * 5.35;
+    const rConnX = pose.rearSection.x + Math.sin(pose.rearSection.heading) * 5.35;
+    const rConnZ = pose.rearSection.z + Math.cos(pose.rearSection.heading) * 5.35;
+    this.updateJointBridge(
+      fConnX,
+      fConnZ,
+      rConnX,
+      rConnZ,
+      fh + this.derailYawOffset,
+      pose.rearSection.heading
+    );
   }
 
   setCabViewVisibility(isCabView: boolean): void {
@@ -1444,5 +1541,19 @@ export class StadlerTangoNF2 {
     for (const stripe of this.accentStripeMeshes) {
       stripe.visible = livery.showAccentStripe;
     }
+
+    const tex = getTramLiveryTextures(modelId);
+    this.sideLiveryMat.map = tex.sideMap;
+    this.sideLiveryMat.needsUpdate = true;
+    this.bellowsMat.map = tex.bellowsMap;
+    this.bellowsMat.needsUpdate = true;
+    if (tex.roofMap && this.roofMat.map !== tex.roofMap) {
+      this.roofMat.map = tex.roofMap;
+      this.roofMat.needsUpdate = true;
+    }
+
+    const useCoupler = modelId === 't3_pair';
+    this.bellowsGroup.visible = !useCoupler;
+    this.couplerGroup.visible = useCoupler;
   }
 }

@@ -8,6 +8,7 @@ import {
 import { DPO_BUS_LIVERY } from '../world/traffic.ts';
 import { Y_ROAD_ASPHALT, Y_TRACK_BALLAST } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import { getAiVehicleTextures, getTramLiveryTextures } from './vehicleTextures.ts';
 
 interface AiTramVisualEntry {
   readonly root: THREE.Group;
@@ -57,6 +58,9 @@ export class AiTrafficVisualManager {
   private readonly headlightMat: THREE.MeshStandardMaterial;
   private readonly brakeInstMat: THREE.MeshStandardMaterial;
   private readonly carColorBodyMat: THREE.MeshPhysicalMaterial;
+  private readonly vanColorBodyMat: THREE.MeshPhysicalMaterial;
+  private readonly ambulanceMat: THREE.MeshPhysicalMaterial;
+  private readonly policeMat: THREE.MeshPhysicalMaterial;
   private readonly dpoBlueMat: THREE.MeshPhysicalMaterial;
   private readonly dpoBusWhiteMat: THREE.MeshPhysicalMaterial;
   private readonly dpoBusStripeMat: THREE.MeshStandardMaterial;
@@ -67,8 +71,11 @@ export class AiTrafficVisualManager {
   // Instanced car/bus layers
   private readonly sedanBodyInst: THREE.InstancedMesh;
   private readonly sedanCabinInst: THREE.InstancedMesh;
+  private readonly hatchBodyInst: THREE.InstancedMesh;
   private readonly vanBodyInst: THREE.InstancedMesh;
   private readonly vanGlassInst: THREE.InstancedMesh;
+  private readonly ambulanceBodyInst: THREE.InstancedMesh;
+  private readonly policeBodyInst: THREE.InstancedMesh;
   private readonly busLowerInst: THREE.InstancedMesh;
   private readonly busUpperInst: THREE.InstancedMesh;
   private readonly busStripeInst: THREE.InstancedMesh;
@@ -99,7 +106,13 @@ export class AiTrafficVisualManager {
   constructor() {
     this.group.name = 'ai-traffic-visuals';
 
-    this.wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+    const aiTex = getAiVehicleTextures();
+    this.wheelMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: aiTex.wheelSide,
+      roughness: 0.72,
+      metalness: 0.25,
+    });
     this.cabinGlassMat = new THREE.MeshPhysicalMaterial({
       color: 0x1e293b,
       roughness: 0.12,
@@ -119,10 +132,33 @@ export class AiTrafficVisualManager {
     });
     this.carColorBodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      roughness: 0.36,
-      metalness: 0.25,
-      clearcoat: 0.65,
+      map: aiTex.sedanSide,
+      roughness: 0.34,
+      metalness: 0.28,
+      clearcoat: 0.7,
       envMapIntensity: 1.15,
+    });
+    this.vanColorBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: aiTex.vanSide,
+      roughness: 0.42,
+      metalness: 0.18,
+      clearcoat: 0.55,
+      envMapIntensity: 1.05,
+    });
+    this.ambulanceMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: aiTex.ambulanceSide,
+      roughness: 0.32,
+      metalness: 0.18,
+      clearcoat: 0.72,
+    });
+    this.policeMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: aiTex.policeSide,
+      roughness: 0.3,
+      metalness: 0.32,
+      clearcoat: 0.75,
     });
     this.dpoBlueMat = new THREE.MeshPhysicalMaterial({
       color: DPO_BUS_LIVERY.lowerBlueHex,
@@ -131,7 +167,8 @@ export class AiTrafficVisualManager {
       clearcoat: 0.7,
     });
     this.dpoBusWhiteMat = new THREE.MeshPhysicalMaterial({
-      color: DPO_BUS_LIVERY.upperWhiteHex,
+      color: 0xffffff,
+      map: aiTex.busSide,
       roughness: 0.34,
       metalness: 0.14,
       clearcoat: 0.65,
@@ -160,13 +197,23 @@ export class AiTrafficVisualManager {
       AI_VEHICLE_SPECS.sedan.height,
       AI_VEHICLE_SPECS.sedan.length
     );
-    const sedanCabinGeom = new THREE.BoxGeometry(1.52, 0.58, 2.15);
+    const hatchBodyGeom = new THREE.BoxGeometry(
+      AI_VEHICLE_SPECS.hatchback.width,
+      AI_VEHICLE_SPECS.hatchback.height,
+      AI_VEHICLE_SPECS.hatchback.length
+    );
+    // Tapered aerodynamic cabin profile (sloped windshield & rear glass)
+    const sedanCabinGeom = new THREE.CylinderGeometry(1.16, 1.44, 0.56, 4);
+    sedanCabinGeom.rotateY(Math.PI * 0.25);
+    sedanCabinGeom.scale(0.86, 1.0, 1.36);
+
     const vanBodyGeom = new THREE.BoxGeometry(
       AI_VEHICLE_SPECS.van.width,
       AI_VEHICLE_SPECS.van.height,
       AI_VEHICLE_SPECS.van.length
     );
-    const vanGlassGeom = new THREE.BoxGeometry(AI_VEHICLE_SPECS.van.width - 0.16, 0.72, 0.12);
+    const vanGlassGeom = new THREE.BoxGeometry(AI_VEHICLE_SPECS.van.width - 0.16, 0.72, 0.14);
+    vanGlassGeom.rotateX(-0.22);
 
     const busSpec = AI_VEHICLE_SPECS.bus;
     const busLowerGeom = new THREE.BoxGeometry(busSpec.width, 1.05, busSpec.length);
@@ -200,9 +247,12 @@ export class AiTrafficVisualManager {
     };
 
     this.sedanBodyInst = makeInst(sedanBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-sedan-bodies');
+    this.hatchBodyInst = makeInst(hatchBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-hatch-bodies');
     this.sedanCabinInst = makeInst(sedanCabinGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-sedan-cabins');
-    this.vanBodyInst = makeInst(vanBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-van-bodies');
+    this.vanBodyInst = makeInst(vanBodyGeom, this.vanColorBodyMat, MAX_AI_CARS, true, 'ai-van-bodies');
     this.vanGlassInst = makeInst(vanGlassGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-van-glass');
+    this.ambulanceBodyInst = makeInst(vanBodyGeom, this.ambulanceMat, 6, true, 'ai-izs-ambulances');
+    this.policeBodyInst = makeInst(sedanBodyGeom, this.policeMat, 6, true, 'ai-izs-police');
     this.busLowerInst = makeInst(busLowerGeom, this.dpoBlueMat, 24, true, 'ai-bus-lower');
     this.busUpperInst = makeInst(busUpperGeom, this.dpoBusWhiteMat, 24, true, 'ai-bus-upper');
     this.busStripeInst = makeInst(busStripeGeom, this.dpoBusStripeMat, 24, false, 'ai-bus-stripes');
@@ -257,6 +307,9 @@ export class AiTrafficVisualManager {
       this.headlightMat,
       this.brakeInstMat,
       this.carColorBodyMat,
+      this.vanColorBodyMat,
+      this.ambulanceMat,
+      this.policeMat,
       this.dpoBlueMat,
       this.dpoBusWhiteMat,
       this.dpoBusStripeMat,
@@ -271,6 +324,7 @@ export class AiTrafficVisualManager {
       beaconGeom,
       shadowUnitGeom,
       sedanBodyGeom,
+      hatchBodyGeom,
       sedanCabinGeom,
       vanBodyGeom,
       vanGlassGeom,
@@ -333,6 +387,7 @@ export class AiTrafficVisualManager {
     const isT3 = tram.modelId === 't3_solo';
     const isVario = tram.modelId === 'vario_lf';
     const isSolo = isT3 || isVario;
+    const tramTex = getTramLiveryTextures(tram.modelId);
 
     const lowerMat = new THREE.MeshPhysicalMaterial({
       color: isT3 ? 0x1d4ed8 : isVario ? 0x0284c7 : 0x0099b8,
@@ -341,7 +396,8 @@ export class AiTrafficVisualManager {
       clearcoat: 0.65,
     });
     const upperMat = new THREE.MeshPhysicalMaterial({
-      color: isSolo ? 0xf8fafc : 0x0099b8,
+      color: tramTex.sideMap ? 0xffffff : isSolo ? 0xf8fafc : 0x0099b8,
+      map: tramTex.sideMap,
       roughness: 0.36,
       metalness: 0.14,
       clearcoat: 0.6,
@@ -467,7 +523,11 @@ export class AiTrafficVisualManager {
     const blinkerPhaseOn = Math.floor(nowPhase * 2.8) % 2 === 0;
 
     let sedanCount = 0;
+    let hatchCount = 0;
+    let cabinCount = 0;
     let vanCount = 0;
+    let ambulanceCount = 0;
+    let policeCount = 0;
     let busCount = 0;
     let carShadowCount = 0;
     let wheelIdx = 0;
@@ -500,7 +560,27 @@ export class AiTrafficVisualManager {
         this.carShadowInst.setMatrixAt(carShadowCount++, this.partDummy.matrix);
       }
 
-      if (car.kind === 'bus') {
+      if (car.isEmergency && car.emergencyKind === 'ambulance') {
+        if (car.kind === 'van' && ambulanceCount < 6) {
+          const a = ambulanceCount++;
+          this.setCarPart(this.ambulanceBodyInst, a, 0, 1.12, 0);
+          if (vanCount < MAX_AI_CARS) {
+            this.setCarPart(this.vanGlassInst, vanCount++, 0, 1.48, halfL + 0.01);
+          }
+        } else if (policeCount < 6) {
+          // Compact ambulance car fallback on narrow lanes
+          const a = ambulanceCount++;
+          this.setCarPart(this.ambulanceBodyInst, a, 0, 0.92, 0);
+        }
+      } else if (car.isEmergency && car.emergencyKind === 'police') {
+        if (policeCount < 6) {
+          const p = policeCount++;
+          this.setCarPart(this.policeBodyInst, p, 0, 0.68, 0);
+          if (cabinCount < MAX_AI_CARS) {
+            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.16);
+          }
+        }
+      } else if (car.kind === 'bus') {
         if (busCount < 24) {
           const b = busCount++;
           this.setCarPart(this.busLowerInst, b, 0, 0.88, 0);
@@ -515,17 +595,21 @@ export class AiTrafficVisualManager {
           this.setCarPart(this.vanBodyInst, v, 0, 1.12, 0, car.colorHex);
           this.setCarPart(this.vanGlassInst, v, 0, 1.48, halfL + 0.01);
         }
+      } else if (car.kind === 'hatchback') {
+        if (hatchCount < MAX_AI_CARS) {
+          const h = hatchCount++;
+          this.setCarPart(this.hatchBodyInst, h, 0, 0.68, 0, car.colorHex);
+          if (cabinCount < MAX_AI_CARS) {
+            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.32);
+          }
+        }
       } else {
         if (sedanCount < MAX_AI_CARS) {
           const s = sedanCount++;
           this.setCarPart(this.sedanBodyInst, s, 0, 0.68, 0, car.colorHex);
-          this.setCarPart(
-            this.sedanCabinInst,
-            s,
-            0,
-            1.24,
-            car.kind === 'hatchback' ? -0.35 : -0.15
-          );
+          if (cabinCount < MAX_AI_CARS) {
+            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.15);
+          }
         }
       }
 
@@ -585,9 +669,12 @@ export class AiTrafficVisualManager {
     };
 
     finalize(this.sedanBodyInst, sedanCount);
-    finalize(this.sedanCabinInst, sedanCount);
+    finalize(this.hatchBodyInst, hatchCount);
+    finalize(this.sedanCabinInst, cabinCount);
     finalize(this.vanBodyInst, vanCount);
     finalize(this.vanGlassInst, vanCount);
+    finalize(this.ambulanceBodyInst, ambulanceCount);
+    finalize(this.policeBodyInst, policeCount);
     finalize(this.busLowerInst, busCount);
     finalize(this.busUpperInst, busCount);
     finalize(this.busStripeInst, busCount);

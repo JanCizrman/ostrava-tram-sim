@@ -9,6 +9,7 @@ import {
 } from '../core/index.ts';
 import type { InteractableInfo } from './onFootMode.ts';
 import type { PlayerToolKind } from './playerModel.ts';
+import { getAiVehicleTextures, getHazardTextures } from './vehicleTextures.ts';
 
 function makeColoredBox(
   w: number,
@@ -91,13 +92,38 @@ export class OnFootTaskVisuals {
     });
     this.disposables.push(this.sharedMat, this.markerMat, this.beaconMat);
 
-    // 1) Spilled coffee + cup + wrapper
+    const hazTex = getHazardTextures();
+    const aiTex = getAiVehicleTextures();
+
+    const cupMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: hazTex.coffeeCup,
+      roughness: 0.45,
+    });
+    const firstAidMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: hazTex.firstAidKit,
+      roughness: 0.4,
+    });
+    const ambTexMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: aiTex.ambulanceSide,
+      roughness: 0.34,
+      metalness: 0.18,
+      clearcoat: 0.65,
+    });
+    this.disposables.push(cupMat, firstAidMat, ambTexMat);
+
+    // 1) Spilled coffee + textured cup + wrapper
     const spillGeom = mergeColored([
       makeColoredBox(0.55, 0.015, 0.48, 0, 0.01, 0, 0x451a03),
-      makeColoredBox(0.08, 0.11, 0.08, 0.14, 0.055, 0.08, 0xf8fafc),
       makeColoredBox(0.16, 0.03, 0.12, -0.14, 0.02, -0.1, 0xfbbf24),
     ]);
     this.spillMesh = new THREE.Mesh(spillGeom, this.sharedMat);
+    const cupMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.12, 10), cupMat);
+    cupMesh.position.set(0.14, 0.06, 0.08);
+    this.spillMesh.add(cupMesh);
+    this.disposables.push(cupMesh.geometry);
     this.spillMesh.visible = false;
 
     // 2) Winter grime/frost decal on headlight / nose
@@ -108,14 +134,16 @@ export class OnFootTaskVisuals {
     this.headlightMesh = new THREE.Mesh(hlGeom, this.sharedMat);
     this.headlightMesh.visible = false;
 
-    // 3) Seated/kneeling passenger with red cross medical badge
+    // 3) Seated/kneeling passenger + textured red first-aid kit
     const patGeom = mergeColored([
       makeColoredBox(0.4, 0.52, 0.32, 0, 0.32, 0, 0x334155),
       makeColoredBox(0.24, 0.24, 0.24, 0, 0.72, 0.04, 0xf1c27d),
-      makeColoredBox(0.24, 0.07, 0.06, 0, 0.96, 0, 0xef4444),
-      makeColoredBox(0.07, 0.24, 0.06, 0, 0.96, 0, 0xef4444),
     ]);
     this.patientMesh = new THREE.Mesh(patGeom, this.sharedMat);
+    const kitMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.14), firstAidMat);
+    kitMesh.position.set(0.32, 0.12, 0.14);
+    this.patientMesh.add(kitMesh);
+    this.disposables.push(kitMesh.geometry);
     this.patientMesh.visible = false;
 
     // 4) Forgotten suitcase
@@ -146,25 +174,26 @@ export class OnFootTaskVisuals {
     this.markerMesh = new THREE.Mesh(markerGeom, this.markerMat);
     this.markerMesh.visible = false;
 
-    // 8) IZS Ambulance (1 merged body mesh + 2 blue beacons)
+    // 8) IZS Ambulance (textured ZZS Battenburg body + wheels + 2 blue beacons)
+    const ambVanGeom = new THREE.BoxGeometry(2.05, 1.55, 4.9);
+    const ambBody = new THREE.Mesh(ambVanGeom, ambTexMat);
+    ambBody.position.set(0, 1.05, 0);
+    ambBody.castShadow = true;
     const ambGeom = mergeColored([
-      makeColoredBox(2.05, 1.55, 4.9, 0, 1.05, 0, 0xf8fafc), // white van body
-      makeColoredBox(2.08, 0.24, 4.92, 0, 1.05, 0, 0xfacc15), // yellow Battenburg stripe
-      makeColoredBox(2.08, 0.24, 2.2, 0, 0.82, -0.8, 0x16a34a), // green stripe
       makeColoredBox(1.85, 0.52, 0.08, 0, 1.48, 2.46, 0x0f172a), // windshield
       makeColoredBox(0.32, 0.4, 0.36, -0.96, 0.35, 1.5, 0x111827), // wheels
       makeColoredBox(0.32, 0.4, 0.36, 0.96, 0.35, 1.5, 0x111827),
       makeColoredBox(0.32, 0.4, 0.36, -0.96, 0.35, -1.5, 0x111827),
       makeColoredBox(0.32, 0.4, 0.36, 0.96, 0.35, -1.5, 0x111827),
     ]);
-    const ambBody = new THREE.Mesh(ambGeom, this.sharedMat);
-    ambBody.castShadow = true;
+    const ambDetails = new THREE.Mesh(ambGeom, this.sharedMat);
     const beaconGeom = new THREE.BoxGeometry(0.24, 0.14, 0.24);
     const b1 = new THREE.Mesh(beaconGeom, this.beaconMat);
     b1.position.set(-0.55, 1.9, 1.8);
     const b2 = new THREE.Mesh(beaconGeom, this.beaconMat);
     b2.position.set(0.55, 1.9, 1.8);
-    this.ambulanceGroup.add(ambBody, b1, b2);
+    this.ambulanceGroup.add(ambBody, ambDetails, b1, b2);
+    this.disposables.push(ambVanGeom);
     this.ambulanceGroup.visible = false;
 
     this.scene.add(

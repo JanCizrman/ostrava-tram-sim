@@ -22,6 +22,7 @@ export const AI_VEHICLE_SPECS: Record<AiCarKind, AiVehicleDimensions> = {
 };
 
 export const MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS = 1.9;
+export const MIN_CROSSING_STOP_BUFFER_METERS = 3.5;
 
 export interface AiCarState {
   id: number;
@@ -93,6 +94,7 @@ export interface AiCarSpeedQuery {
   readonly distanceToRedLightMeters: number | null;
   readonly distanceToTramMeters: number | null;
   readonly distanceToLeadCarMeters: number | null;
+  readonly distanceToTrackCrossingMeters?: number | null;
 }
 
 export interface AiTramSpeedQuery {
@@ -291,6 +293,20 @@ export function computeAiCarTargetSpeed(query: AiCarSpeedQuery): number {
     target = Math.min(target, Math.max(0, (query.distanceToTramMeters - 13) * 0.55));
   }
 
+  if (
+    query.distanceToTrackCrossingMeters !== undefined &&
+    query.distanceToTrackCrossingMeters !== null &&
+    query.distanceToTrackCrossingMeters <= 18
+  ) {
+    if (query.distanceToTrackCrossingMeters <= MIN_CROSSING_STOP_BUFFER_METERS) {
+      return 0;
+    }
+    target = Math.min(
+      target,
+      Math.max(0, (query.distanceToTrackCrossingMeters - MIN_CROSSING_STOP_BUFFER_METERS) * 0.65)
+    );
+  }
+
   if (query.distanceToRedLightMeters !== null && query.distanceToRedLightMeters <= 28) {
     if (query.distanceToRedLightMeters <= 3.5) {
       return 0;
@@ -453,6 +469,39 @@ class TrackSpatialIndex {
     }
 
     return { minDist, nearestTrackX, nearestTrackZ };
+  }
+
+  minTrackDistance(px: number, pz: number, radius = 3.0): number {
+    const minCx = Math.floor((px - radius) / TRACK_GRID_CELL_SIZE);
+    const maxCx = Math.floor((px + radius) / TRACK_GRID_CELL_SIZE);
+    const minCz = Math.floor((pz - radius) / TRACK_GRID_CELL_SIZE);
+    const maxCz = Math.floor((pz + radius) / TRACK_GRID_CELL_SIZE);
+    let minDist = Infinity;
+    const visited = new Set<number>();
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const list = this.cells.get(`${cx}:${cz}`);
+        if (!list) continue;
+        for (const seg of list) {
+          if (visited.has(seg.id)) continue;
+          visited.add(seg.id);
+          const abx = seg.bx - seg.ax;
+          const abz = seg.bz - seg.az;
+          const lenSq = abx * abx + abz * abz;
+          if (lenSq < 1e-8) continue;
+          const t = Math.max(
+            0,
+            Math.min(1, ((px - seg.ax) * abx + (pz - seg.az) * abz) / lenSq)
+          );
+          const qx = seg.ax + abx * t;
+          const qz = seg.az + abz * t;
+          const dist = Math.hypot(px - qx, pz - qz);
+          if (dist < minDist) minDist = dist;
+        }
+      }
+    }
+    return minDist;
   }
 }
 
@@ -789,15 +838,21 @@ export class AiTrafficManager {
       const lane = usable[(i * 3) % usable.length];
       const dist = ((i * 29) % Math.max(10, Math.floor(lane.totalLength - 16))) + 8;
       const sample = sampleLane(lane, dist);
-      const isEmergency = i === 0 && this.targetCarCount >= 6;
-      const emergencyKind: EmergencyVehicleKind | null = isEmergency
+      const isAmbulance = i === 0 && this.targetCarCount >= 6;
+      const isPolice = i === 1 && this.targetCarCount >= 8;
+      const isEmergency = isAmbulance || isPolice;
+      const emergencyKind: EmergencyVehicleKind | null = isAmbulance
         ? 'ambulance'
-        : null;
-      const kind = isEmergency
+        : isPolice
+          ? 'police'
+          : null;
+      const kind = isAmbulance
         ? lane.allowsWideVehicles
           ? 'van'
           : 'sedan'
-        : this.pickKindForLane(kinds[i % kinds.length], lane);
+        : isPolice
+          ? 'sedan'
+          : this.pickKindForLane(kinds[i % kinds.length], lane);
       const maxSpeedMs = isEmergency
         ? 14.8
         : lane.highway === 'primary' || lane.highway === 'secondary'
@@ -809,7 +864,7 @@ export class AiTrafficManager {
         roadId: lane.roadId,
         laneId: lane.laneId,
         kind,
-        colorHex: isEmergency ? 0xf8fafc : CAR_COLORS[i % CAR_COLORS.length],
+        colorHex: isAmbulance ? 0xfacc15 : isPolice ? 0xcbd5e1 : CAR_COLORS[i % CAR_COLORS.length],
         direction: lane.direction,
         distanceAlongRoad: dist,
         speedMs: maxSpeedMs * 0.65,
@@ -1143,8 +1198,10 @@ export class AiTrafficManager {
         }
       }
 
-      // Tram clearance / crossing ahead (checks full 24 m articulated tram hull)
+      // Tram clearance / crossing ahead (checks full 24 m articulated tram hull + >= 3.5 m track axis buffer)
       let tramDist: number | null = null;
+      let crossingDist: number | null = null;
+      const carHalfL = AI_VEHICLE_SPECS[car.kind].length * 0.5;
       const tramLatMargin = MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS + carHalfW + 0.35;
       for (const pt of allTramHullPoints) {
         const dx = pt.x - car.x;
@@ -1154,6 +1211,19 @@ export class AiTrafficManager {
         if (along >= -3 && along <= 30 && lat <= tramLatMargin) {
           const clampedAlong = Math.max(0, along);
           tramDist = tramDist === null ? clampedAlong : Math.min(tramDist, clampedAlong);
+        }
+      }
+      for (let probe = carHalfL; probe <= carHalfL + 17; probe += 1.5) {
+        const px = car.x + fwdX * probe;
+        const pz = car.z + fwdZ * probe;
+        if (this.trackIndex.minTrackDistance(px, pz, 1.55) <= 1.55) {
+          const tramNearCrossing = allTramHullPoints.some(
+            (pt) => (pt.x - px) ** 2 + (pt.z - pz) ** 2 <= 34 * 34
+          );
+          if (tramNearCrossing) {
+            crossingDist = Math.max(0, probe - carHalfL);
+            break;
+          }
         }
       }
 
@@ -1208,6 +1278,7 @@ export class AiTrafficManager {
             distanceToRedLightMeters: car.isEmergency && redLightDist !== null && redLightDist > 6 ? null : redLightDist,
             distanceToTramMeters: tramDist,
             distanceToLeadCarMeters: leadCarDist,
+            distanceToTrackCrossingMeters: crossingDist,
           });
 
       if (leadCarDist !== null && !yieldForIzs) {
