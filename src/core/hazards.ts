@@ -1,6 +1,12 @@
 import type { Vec2 } from './trackGraph.ts';
 import type { NetworkTramPosition, TrackNetwork } from './trackNetwork.ts';
 
+export interface SlowZoneSample {
+  readonly x: number;
+  readonly z: number;
+  readonly heading: number;
+}
+
 export interface SlowZoneSegment {
   readonly id: string;
   readonly edgeId: number;
@@ -14,6 +20,8 @@ export interface SlowZoneSegment {
   readonly endX: number;
   readonly endZ: number;
   readonly heading: number;
+  readonly endHeading: number;
+  readonly samples: readonly SlowZoneSample[];
 }
 
 export interface SlowZoneEvaluation {
@@ -102,6 +110,13 @@ export function generateSlowZonesForRoute(
       if (startOffset + len <= edge.length - 4) {
         const sSample = network.sampleEdge(edge.id, curForward, startOffset);
         const eSample = network.sampleEdge(edge.id, curForward, startOffset + len);
+        const sampleCount = Math.max(4, Math.ceil(len / 4.0));
+        const samples: SlowZoneSample[] = [];
+        for (let si = 0; si <= sampleCount; si++) {
+          const off = startOffset + (len * si) / sampleCount;
+          const pt = network.sampleEdge(edge.id, curForward, off);
+          samples.push({ x: pt.x, z: pt.z, heading: pt.heading });
+        }
         zones.push({
           id: `slow-${zones.length + 1}-${edge.id}`,
           edgeId: edge.id,
@@ -115,6 +130,8 @@ export function generateSlowZonesForRoute(
           endX: eSample.x,
           endZ: eSample.z,
           heading: sSample.heading,
+          endHeading: eSample.heading,
+          samples,
         });
         visitedEdges.add(edge.id);
         targetIdx++;

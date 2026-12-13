@@ -52,13 +52,13 @@ const sharedMaterials = {
     polygonOffsetUnits: -2,
   }),
   crossingPanel: new THREE.MeshStandardMaterial({
-    color: 0xd8dee9,
+    color: 0x6b7280,
     map: texLib.crossingPanel.map,
     normalMap: texLib.crossingPanel.normalMap,
     normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: texLib.crossingPanel.roughnessMap,
-    roughness: 0.82,
-    metalness: 0.08,
+    roughness: 0.9,
+    metalness: 0.04,
     polygonOffset: true,
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
@@ -480,8 +480,26 @@ function makeGeometryFromBuffers(
   if (uvs && uvs.length === (positions.length / 3) * 2) {
     geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   }
+  geom.computeBoundingBox();
   geom.computeBoundingSphere();
+  if (geom.boundingSphere) {
+    geom.boundingSphere.radius += 16;
+  }
   return geom;
+}
+
+function finalizeInstancedMesh(
+  inst: THREE.InstancedMesh,
+  frustumCulled = false,
+  expandSphereRadius = 12
+): void {
+  inst.instanceMatrix.needsUpdate = true;
+  inst.computeBoundingBox();
+  inst.computeBoundingSphere();
+  if (inst.boundingSphere && expandSphereRadius > 0) {
+    inst.boundingSphere.radius += expandSphereRadius;
+  }
+  inst.frustumCulled = frustumCulled;
 }
 
 function pointBelongsToChunk(x: number, z: number, chunk: OsmChunk): boolean {
@@ -550,12 +568,108 @@ function isPointOnVehicleRoad(
   return false;
 }
 
+/**
+ * Returns true ONLY when a vehicle road actually crosses the track transversely
+ * (angle >= ~44 deg) within road half-width + 0.25 m (total road width + 0.5 m).
+ * Parallel street-running roads running alongside tracks return false so giant
+ * crossing slabs are never emitted along the track.
+ */
+export function isTransverseRoadCrossing(
+  x: number,
+  z: number,
+  trackDirX: number,
+  trackDirZ: number,
+  roads: readonly OsmRoad[],
+  extraHalfMargin = 0.25
+): boolean {
+  const tLen = Math.hypot(trackDirX, trackDirZ);
+  if (tLen < 1e-6) return false;
+  const tx = trackDirX / tLen;
+  const tz = trackDirZ / tLen;
+
+  for (const r of roads) {
+    if (!isVehicleRoad(r)) {
+      continue;
+    }
+    const maxDist = getRoadHalfWidth(r.highway) + extraHalfMargin;
+    const pts = r.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i];
+      const [bx, bz] = pts[i + 1];
+      if (
+        Math.max(ax, bx) < x - maxDist ||
+        Math.min(ax, bx) > x + maxDist ||
+        Math.max(az, bz) < z - maxDist ||
+        Math.min(az, bz) > z + maxDist
+      ) {
+        continue;
+      }
+      if (distancePointToSegment2D(x, z, ax, az, bx, bz) <= maxDist) {
+        const rdx = bx - ax;
+        const rdz = bz - az;
+        const rLen = Math.hypot(rdx, rdz);
+        if (rLen < 1e-6) continue;
+        const cosAngle = Math.abs(tx * (rdx / rLen) + tz * (rdz / rLen));
+        if (cosAngle < 0.72) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function getMinDistanceToPrimaryTrack(
+  x: number,
+  z: number,
+  currentTrackId: number,
+  tracks: readonly OsmTrack[],
+  searchRadius = 1.7
+): number {
+  let minD = Infinity;
+  for (const other of tracks) {
+    if (other.id === currentTrackId || other.id > currentTrackId) {
+      continue;
+    }
+    const pts = other.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i];
+      const [bx, bz] = pts[i + 1];
+      if (
+        Math.max(ax, bx) < x - searchRadius ||
+        Math.min(ax, bx) > x + searchRadius ||
+        Math.max(az, bz) < z - searchRadius ||
+        Math.min(az, bz) > z + searchRadius
+      ) {
+        continue;
+      }
+      const d = distancePointToSegment2D(x, z, ax, az, bx, bz);
+      if (d < minD) minD = d;
+    }
+  }
+  return minD;
+}
+
+function deduplicateTracks(chunkTracks: readonly OsmTrack[], allTracks: readonly OsmTrack[]): OsmTrack[] {
+  const byId = new Map<number, OsmTrack>();
+  for (const t of chunkTracks) byId.set(t.id, t);
+  for (const t of allTracks) byId.set(t.id, t);
+  return Array.from(byId.values());
+}
+
+function computeSignedBallastOffset(trackId: number): number {
+  const bucket = Math.abs(Math.imul(trackId, 2654435761)) % 9;
+  return (bucket - 4) * 0.001; // +/- 0.004 m around Y_TRACK_BALLAST (0.058..0.066)
+}
+
 function buildTrackMeshes(
   chunk: OsmChunk,
+  allTracks: readonly OsmTrack[],
   allRoads: readonly OsmRoad[],
   group: THREE.Group
 ): void {
-  if (chunk.tracks.length === 0) {
+  const tracks = deduplicateTracks(chunk.tracks, allTracks);
+  if (tracks.length === 0) {
     return;
   }
 
@@ -571,10 +685,11 @@ function buildTrackMeshes(
   const railUv: number[] = [];
   const sleeperTransforms: { x: number; z: number; angle: number }[] = [];
 
-  for (let trackIdx = 0; trackIdx < chunk.tracks.length; trackIdx++) {
-    const track = chunk.tracks[trackIdx];
+  for (let trackIdx = 0; trackIdx < tracks.length; trackIdx++) {
+    const track = tracks[trackIdx];
     const ownedRuns = extractOwnedPolylines(track.points, chunk);
-    const ballastTopY = Y_TRACK_BALLAST + computeLayerMicroOffset(track.id ?? trackIdx, 5);
+    if (ownedRuns.length === 0) continue;
+    const ballastTopY = Y_TRACK_BALLAST + computeSignedBallastOffset(track.id ?? trackIdx);
 
     for (const run of ownedRuns) {
       appendBoxRibbon(
@@ -614,7 +729,7 @@ function buildTrackMeshes(
         const segLen = Math.hypot(dx, dz);
         if (segLen < 0.15) continue;
 
-        const subSteps = Math.max(1, Math.ceil(segLen / 2.2));
+        const subSteps = Math.max(1, Math.ceil(segLen / 1.5));
         const angle = Math.atan2(dx, dz);
 
         for (let step = 0; step < subSteps; step++) {
@@ -628,7 +743,7 @@ function buildTrackMeshes(
           const mz = (sz0 + sz1) * 0.5;
           const subLen = segLen / subSteps;
 
-          const isCrossing = isPointOnVehicleRoad(mx, mz, vehicleRoads, 0.85);
+          const isCrossing = isTransverseRoadCrossing(mx, mz, dx, dz, vehicleRoads, 0.25);
           if (isCrossing) {
             appendBoxRibbon(
               panelPos,
@@ -638,40 +753,45 @@ function buildTrackMeshes(
                   [sx0, sz0],
                   [sx1, sz1],
                 ],
-                halfWidth: 1.32,
-                bottomY: 0.0,
+                halfWidth: 1.05,
+                bottomY: Y_ROAD_ASPHALT,
                 topY: Y_TRACK_CROSSING_PANEL,
-                uvScaleU: 0.38,
+                uvScaleU: 0.45,
                 uvScaleV: 0.45,
               },
               panelUv
             );
           } else {
-            appendBoxRibbon(
-              ballastPos,
-              ballastNorm,
-              {
-                points: [
-                  [sx0, sz0],
-                  [sx1, sz1],
-                ],
-                halfWidth: 1.3,
-                bottomY: 0.0,
-                topY: ballastTopY,
-                uvScaleU: 0.38,
-                uvScaleV: 0.35,
-              },
-              ballastUv
-            );
+            const otherDist = getMinDistanceToPrimaryTrack(mx, mz, track.id, tracks, 1.7);
+            const skipBallastAndSleeper = otherDist < 0.85;
+            if (!skipBallastAndSleeper) {
+              const ballastHalfW = otherDist < 1.65 ? 0.62 : 1.25;
+              appendBoxRibbon(
+                ballastPos,
+                ballastNorm,
+                {
+                  points: [
+                    [sx0, sz0],
+                    [sx1, sz1],
+                  ],
+                  halfWidth: ballastHalfW,
+                  bottomY: 0.0,
+                  topY: ballastTopY,
+                  uvScaleU: 0.38,
+                  uvScaleV: 0.35,
+                },
+                ballastUv
+              );
 
-            const sleeperCount = Math.max(1, Math.floor(subLen / SLEEPER_SPACING));
-            for (let s = 0; s < sleeperCount; s++) {
-              const st = (s + 0.5) / sleeperCount;
-              sleeperTransforms.push({
-                x: sx0 + (sx1 - sx0) * st,
-                z: sz0 + (sz1 - sz0) * st,
-                angle,
-              });
+              const sleeperCount = Math.max(1, Math.floor(subLen / SLEEPER_SPACING));
+              for (let s = 0; s < sleeperCount; s++) {
+                const st = (s + 0.5) / sleeperCount;
+                sleeperTransforms.push({
+                  x: sx0 + (sx1 - sx0) * st,
+                  z: sz0 + (sz1 - sz0) * st,
+                  angle,
+                });
+              }
             }
           }
         }
@@ -683,6 +803,8 @@ function buildTrackMeshes(
   if (ballastGeom) {
     const mesh = new THREE.Mesh(ballastGeom, sharedMaterials.ballast);
     mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.userData.isTrackOrRoad = true;
     mesh.name = 'chunk-ballast';
     group.add(mesh);
   }
@@ -691,6 +813,8 @@ function buildTrackMeshes(
   if (panelGeom) {
     const mesh = new THREE.Mesh(panelGeom, sharedMaterials.crossingPanel);
     mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.userData.isTrackOrRoad = true;
     mesh.name = 'chunk-crossing-panels';
     group.add(mesh);
   }
@@ -699,12 +823,14 @@ function buildTrackMeshes(
   if (railGeom) {
     const mesh = new THREE.Mesh(railGeom, sharedMaterials.rail);
     mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.userData.isTrackOrRoad = true;
     mesh.name = 'chunk-rails';
     group.add(mesh);
   }
 
   if (sleeperTransforms.length > 0) {
-    const sleeperGeom = new THREE.BoxGeometry(2.15, 0.045, 0.22);
+    const sleeperGeom = new THREE.BoxGeometry(2.05, 0.036, 0.22);
     const instanced = new THREE.InstancedMesh(
       sleeperGeom,
       sharedMaterials.sleeper,
@@ -716,12 +842,12 @@ function buildTrackMeshes(
     const dummy = new THREE.Object3D();
     for (let i = 0; i < sleeperTransforms.length; i++) {
       const tr = sleeperTransforms[i];
-      dummy.position.set(tr.x, Y_SLEEPERS - 0.0225, tr.z);
+      dummy.position.set(tr.x, Y_SLEEPERS - 0.018, tr.z);
       dummy.rotation.set(0, tr.angle, 0);
       dummy.updateMatrix();
       instanced.setMatrixAt(i, dummy.matrix);
     }
-    instanced.instanceMatrix.needsUpdate = true;
+    finalizeInstancedMesh(instanced, false);
     group.add(instanced);
   }
 }
@@ -833,9 +959,9 @@ function buildCatenaryMeshes(
     strutInst.setMatrixAt(i, dummy.matrix);
   }
 
-  mastInst.instanceMatrix.needsUpdate = true;
-  armInst.instanceMatrix.needsUpdate = true;
-  strutInst.instanceMatrix.needsUpdate = true;
+  finalizeInstancedMesh(mastInst, false);
+  finalizeInstancedMesh(armInst, false);
+  finalizeInstancedMesh(strutInst, false);
 
   group.add(mastInst, armInst, strutInst);
 }
@@ -885,6 +1011,45 @@ function appendDashedCenterline(
   }
 }
 
+function deduplicateRoads(chunkRoads: readonly OsmRoad[], allRoads: readonly OsmRoad[]): OsmRoad[] {
+  const byId = new Map<number, OsmRoad>();
+  for (const r of chunkRoads) byId.set(r.id, r);
+  for (const r of allRoads) byId.set(r.id, r);
+  return Array.from(byId.values());
+}
+
+function appendSharpBendDiscs(
+  positions: number[],
+  normals: number[],
+  points: readonly (readonly [number, number])[],
+  chunk: OsmChunk,
+  radius: number,
+  topY: number,
+  segments: number,
+  uvs: number[],
+  uvScale: number
+): void {
+  // Never emit round stump caps at endpoints (i === 0 or i === length - 1);
+  // only fill sharp interior bends (> ~20 deg) inside this chunk.
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, pz] = points[i];
+    if (!pointBelongsToChunk(px, pz, chunk)) continue;
+    const [ax, az] = points[i - 1];
+    const [bx, bz] = points[i + 1];
+    const v1x = px - ax;
+    const v1z = pz - az;
+    const v2x = bx - px;
+    const v2z = bz - pz;
+    const l1 = Math.hypot(v1x, v1z);
+    const l2 = Math.hypot(v2x, v2z);
+    if (l1 < 0.25 || l2 < 0.25) continue;
+    const dot = (v1x * v2x + v1z * v2z) / (l1 * l2);
+    if (dot < 0.94) {
+      appendFlatDisc(positions, normals, px, pz, radius, topY - 0.0005, segments, uvs, uvScale);
+    }
+  }
+}
+
 function buildRoadMesh(
   chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
@@ -892,9 +1057,11 @@ function buildRoadMesh(
   platforms: readonly PlacedPlatform[],
   group: THREE.Group
 ): void {
-  if (chunk.roads.length === 0) {
+  const roadsToProcess = deduplicateRoads(chunk.roads, allRoads);
+  if (roadsToProcess.length === 0) {
     return;
   }
+  const knownGlobalRoadIds = new Set(allRoads.map((r) => r.id));
   const vehicleRoads = allRoads.filter((r) => isVehicleRoad(r) && r.points.length >= 2);
   const asphaltPos: number[] = [];
   const asphaltNorm: number[] = [];
@@ -921,11 +1088,16 @@ function buildRoadMesh(
     return false;
   };
 
-  for (let roadIdx = 0; roadIdx < chunk.roads.length; roadIdx++) {
-    const road = chunk.roads[roadIdx];
+  for (let roadIdx = 0; roadIdx < roadsToProcess.length; roadIdx++) {
+    const road = roadsToProcess[roadIdx];
     const halfWidth = getRoadHalfWidth(road.highway);
-    const ownedRuns = extractOwnedPolylines(road.points, chunk);
-    const asphaltTopY = Y_ROAD_ASPHALT + computeLayerMicroOffset(road.id ?? roadIdx, 4);
+    const ownedRuns = knownGlobalRoadIds.has(road.id)
+      ? extractOwnedPolylines(road.points, chunk)
+      : road.points.length >= 2
+        ? [road.points]
+        : [];
+    if (ownedRuns.length === 0) continue;
+    const asphaltTopY = Y_ROAD_ASPHALT + computeLayerMicroOffset(road.id ?? roadIdx, 5);
 
     if (road.highway === 'pedestrian') {
       for (const run of ownedRuns) {
@@ -943,11 +1115,7 @@ function buildRoadMesh(
           pedestrianUv
         );
       }
-      for (const [px, pz] of road.points) {
-        if (pointBelongsToChunk(px, pz, chunk)) {
-          appendFlatDisc(pedestrianPos, pedestrianNorm, px, pz, halfWidth, Y_SIDEWALK, 8, pedestrianUv, 0.45);
-        }
-      }
+      appendSharpBendDiscs(pedestrianPos, pedestrianNorm, road.points, chunk, halfWidth, Y_SIDEWALK, 8, pedestrianUv, 0.45);
     } else {
       for (const run of ownedRuns) {
         appendBoxRibbon(
@@ -1028,11 +1196,7 @@ function buildRoadMesh(
         }
       }
 
-      for (const [px, pz] of road.points) {
-        if (pointBelongsToChunk(px, pz, chunk)) {
-          appendFlatDisc(asphaltPos, asphaltNorm, px, pz, halfWidth, asphaltTopY, 10, asphaltUv, 0.14);
-        }
-      }
+      appendSharpBendDiscs(asphaltPos, asphaltNorm, road.points, chunk, halfWidth, asphaltTopY, 10, asphaltUv, 0.14);
     }
   }
 
@@ -1047,6 +1211,8 @@ function buildRoadMesh(
     if (geom) {
       const mesh = new THREE.Mesh(geom, mat);
       mesh.receiveShadow = true;
+      mesh.frustumCulled = false;
+      mesh.userData.isTrackOrRoad = true;
       mesh.name = name;
       group.add(mesh);
     }
@@ -1248,6 +1414,7 @@ function buildBuildingsMesh(
     mergedWalls.setAttribute('normal', new THREE.Float32BufferAttribute(buf.norm, 3));
     mergedWalls.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
     mergedWalls.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
+    mergedWalls.computeBoundingBox();
     mergedWalls.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(mergedWalls, styleMaterialMap[style]);
@@ -1263,6 +1430,7 @@ function buildBuildingsMesh(
     mergedRoofs.setAttribute('normal', new THREE.Float32BufferAttribute(roofBuf.norm, 3));
     mergedRoofs.setAttribute('color', new THREE.Float32BufferAttribute(roofBuf.col, 3));
     mergedRoofs.setAttribute('uv', new THREE.Float32BufferAttribute(roofBuf.uv, 2));
+    mergedRoofs.computeBoundingBox();
     mergedRoofs.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(mergedRoofs, sharedMaterials.buildingRoofs);
@@ -1471,7 +1639,7 @@ function buildStopMeshes(
     benchInst,
     binInst,
   ]) {
-    inst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedMesh(inst, false);
     group.add(inst);
   }
 
@@ -1598,9 +1766,9 @@ function buildTreeMeshes(
     crowns.setColorAt(i, color);
   }
 
-  trunks.instanceMatrix.needsUpdate = true;
-  crowns.instanceMatrix.needsUpdate = true;
   if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+  finalizeInstancedMesh(trunks, false);
+  finalizeInstancedMesh(crowns, true, 14);
 
   group.add(trunks, crowns);
 }
@@ -1700,8 +1868,8 @@ function buildStreetLampMeshes(
     bulbs.setMatrixAt(i, dummy.matrix);
   });
 
-  polesAndArms.instanceMatrix.needsUpdate = true;
-  bulbs.instanceMatrix.needsUpdate = true;
+  finalizeInstancedMesh(polesAndArms, false);
+  finalizeInstancedMesh(bulbs, false);
   group.add(polesAndArms, bulbs);
 }
 
@@ -1801,9 +1969,9 @@ function buildStreetDetailsMeshes(
       dummy.updateMatrix();
       cabinInst.setMatrixAt(idx, dummy.matrix);
     });
-    bodyInst.instanceMatrix.needsUpdate = true;
-    cabinInst.instanceMatrix.needsUpdate = true;
     if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+    finalizeInstancedMesh(bodyInst, false);
+    finalizeInstancedMesh(cabinInst, false);
     group.add(bodyInst, cabinInst);
   }
 
@@ -1835,8 +2003,8 @@ function buildStreetDetailsMeshes(
       dummy.updateMatrix();
       lensInst.setMatrixAt(idx, dummy.matrix);
     });
-    sigInst.instanceMatrix.needsUpdate = true;
-    lensInst.instanceMatrix.needsUpdate = true;
+    finalizeInstancedMesh(sigInst, false);
+    finalizeInstancedMesh(lensInst, false);
     group.add(sigInst, lensInst);
   }
 }
@@ -1867,7 +2035,7 @@ export function buildChunkGroup(
       : localPlatforms;
 
   buildRoadMesh(chunk, allTracks, allRoads, nearPlatforms, group);
-  buildTrackMeshes(chunk, allRoads, group);
+  buildTrackMeshes(chunk, allTracks, allRoads, group);
   buildCatenaryMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   buildStreetLampMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   buildBuildingsMesh(chunk, allTracks, allRoads, nearPlatforms, landmarkFootprints, group);

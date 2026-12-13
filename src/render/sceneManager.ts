@@ -741,7 +741,7 @@ export class OstravaSceneManager {
         onChunkLoaded: (key, chunk) => this.handleChunkLoaded(key, chunk),
         onChunkUnloaded: (key) => this.handleChunkUnloaded(key),
       },
-      { loadRadius: 1, unloadRadius: 2 }
+      { loadRadius: 2, unloadRadius: 3 }
     );
 
     window.addEventListener('resize', this.onResize);
@@ -1450,15 +1450,25 @@ export class OstravaSceneManager {
   private filterNearChunk<T extends { points: readonly (readonly [number, number])[] }>(
     items: readonly T[],
     chunk: OsmChunk,
-    margin = 160
+    margin = 200
   ): T[] {
     const minX = chunk.cx * chunk.chunkSize - margin;
     const maxX = (chunk.cx + 1) * chunk.chunkSize + margin;
     const minZ = chunk.cz * chunk.chunkSize - margin;
     const maxZ = (chunk.cz + 1) * chunk.chunkSize + margin;
-    return items.filter((item) =>
-      item.points.some(([px, pz]) => px >= minX && px <= maxX && pz >= minZ && pz <= maxZ)
-    );
+    return items.filter((item) => {
+      let itemMinX = Infinity;
+      let itemMaxX = -Infinity;
+      let itemMinZ = Infinity;
+      let itemMaxZ = -Infinity;
+      for (const [px, pz] of item.points) {
+        if (px < itemMinX) itemMinX = px;
+        if (px > itemMaxX) itemMaxX = px;
+        if (pz < itemMinZ) itemMinZ = pz;
+        if (pz > itemMaxZ) itemMaxZ = pz;
+      }
+      return itemMaxX >= minX && itemMinX <= maxX && itemMaxZ >= minZ && itemMinZ <= maxZ;
+    });
   }
 
   private syncAiRoads(): void {
@@ -1473,12 +1483,13 @@ export class OstravaSceneManager {
     if (this.chunkGroups.has(key) || this.disposed) {
       return;
     }
-    const localTracks = this.filterNearChunk(this.allTracks, chunk, 160);
-    const localRoads = this.filterNearChunk(
-      chunk.roads.length > 0 ? [...chunk.roads, ...this.allRoads] : this.allRoads,
-      chunk,
-      160
-    );
+    const localTracks = this.filterNearChunk(this.allTracks, chunk, 200);
+    const loadedRoads = this.chunkManager.getLoadedRoads();
+    const roadById = new Map<number, (typeof this.allRoads)[number]>();
+    for (const r of chunk.roads) roadById.set(r.id, r);
+    for (const r of this.allRoads) roadById.set(r.id, r);
+    for (const r of loadedRoads) roadById.set(r.id, r);
+    const localRoads = this.filterNearChunk(Array.from(roadById.values()), chunk, 200);
     const gfx = getGraphicsPreset(this.graphicsPreset);
     const group = buildChunkGroup(
       key,
@@ -2560,10 +2571,15 @@ export class OstravaSceneManager {
       if (!center) continue;
       const dx = center.x - pose.joint.x;
       const dz = center.z - pose.joint.z;
-      const isNear = dx * dx + dz * dz <= 420 * 420;
+      const distSq = dx * dx + dz * dz;
+      const isNear = distSq <= 420 * 420;
+      const isFarTrackOrRoad = distSq > 800 * 800;
       for (const child of chunkGrp.children) {
         if (child.userData.nearDetail) {
           child.visible = isNear;
+        }
+        if (child.userData.isTrackOrRoad) {
+          child.frustumCulled = isFarTrackOrRoad;
         }
       }
     }

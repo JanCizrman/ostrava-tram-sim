@@ -92,7 +92,7 @@ export class SwitchVisualManager {
       }
     }
 
-    const basePlateGeom = new THREE.BoxGeometry(1.9, 0.035, 4.4);
+    const basePlateGeom = new THREE.BoxGeometry(1.56, 0.016, 3.8);
     const bladeGeom = new THREE.BoxGeometry(0.08, 0.165, 4.3);
     const tieBarGeom = new THREE.BoxGeometry(1.4, 0.055, 0.14);
     const motorBoxGeom = new THREE.BoxGeometry(0.46, 0.22, 0.68);
@@ -115,9 +115,12 @@ export class SwitchVisualManager {
     );
 
     const basePlateMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.72,
-      metalness: 0.45,
+      color: 0x2b3038,
+      roughness: 0.78,
+      metalness: 0.4,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     });
     const bladeMat = new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
@@ -161,12 +164,12 @@ export class SwitchVisualManager {
       const stemAngle = Math.atan2(sw.stemTravelDir.x, sw.stemTravelDir.z);
       const rightDir = { x: -sw.stemTravelDir.z, z: sw.stemTravelDir.x };
 
-      // 1. Switch base plate under the tongues
+      // 1. Low-profile switch slide-chair plate cleanly above sleepers (0.090) and below rail top (0.150)
       const basePlate = new THREE.Mesh(basePlateGeom, basePlateMat);
       basePlate.position.set(
-        sw.x + sw.stemTravelDir.x * 2.1,
-        0.085,
-        sw.z + sw.stemTravelDir.z * 2.1
+        sw.x + sw.stemTravelDir.x * 2.0,
+        0.098,
+        sw.z + sw.stemTravelDir.z * 2.0
       );
       basePlate.rotation.y = stemAngle;
       basePlate.receiveShadow = true;

@@ -290,10 +290,15 @@ def partition_into_chunks(
         if len(node_ids) < 2:
             continue
         points = [[nodes[n][0], nodes[n][1]] for n in node_ids]
+        min_x = min(p[0] for p in points)
+        max_x = max(p[0] for p in points)
+        min_z = min(p[1] for p in points)
+        max_z = max(p[1] for p in points)
         avg_x = sum(p[0] for p in points) / len(points)
         avg_z = sum(p[1] for p in points) / len(points)
-        cx, cz = chunk_coords_for_point(avg_x, avg_z, chunk_size)
-        chunk = ensure_chunk(cx, cz)
+        c_min_x, c_min_z = chunk_coords_for_point(min_x, min_z, chunk_size)
+        c_max_x, c_max_z = chunk_coords_for_point(max_x, max_z, chunk_size)
+        avg_cx, avg_cz = chunk_coords_for_point(avg_x, avg_z, chunk_size)
 
         if tags.get("railway") == "tram":
             track_obj = {
@@ -303,11 +308,13 @@ def partition_into_chunks(
                 "name": tags.get("name", ""),
                 "oneway": tags.get("oneway", ""),
             }
-            chunk["tracks"].append(track_obj)
+            for cx in range(c_min_x, c_max_x + 1):
+                for cz in range(c_min_z, c_max_z + 1):
+                    ensure_chunk(cx, cz)["tracks"].append(track_obj)
             all_tracks.append(track_obj)
         elif "building" in tags:
             way_id = int(el["id"])
-            chunk["buildings"].append(
+            ensure_chunk(avg_cx, avg_cz)["buildings"].append(
                 {
                     "id": way_id,
                     "points": points,
@@ -316,14 +323,15 @@ def partition_into_chunks(
                 }
             )
         elif "highway" in tags:
-            chunk["roads"].append(
-                {
-                    "id": int(el["id"]),
-                    "highway": tags["highway"],
-                    "points": points,
-                    "name": tags.get("name", ""),
-                }
-            )
+            road_obj = {
+                "id": int(el["id"]),
+                "highway": tags["highway"],
+                "points": points,
+                "name": tags.get("name", ""),
+            }
+            for cx in range(c_min_x, c_max_x + 1):
+                for cz in range(c_min_z, c_max_z + 1):
+                    ensure_chunk(cx, cz)["roads"].append(road_obj)
 
     connectivity = validate_track_connectivity(all_tracks)
 

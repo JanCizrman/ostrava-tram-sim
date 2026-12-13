@@ -769,21 +769,21 @@ function generateCrossingPanelSet(aniso: number): PbrTextureSet {
   const hctx = height.getContext('2d')!;
   const rand = mulberry32(909);
 
-  // Concrete outer frames + dark ribbed vulcanized rubber inner BKP panels
-  actx.fillStyle = '#94a3b8';
+  // Concrete outer frames + neutral dark vulcanized rubber inner BKP panels
+  actx.fillStyle = '#52565c';
   actx.fillRect(0, 0, size, size);
   hctx.fillStyle = '#b4b4b4';
   hctx.fillRect(0, 0, size, size);
 
   // Rubber central panels
-  actx.fillStyle = '#334155';
+  actx.fillStyle = '#383b40';
   actx.fillRect(18, 0, size - 36, size);
   hctx.fillStyle = '#a0a0a0';
   hctx.fillRect(18, 0, size - 36, size);
 
   // Longitudinal anti-slip ribs
   for (let x = 26; x < size - 26; x += 12) {
-    actx.fillStyle = '#1e293b';
+    actx.fillStyle = '#26292d';
     actx.fillRect(x, 0, 4, size);
     hctx.fillStyle = '#707070';
     hctx.fillRect(x, 0, 4, size);
@@ -791,7 +791,7 @@ function generateCrossingPanelSet(aniso: number): PbrTextureSet {
 
   // Transverse panel seams
   for (let y = 0; y < size; y += 64) {
-    actx.fillStyle = '#475569';
+    actx.fillStyle = '#45494f';
     actx.fillRect(0, y, size, 3);
     hctx.fillStyle = '#4a4a4a';
     hctx.fillRect(0, y, size, 3);

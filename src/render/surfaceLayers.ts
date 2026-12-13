@@ -8,13 +8,13 @@ export const Y_GROUND_BASE = 0.0;
 export const Y_ROAD_ASPHALT = 0.025;
 export const Y_ROAD_MARKINGS = 0.036;
 export const Y_SIDEWALK = 0.05;
-export const Y_TRACK_BALLAST = 0.065;
-export const Y_TRACK_CROSSING_PANEL = 0.08;
+export const Y_TRACK_BALLAST = 0.062;
+export const Y_TRACK_CROSSING_PANEL = 0.072;
 export const Y_SLEEPERS = 0.09;
 export const Y_RAIL_TOP = 0.15;
 export const Y_PLATFORM_TOP = 0.28;
 
-export const Y_OVERLAP_MICRO_STEP = 0.0025;
+export const Y_OVERLAP_MICRO_STEP = 0.002;
 
 export const CAMERA_NEAR_CAB = 0.15;
 export const CAMERA_NEAR_EXTERIOR = 0.35;

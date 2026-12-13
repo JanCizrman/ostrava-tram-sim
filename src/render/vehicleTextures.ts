@@ -20,6 +20,7 @@ export interface HazardTextureSet {
   readonly coneStripe: THREE.CanvasTexture | null;
   readonly barrierHatch: THREE.CanvasTexture | null;
   readonly signSlow15: THREE.CanvasTexture | null;
+  readonly signSlowEnd: THREE.CanvasTexture | null;
   readonly signTramWarning: THREE.CanvasTexture | null;
   readonly signRoadwork: THREE.CanvasTexture | null;
   readonly firstAidKit: THREE.CanvasTexture | null;
@@ -501,6 +502,32 @@ function buildSignSlow15Texture(): THREE.CanvasTexture | null {
   return finalizeTexture(c, 4);
 }
 
+function buildSignSlowEndTexture(): THREE.CanvasTexture | null {
+  const c = makeCanvas(256, 128);
+  if (!c) return null;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 248, 120);
+  // Black diagonal end-of-restriction bars
+  ctx.strokeStyle = 'rgba(15,23,42,0.22)';
+  ctx.lineWidth = 14;
+  ctx.beginPath();
+  ctx.moveTo(28, 114);
+  ctx.lineTo(228, 14);
+  ctx.stroke();
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '900 32px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('KONEC', 128, 44);
+  ctx.font = '900 26px system-ui, sans-serif';
+  ctx.fillText('POMALÉ JÍZDY', 128, 86);
+  return finalizeTexture(c, 4);
+}
+
 function buildSignTramWarningTexture(): THREE.CanvasTexture | null {
   const c = makeCanvas(128, 128);
   if (!c) return null;
@@ -630,6 +657,7 @@ export function getHazardTextures(): HazardTextureSet {
       coneStripe: buildConeStripeTexture(),
       barrierHatch: buildBarrierHatchTexture(),
       signSlow15: buildSignSlow15Texture(),
+      signSlowEnd: buildSignSlowEndTexture(),
       signTramWarning: buildSignTramWarningTexture(),
       signRoadwork: buildSignRoadworkTexture(),
       firstAidKit: buildFirstAidKitTexture(),

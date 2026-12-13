@@ -15,6 +15,8 @@ import {
   type TrackNetwork,
   type Vec2,
 } from '../core/index.ts';
+import { getSharedTextureLibrary } from '../render/textures.ts';
+import { Y_TRACK_BALLAST } from '../render/surfaceLayers.ts';
 import { getAiVehicleTextures, getHazardTextures } from '../render/vehicleTextures.ts';
 
 /**
@@ -32,9 +34,13 @@ export class WorldHazardManager {
 
   private readonly coneInst: THREE.InstancedMesh;
   private readonly barrierInst: THREE.InstancedMesh;
+  private readonly barrierPostInst: THREE.InstancedMesh;
   private readonly signInst: THREE.InstancedMesh;
+  private readonly endSignInst: THREE.InstancedMesh;
   private readonly warnSignInst: THREE.InstancedMesh;
   private readonly postInst: THREE.InstancedMesh;
+  private readonly zoneBeaconInst: THREE.InstancedMesh;
+  private readonly slowBallastMesh: THREE.Mesh;
   private readonly hazardCarInst: THREE.InstancedMesh;
   private readonly hazardCarCabinInst: THREE.InstancedMesh;
   private readonly hazardBlinkerInst: THREE.InstancedMesh;
@@ -42,6 +48,8 @@ export class WorldHazardManager {
   private readonly hazardPedHeadInst: THREE.InstancedMesh;
 
   private readonly blinkerMat: THREE.MeshStandardMaterial;
+  private readonly zoneBeaconMat: THREE.MeshStandardMaterial;
+  private zoneBeaconPhase = 0;
   private readonly dummy = new THREE.Object3D();
 
   constructor() {
@@ -49,6 +57,7 @@ export class WorldHazardManager {
 
     const hazTex = getHazardTextures();
     const aiTex = getAiVehicleTextures();
+    const worldTex = getSharedTextureLibrary();
 
     const coneGeom = new THREE.ConeGeometry(0.2, 0.62, 10);
     const coneMat = new THREE.MeshStandardMaterial({
@@ -56,11 +65,17 @@ export class WorldHazardManager {
       map: hazTex.coneStripe,
       roughness: 0.45,
     });
-    const barrierGeom = new THREE.BoxGeometry(1.7, 0.42, 0.14);
+    const barrierGeom = new THREE.BoxGeometry(0.1, 0.34, 3.85);
     const barrierMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: hazTex.barrierHatch,
       roughness: 0.5,
+    });
+    const barrierPostGeom = new THREE.BoxGeometry(0.08, 0.96, 0.08);
+    const barrierPostMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.65,
+      metalness: 0.35,
     });
     const signGeom = new THREE.BoxGeometry(0.64, 0.64, 0.06);
     const signMat = new THREE.MeshStandardMaterial({
@@ -68,6 +83,13 @@ export class WorldHazardManager {
       roughness: 0.42,
       emissive: 0xfacc15,
       emissiveIntensity: 0.22,
+    });
+    const endSignGeom = new THREE.BoxGeometry(0.84, 0.44, 0.06);
+    const endSignMat = new THREE.MeshStandardMaterial({
+      map: hazTex.signSlowEnd,
+      roughness: 0.42,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.18,
     });
     const warnSignMat = new THREE.MeshStandardMaterial({
       map: hazTex.signRoadwork,
@@ -77,6 +99,28 @@ export class WorldHazardManager {
     });
     const postGeom = new THREE.CylinderGeometry(0.04, 0.04, 2.35, 6);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.55, metalness: 0.5 });
+    const zoneBeaconGeom = new THREE.CylinderGeometry(0.08, 0.09, 0.18, 10);
+    this.zoneBeaconMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xff8c00,
+      emissiveIntensity: 2.4,
+      roughness: 0.3,
+    });
+    const slowBallastMat = new THREE.MeshStandardMaterial({
+      color: 0x5c5346,
+      map: worldTex.ballast.map,
+      roughnessMap: worldTex.ballast.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.slowBallastMesh = new THREE.Mesh(new THREE.BufferGeometry(), slowBallastMat);
+    this.slowBallastMesh.name = 'slow-zone-ballast';
+    this.slowBallastMesh.receiveShadow = true;
+    this.slowBallastMesh.frustumCulled = false;
+    this.group.add(this.slowBallastMesh);
 
     // Sculpted hazard car (body + wheel hubs merged) + sloped glass cabin
     const bodyBox = new THREE.BoxGeometry(1.76, 0.72, 4.2);
@@ -139,11 +183,14 @@ export class WorldHazardManager {
       roughness: 0.75,
     });
 
-    this.coneInst = new THREE.InstancedMesh(coneGeom, coneMat, 48);
-    this.barrierInst = new THREE.InstancedMesh(barrierGeom, barrierMat, 12);
+    this.coneInst = new THREE.InstancedMesh(coneGeom, coneMat, 24);
+    this.barrierInst = new THREE.InstancedMesh(barrierGeom, barrierMat, 140);
+    this.barrierPostInst = new THREE.InstancedMesh(barrierPostGeom, barrierPostMat, 160);
     this.signInst = new THREE.InstancedMesh(signGeom, signMat, 8);
+    this.endSignInst = new THREE.InstancedMesh(endSignGeom, endSignMat, 8);
     this.warnSignInst = new THREE.InstancedMesh(signGeom, warnSignMat, 8);
-    this.postInst = new THREE.InstancedMesh(postGeom, postMat, 8);
+    this.postInst = new THREE.InstancedMesh(postGeom, postMat, 12);
+    this.zoneBeaconInst = new THREE.InstancedMesh(zoneBeaconGeom, this.zoneBeaconMat, 24);
     this.hazardCarInst = new THREE.InstancedMesh(carBodyGeom, carMat, 6);
     this.hazardCarCabinInst = new THREE.InstancedMesh(carCabinGeom, carCabinMat, 6);
     this.hazardBlinkerInst = new THREE.InstancedMesh(blinkerGeom, this.blinkerMat, 24);
@@ -153,9 +200,12 @@ export class WorldHazardManager {
     for (const inst of [
       this.coneInst,
       this.barrierInst,
+      this.barrierPostInst,
       this.signInst,
+      this.endSignInst,
       this.warnSignInst,
       this.postInst,
+      this.zoneBeaconInst,
       this.hazardCarInst,
       this.hazardCarCabinInst,
       this.hazardBlinkerInst,
@@ -170,8 +220,11 @@ export class WorldHazardManager {
     this.geometries.push(
       coneGeom,
       barrierGeom,
+      barrierPostGeom,
       signGeom,
+      endSignGeom,
       postGeom,
+      zoneBeaconGeom,
       carBodyGeom,
       carCabinGeom,
       blinkerGeom,
@@ -181,9 +234,13 @@ export class WorldHazardManager {
     this.materials.push(
       coneMat,
       barrierMat,
+      barrierPostMat,
       signMat,
+      endSignMat,
       warnSignMat,
       postMat,
+      this.zoneBeaconMat,
+      slowBallastMat,
       carMat,
       carCabinMat,
       this.blinkerMat,
@@ -213,6 +270,9 @@ export class WorldHazardManager {
 
   step(playerFrontPos: Vec2, playerHeading: number, dt: number): HazardStepResult {
     const res = stepTrackHazards(this.hazards, playerFrontPos, playerHeading, dt);
+    this.zoneBeaconPhase = (this.zoneBeaconPhase + Math.max(0, dt) * 1.8) % 1;
+    const beaconPulse = Math.sin(this.zoneBeaconPhase * Math.PI * 2) > 0 ? 3.2 : 0.35;
+    this.zoneBeaconMat.emissiveIntensity = beaconPulse;
     this.syncDynamicHazardMeshes();
     return res;
   }
@@ -231,68 +291,181 @@ export class WorldHazardManager {
 
   private rebuildStaticSlowZoneMeshes(): void {
     let coneCount = 0;
-    let signCount = 0;
+    let startSignCount = 0;
+    let endSignCount = 0;
+    let postCount = 0;
     let barrierCount = 0;
+    let barrierPostCount = 0;
+    let beaconCount = 0;
+
+    const ballastPos: number[] = [];
+    const ballastNorm: number[] = [];
+    const ballastUv: number[] = [];
 
     for (const z of this.slowZones) {
-      if (signCount + 2 <= 8) {
-        const rightX = Math.cos(z.heading);
-        const rightZ = -Math.sin(z.heading);
-        for (const pt of [
-          { x: z.x, z: z.z },
-          { x: z.endX, z: z.endZ },
-        ]) {
-          const sx = pt.x - rightX * 1.9;
-          const sz = pt.z - rightZ * 1.9;
-          this.dummy.position.set(sx, 1.15, sz);
-          this.dummy.rotation.set(0, z.heading, 0);
-          this.dummy.scale.set(1, 1, 1);
-          this.dummy.updateMatrix();
-          this.postInst.setMatrixAt(signCount, this.dummy.matrix);
+      const samples =
+        z.samples && z.samples.length >= 2
+          ? z.samples
+          : [
+              { x: z.x, z: z.z, heading: z.heading },
+              { x: z.endX, z: z.endZ, heading: z.endHeading ?? z.heading },
+            ];
+      const startPt = samples[0];
+      const endPt = samples[samples.length - 1];
 
-          this.dummy.position.set(sx, 2.05, sz);
-          this.dummy.updateMatrix();
-          this.signInst.setMatrixAt(signCount, this.dummy.matrix);
-
-          this.dummy.position.set(sx, 2.72, sz);
-          this.dummy.updateMatrix();
-          this.warnSignInst.setMatrixAt(signCount, this.dummy.matrix);
-
-          if (barrierCount < 12) {
-            this.dummy.position.set(pt.x - rightX * 1.85, 0.72, pt.z - rightZ * 1.85);
-            this.dummy.rotation.set(0, z.heading + Math.PI * 0.5, 0);
-            this.dummy.updateMatrix();
-            this.barrierInst.setMatrixAt(barrierCount++, this.dummy.matrix);
-          }
-          signCount++;
-        }
-      }
-
-      const steps = 8;
-      for (let i = 0; i <= steps && coneCount < 48; i++) {
-        const t = i / steps;
-        const cx = z.x + (z.endX - z.x) * t;
-        const cz = z.z + (z.endZ - z.z) * t;
-        const rightX = Math.cos(z.heading);
-        const rightZ = -Math.sin(z.heading);
-        this.dummy.position.set(cx - rightX * 1.65, 0.31, cz - rightZ * 1.65);
-        this.dummy.rotation.set(0, 0, 0);
+      // 1. Start sign (15 + roadwork below on grounded 2.35 m post, clear of tram profile)
+      if (startSignCount < 8 && postCount < 12) {
+        const rightX = Math.cos(startPt.heading);
+        const rightZ = -Math.sin(startPt.heading);
+        const sx = startPt.x - rightX * 2.25;
+        const sz = startPt.z - rightZ * 2.25;
+        this.dummy.position.set(sx, 1.175, sz);
+        this.dummy.rotation.set(0, startPt.heading, 0);
         this.dummy.scale.set(1, 1, 1);
         this.dummy.updateMatrix();
-        this.coneInst.setMatrixAt(coneCount++, this.dummy.matrix);
+        this.postInst.setMatrixAt(postCount++, this.dummy.matrix);
+
+        this.dummy.position.set(sx, 1.98, sz);
+        this.dummy.updateMatrix();
+        this.signInst.setMatrixAt(startSignCount, this.dummy.matrix);
+
+        this.dummy.position.set(sx, 1.32, sz);
+        this.dummy.updateMatrix();
+        this.warnSignInst.setMatrixAt(startSignCount, this.dummy.matrix);
+        startSignCount++;
+      }
+
+      // 2. End sign ("KONEC POMALÉ JÍZDY") on grounded 2.35 m post at zone exit
+      if (endSignCount < 8 && postCount < 12) {
+        const rightX = Math.cos(endPt.heading);
+        const rightZ = -Math.sin(endPt.heading);
+        const ex = endPt.x - rightX * 2.25;
+        const ez = endPt.z - rightZ * 2.25;
+        this.dummy.position.set(ex, 1.175, ez);
+        this.dummy.rotation.set(0, endPt.heading, 0);
+        this.dummy.scale.set(1, 1, 1);
+        this.dummy.updateMatrix();
+        this.postInst.setMatrixAt(postCount++, this.dummy.matrix);
+
+        this.dummy.position.set(ex, 1.98, ez);
+        this.dummy.updateMatrix();
+        this.endSignInst.setMatrixAt(endSignCount++, this.dummy.matrix);
+      }
+
+      // 3. Continuous red-white striped barrier planks along safe outer flank (-2.15 m) with grounded posts
+      for (let i = 0; i < samples.length - 1; i++) {
+        const a = samples[i];
+        const b = samples[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.2) continue;
+        const midHeading = Math.atan2(dx, dz);
+        const rightX = Math.cos(midHeading);
+        const rightZ = -Math.sin(midHeading);
+        const mx = (a.x + b.x) * 0.5 - rightX * 2.18;
+        const mz = (a.z + b.z) * 0.5 - rightZ * 2.18;
+
+        if (barrierCount < 140) {
+          this.dummy.position.set(mx, 0.72, mz);
+          this.dummy.rotation.set(0, midHeading, 0);
+          this.dummy.scale.set(1, 1, Math.max(0.4, segLen / 3.85));
+          this.dummy.updateMatrix();
+          this.barrierInst.setMatrixAt(barrierCount++, this.dummy.matrix);
+        }
+
+        if (barrierPostCount < 160) {
+          const px = a.x - rightX * 2.18;
+          const pz = a.z - rightZ * 2.18;
+          this.dummy.position.set(px, 0.48, pz);
+          this.dummy.rotation.set(0, midHeading, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          this.barrierPostInst.setMatrixAt(barrierPostCount++, this.dummy.matrix);
+        }
+
+        // 4. Exposed darker coarse ballast strip tucked tightly below sleepers (topY = 0.068 < Y_SLEEPERS = 0.09)
+        const halfW = 1.15;
+        const topY = Y_TRACK_BALLAST + 0.006;
+        const axL = a.x - rightX * halfW;
+        const azL = a.z - rightZ * halfW;
+        const axR = a.x + rightX * halfW;
+        const azR = a.z + rightZ * halfW;
+        const bxL = b.x - rightX * halfW;
+        const bzL = b.z - rightZ * halfW;
+        const bxR = b.x + rightX * halfW;
+        const bzR = b.z + rightZ * halfW;
+        ballastPos.push(
+          axL, topY, azL,
+          bxL, topY, bzL,
+          bxR, topY, bzR,
+          axL, topY, azL,
+          bxR, topY, bzR,
+          axR, topY, azR
+        );
+        for (let k = 0; k < 6; k++) ballastNorm.push(0, 1, 0);
+        const vLen = segLen * 0.4;
+        ballastUv.push(0, 0, 0, vLen, 1, vLen, 0, 0, 1, vLen, 1, 0);
+      }
+
+      // Grounded final barrier post + blinking orange beacons at start and end
+      for (const pt of [startPt, endPt]) {
+        const rightX = Math.cos(pt.heading);
+        const rightZ = -Math.sin(pt.heading);
+        const bx = pt.x - rightX * 2.18;
+        const bz = pt.z - rightZ * 2.18;
+        if (barrierPostCount < 160) {
+          this.dummy.position.set(bx, 0.48, bz);
+          this.dummy.rotation.set(0, pt.heading, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          this.barrierPostInst.setMatrixAt(barrierPostCount++, this.dummy.matrix);
+        }
+        if (beaconCount < 24) {
+          this.dummy.position.set(bx, 1.05, bz);
+          this.dummy.rotation.set(0, pt.heading, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          this.zoneBeaconInst.setMatrixAt(beaconCount++, this.dummy.matrix);
+        }
+        if (coneCount < 24) {
+          this.dummy.position.set(pt.x - rightX * 1.9, 0.31, pt.z - rightZ * 1.9);
+          this.dummy.rotation.set(0, 0, 0);
+          this.dummy.scale.set(1, 1, 1);
+          this.dummy.updateMatrix();
+          this.coneInst.setMatrixAt(coneCount++, this.dummy.matrix);
+        }
       }
     }
+
+    this.slowBallastMesh.geometry.dispose();
+    const ballastGeom = new THREE.BufferGeometry();
+    if (ballastPos.length > 0) {
+      ballastGeom.setAttribute('position', new THREE.Float32BufferAttribute(ballastPos, 3));
+      ballastGeom.setAttribute('normal', new THREE.Float32BufferAttribute(ballastNorm, 3));
+      ballastGeom.setAttribute('uv', new THREE.Float32BufferAttribute(ballastUv, 2));
+      ballastGeom.computeBoundingBox();
+      ballastGeom.computeBoundingSphere();
+    }
+    this.slowBallastMesh.geometry = ballastGeom;
+    this.slowBallastMesh.visible = ballastPos.length > 0;
 
     this.coneInst.count = coneCount;
     this.coneInst.instanceMatrix.needsUpdate = true;
     this.barrierInst.count = barrierCount;
     this.barrierInst.instanceMatrix.needsUpdate = true;
-    this.signInst.count = signCount;
+    this.barrierPostInst.count = barrierPostCount;
+    this.barrierPostInst.instanceMatrix.needsUpdate = true;
+    this.signInst.count = startSignCount;
     this.signInst.instanceMatrix.needsUpdate = true;
-    this.warnSignInst.count = signCount;
+    this.endSignInst.count = endSignCount;
+    this.endSignInst.instanceMatrix.needsUpdate = true;
+    this.warnSignInst.count = startSignCount;
     this.warnSignInst.instanceMatrix.needsUpdate = true;
-    this.postInst.count = signCount;
+    this.postInst.count = postCount;
     this.postInst.instanceMatrix.needsUpdate = true;
+    this.zoneBeaconInst.count = beaconCount;
+    this.zoneBeaconInst.instanceMatrix.needsUpdate = true;
   }
 
   private syncDynamicHazardMeshes(): void {
@@ -365,6 +538,7 @@ export class WorldHazardManager {
   }
 
   dispose(): void {
+    this.slowBallastMesh.geometry.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();
