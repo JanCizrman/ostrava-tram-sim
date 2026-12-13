@@ -11,6 +11,7 @@ import type {
 import type { GraphicsPresetId } from './graphicsPresets.ts';
 import type { AtmosphereId, TimeOfDay } from './lightingPresets.ts';
 import type { DriverReportGrade, SavedLineRecord } from './driverReport.ts';
+import { sanitizeCareerState, type CareerState } from './career.ts';
 
 export const SAVE_STORAGE_KEY = 'ostrava_tram_sim_save_v1';
 export const SAVE_FORMAT_VERSION = 1 as const;
@@ -38,6 +39,7 @@ export interface OstravaSaveData {
   readonly dispecer: DispecerSavedState | null;
   readonly best3DScore: number;
   readonly lineRecords?: Record<string, SavedLineRecord>;
+  readonly career?: CareerState;
   readonly settings: SavedUserSettings;
 }
 
@@ -384,12 +386,16 @@ export function parseSaveData(raw: string | null): OstravaSaveData | null {
     ...(dynamicTimeOfDay !== undefined ? { dynamicTimeOfDay } : {}),
   };
 
+  const career =
+    parsed.career !== undefined ? sanitizeCareerState(parsed.career) : undefined;
+
   return {
     version: SAVE_FORMAT_VERSION,
     savedAtIso: typeof parsed.savedAtIso === 'string' ? parsed.savedAtIso : new Date(0).toISOString(),
     dispecer,
     best3DScore: Math.max(0, Math.round(parsed.best3DScore)),
     ...(lineRecords !== undefined ? { lineRecords } : {}),
+    ...(career !== undefined ? { career } : {}),
     settings,
   };
 }

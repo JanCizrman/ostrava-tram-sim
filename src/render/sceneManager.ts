@@ -6,18 +6,22 @@ import {
   FIRST_AID_STEP_LABELS,
   OnFootTaskManager,
   PedestrianSimulation,
+  SELECTABLE_3D_TRAM_MODELS,
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
   TramAudioEngine,
+  applyCareerXp,
   buildTramSectionObbs,
   calculateTakeoverRewardCzk,
   canLeaveCab,
   computeDriverReport,
+  createDefaultCareerState,
   createInitialNetworkTramState,
   createIzsTrackerState,
   createWiperState,
   detectTramCollisions,
+  earningsMultiplier,
   evaluateDerailment,
   evaluatePlayerIzsInteraction,
   extractSavedProgressSummary,
@@ -27,13 +31,17 @@ import {
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  formatUtcDateKey,
   formatWiperModeLabel,
+  getActiveChallenges,
   getAtmospherePreset,
   getControllerNotchSpec,
   getGraphicsPreset,
+  getMissionById,
   getTramDriveProfile,
   interpolateAtmosphereByClock,
   isNewLineRecord,
+  isTramUnlocked,
   loadKeyBindings,
   loadSaveData,
   nextAtmosphere,
@@ -49,17 +57,20 @@ import {
   type ArticulatedPose,
   type AtmosphereId,
   type AtmospherePreset,
+  type CareerState,
   type CollisionEvent,
   type DpoLineDirection,
   type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
+  type MissionDefinition,
   type NetworkTramPosition,
   type NetworkTramState,
   type OnFootTask,
   type OstravaSaveData,
   type RealismMode,
   type SavedLineRecord,
+  type SessionKind,
   type StopPoint,
   type SwitchDirection,
   type TimeOfDay,
@@ -87,6 +98,7 @@ import {
 import { ElpBoardManager } from './elpBoards.ts';
 import { DerailmentController } from './derailmentController.ts';
 import { ProceduralEnvironmentManager } from './environment.ts';
+import { GameplaySession } from './gameplaySession.ts';
 import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
 import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
@@ -106,7 +118,9 @@ import { DriverReportModal } from '../ui/driverReportModal.ts';
 import { IncidentModal } from '../ui/incidentModal.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
+import { MissionTracker } from '../ui/missionTracker.ts';
 import { OnFootHud } from '../ui/onFootHud.ts';
+import { CareerPanel, showPromotion } from '../ui/careerModal.ts';
 
 declare global {
   interface Window {
@@ -166,6 +180,13 @@ declare global {
 }
 
 export class OstravaSceneManager {
+  private readonly containerEl: HTMLElement;
+  private career: CareerState = createDefaultCareerState();
+  private readonly gameplaySession = new GameplaySession();
+  private readonly careerPanel: CareerPanel;
+  private readonly missionTracker: MissionTracker;
+  private lastTrackerSyncMs = 0;
+  private lastShiftOptions: { sessionKind?: SessionKind; mission?: MissionDefinition; atmosphere?: AtmosphereId } | undefined;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly worldGroup = new THREE.Group();
@@ -325,6 +346,7 @@ export class OstravaSceneManager {
   private disposed = false;
 
   constructor(container: HTMLElement) {
+    this.containerEl = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
@@ -429,6 +451,9 @@ export class OstravaSceneManager {
       this.lineRecords = savedProgress.lineRecords ? { ...savedProgress.lineRecords } : {};
       this.audio.setMasterVolume(savedProgress.settings.masterVolume);
       this.savedTouchMode = savedProgress.settings.touchMode;
+      if (savedProgress.career) {
+        this.career = savedProgress.career;
+      }
     }
 
     this.keyBindings = loadKeyBindings(storage);
@@ -592,7 +617,7 @@ export class OstravaSceneManager {
         this.derailStartPosition = null;
         this.activeIncidentCollision = null;
         if (this.lastShiftSelection) {
-          void this.startLineShift(this.lastShiftSelection);
+          void this.startLineShift(this.lastShiftSelection, 24, this.lastShiftOptions);
         } else {
           this.mainMenu.setVisible(true);
         }
@@ -656,6 +681,44 @@ export class OstravaSceneManager {
         onResetProgress: () => this.handleResetProgress(),
       }
     );
+
+    this.missionTracker = new MissionTracker(this.hud.getOisCardElement());
+    this.careerPanel = new CareerPanel(this.mainMenu.getCareerPanelElement(), {
+      onStartCareerShift: (sel, atmosphere) => {
+        this.mainMenu.setVisible(false);
+        this.takeoverSession = null;
+        this.exitDispecerMode();
+        void this.startLineShift(sel, 24, { sessionKind: 'career', atmosphere });
+      },
+      onStartMission: (missionId, chosenTramModel) => {
+        const mission = getMissionById(missionId);
+        if (!mission) return;
+        const resolvedTram =
+          mission.tramModel === 'anyUnlocked'
+            ? (chosenTramModel && isTramUnlocked(chosenTramModel, this.career, 'mission')
+                ? chosenTramModel
+                : [...SELECTABLE_3D_TRAM_MODELS].reverse().find((m) => isTramUnlocked(m, this.career, 'mission')) ?? 't3_solo')
+            : mission.tramModel;
+        const timeOfDay =
+          mission.atmosphere === 'night' ? 'night' : mission.atmosphere === 'dusk' ? 'dusk' : 'day';
+        this.mainMenu.setVisible(false);
+        this.takeoverSession = null;
+        this.exitDispecerMode();
+        void this.startLineShift(
+          {
+            lineId: mission.lineId,
+            direction: 'forward',
+            timeOfDay,
+            driveMode: 'navigation',
+            tramModelId: resolvedTram,
+            realismMode: mission.realismMode,
+          },
+          24,
+          { sessionKind: 'mission', mission, atmosphere: mission.atmosphere }
+        );
+      },
+    });
+    this.careerPanel.render(this.career, getActiveChallenges(formatUtcDateKey()));
 
     this.applyGraphicsPreset(this.graphicsPreset);
     this.applyAtmosphere(this.atmosphere);
@@ -822,10 +885,23 @@ export class OstravaSceneManager {
 
   private async startLineShift(
     selection: MainMenuStartSelection,
-    initialPassengers = 24
+    initialPassengers = 24,
+    options?: {
+      readonly sessionKind?: SessionKind;
+      readonly mission?: MissionDefinition;
+      readonly atmosphere?: AtmosphereId;
+    }
   ): Promise<void> {
     this.audio.unlock();
     if (!this.trackNetwork) return;
+
+    this.selectedTramModel = selection.tramModelId;
+    this.applyTramProfile(selection.tramModelId);
+    const mission = options?.mission ?? null;
+    const sessionKind: SessionKind = options?.sessionKind ?? 'sandbox';
+    const effectiveInitialPax = mission?.forced.demandMultiplier
+      ? Math.min(this.activeTramProfile.capacity, Math.round(initialPassengers * mission.forced.demandMultiplier))
+      : initialPassengers;
 
     const shift = resolveDpoLineShift(
       selection.lineId,
@@ -837,6 +913,7 @@ export class OstravaSceneManager {
     );
 
     this.lastShiftSelection = selection;
+    this.lastShiftOptions = options;
     this.activeLineId = selection.lineId;
     this.activeLineNumber = shift.lineNumber;
     this.activeBuseDestination = shift.buseDestination;
@@ -855,7 +932,7 @@ export class OstravaSceneManager {
     this.lastServicedStopsCount = 0;
     this.lastDoorOpenForTask = false;
     this.ambulanceTaskId = null;
-    this.missionForcedFrozenSwitch = false;
+    this.missionForcedFrozenSwitch = Boolean(mission?.forced.frozenSwitch);
     this.shiftOnFootXp = 0;
     this.shiftFirstAidCount = 0;
     this.shiftTasksCompleted = 0;
@@ -888,7 +965,7 @@ export class OstravaSceneManager {
       totalStopsInShift: Math.max(2, shift.orderedRouteStops.length),
     };
 
-    this.tramState = createInitialNetworkTramState(shift.spawnPosition, initialPassengers);
+    this.tramState = createInitialNetworkTramState(shift.spawnPosition, effectiveInitialPax);
     this.controllerNotchIndex = 0;
     this.reverseArmed = false;
     this.controls.emergencyBrake = false;
@@ -902,7 +979,7 @@ export class OstravaSceneManager {
       4500
     );
     const ordered = trackOrdered.length > 0 ? trackOrdered : shift.orderedRouteStops;
-    this.timetable.resetShift(shift.lineLabel, ordered, initialPassengers);
+    this.timetable.resetShift(shift.lineLabel, ordered, effectiveInitialPax);
 
     this.driveMode = selection.driveMode;
     this.reachableStops = this.trackNetwork.getReachableStops(shift.spawnPosition, this.stops);
@@ -922,7 +999,18 @@ export class OstravaSceneManager {
     this.tram.updateFromPose(pose);
     this.cameraController.update(pose);
 
-    this.applyAtmosphere(selection.timeOfDay);
+    if (mission) {
+      this.realismMode = mission.realismMode;
+      this.dynamicTimeOfDay = mission.dynamicTimeOfDay;
+      if (mission.initialClock01 !== undefined) this.dynamicClock01 = mission.initialClock01;
+      this.applyAtmosphere(mission.atmosphere);
+    } else if (options?.atmosphere) {
+      this.applyAtmosphere(options.atmosphere);
+    } else {
+      this.applyAtmosphere(selection.timeOfDay);
+    }
+    this.gameplaySession.start(sessionKind, mission, this.career);
+    this.missionTracker.setData(this.gameplaySession.getTrackerView(this.career));
     this.lastAnnouncedDepartureStop = '';
     this.audio.resetAnnouncementHistory();
     this.hazards?.regenerateForShift(
@@ -1000,8 +1088,22 @@ export class OstravaSceneManager {
       this.mainMenu.setLineRecords(this.lineRecords);
     }
 
+    let payoutCzk = report.payoutCzk;
+    if (this.gameplaySession.getKind() !== 'sandbox') {
+      payoutCzk = Math.round(payoutCzk * earningsMultiplier(this.career));
+      const fin = this.gameplaySession.finishShift(report, this.career, { skipTaskXp: true });
+      this.career = fin.career;
+      if (fin.czkBonus > 0) {
+        this.dispecerScreen.creditTakeoverEarnings(fin.czkBonus, 0, 'career_bonus');
+      }
+      this.careerPanel.render(this.career, getActiveChallenges(formatUtcDateKey()));
+      if (fin.promoted) {
+        showPromotion(this.containerEl, fin.newRank, fin.unlocked);
+      }
+    }
+
     this.dispecerScreen.creditTakeoverEarnings(
-      report.payoutCzk,
+      payoutCzk,
       tt.totalPassengersServiced,
       this.takeoverSession?.vehicleId ?? 'shift_3d'
     );
@@ -1086,6 +1188,7 @@ export class OstravaSceneManager {
       dispecer: includeDispecer ? this.dispecerScreen.exportState() : null,
       best3DScore: this.best3DScore,
       lineRecords: Object.keys(this.lineRecords).length > 0 ? { ...this.lineRecords } : undefined,
+      career: this.career,
       settings: {
         touchMode: this.savedTouchMode,
         timeOfDay: this.timeOfDay,
@@ -1106,6 +1209,8 @@ export class OstravaSceneManager {
     this.best3DScore = 0;
     this.lineRecords = {};
     this.mainMenu.setLineRecords({});
+    this.career = createDefaultCareerState();
+    this.careerPanel.render(this.career, getActiveChallenges(formatUtcDateKey()));
     this.hasSavedDispecerProgress = false;
     this.takeoverSession = null;
     this.dispecerScreen.resetGame();
@@ -1439,6 +1544,7 @@ export class OstravaSceneManager {
   private ringBell(): void {
     this.audio.unlock();
     this.audio.playBell();
+    this.gameplaySession.onBell();
     if (this.lastPose && this.aiTrams) {
       this.aiTrams.triggerPlayerBellGreeting(this.lastPose.frontSection);
     }
@@ -2017,6 +2123,9 @@ export class OstravaSceneManager {
       !dtPaused &&
       !this.derailCtl.isActive() &&
       (sandingRequested || Boolean(this.tramState.sandingActive) || this.tramState.magneticBrakeActive);
+    if (sandVisualActive) {
+      this.gameplaySession.onSandUsed(atmPreset.isSlippery);
+    }
     this.sandParticles.update(dt, sandVisualActive, pose, this.tramState.speed);
     this.cameraController.update(pose, {
       dt: rawDt,
@@ -2484,6 +2593,27 @@ export class OstravaSceneManager {
     ) {
       this.openDriverReportCard();
     }
+    if (nowMs - this.lastTrackerSyncMs >= 250) {
+      this.lastTrackerSyncMs = nowMs;
+      this.gameplaySession.update({
+        stopsServiced: tt.stopsServiced,
+        onTimeStops: tt.onTimeStopsServiced,
+        totalStopsInShift: this.shiftStats.totalStopsInShift,
+        blinkerBonuses: this.shiftStats.blinkerBonuses,
+        izsYieldBonuses: this.shiftStats.izsYieldBonuses,
+        derailmentsCount: this.shiftStats.derailmentsCount,
+        collisionsCount: this.shiftStats.collisionsCount,
+        reachedTerminus: tt.nextScheduledStopName === null && tt.stopsServiced >= 2,
+        averageComfort:
+          this.shiftStats.comfortSamples > 0
+            ? this.shiftStats.comfortSum / this.shiftStats.comfortSamples
+            : tt.driverScore,
+        passengersCarried: tt.totalPassengersServiced,
+        firstAidActive: this.taskManager.isFirstAidActive(),
+        hazardOn: this.blinkerState === 'hazard',
+      });
+      this.missionTracker.setData(this.gameplaySession.getTrackerView(this.career));
+    }
 
     if (Math.round(tt.driverScore) > this.best3DScore) {
       this.best3DScore = Math.round(tt.driverScore);
@@ -2659,6 +2789,20 @@ export class OstravaSceneManager {
     if (task.kind === 'firstAid') {
       this.shiftFirstAidCount += 1;
     }
+    const isTerminus = this.timetable.getSnapshot().nextScheduledStopName === null;
+    this.gameplaySession.onTaskCompleted(task, isTerminus, this.blinkerState === 'hazard');
+    if (this.gameplaySession.getKind() !== 'sandbox') {
+      const promo = applyCareerXp(this.career, task.reward.xp, {
+        tasksCompleted: 1,
+        firstAidCount: task.kind === 'firstAid' ? 1 : 0,
+      });
+      this.career = promo.career;
+      this.careerPanel.render(this.career, getActiveChallenges(formatUtcDateKey()));
+      this.persistSave(true);
+      if (promo.promoted) {
+        showPromotion(this.containerEl, promo.newRank, promo.unlocked);
+      }
+    }
     this.dispecerScreen.creditTakeoverEarnings(task.reward.czk, 0, 'onfoot_task');
     if (task.reward.comfort > 0) {
       this.tramState = {
@@ -2690,6 +2834,7 @@ export class OstravaSceneManager {
           atmosphere: this.atmosphere,
           loadRatio: tt.passengerCount / Math.max(1, this.activeTramProfile.capacity),
           stopsServiced: tt.stopsServiced,
+          forced: this.gameplaySession.getForcedStopFlags(tt.stopsServiced, isTerminus),
         },
         DEFAULT_TRAM_WALK_LAYOUT
       );
@@ -2801,6 +2946,7 @@ export class OstravaSceneManager {
     this.audio.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
+    this.missionTracker.dispose();
     this.driverReportModal.dispose();
     this.incidentModal.dispose();
     this.sideMirror.dispose();

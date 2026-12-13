@@ -22,7 +22,7 @@ import {
   type TramModelId,
 } from '../core/index.ts';
 
-export type MainMenuTab = 'modes' | 'controls' | 'tutorial' | 'settings';
+export type MainMenuTab = 'modes' | 'career' | 'controls' | 'tutorial' | 'settings';
 export type MenuDriveMode = 'free' | 'navigation';
 
 export interface MainMenuStartSelection {
@@ -98,6 +98,7 @@ export class MainMenu {
   private readonly backdrop: HTMLDivElement;
   private readonly tabButtons = new Map<MainMenuTab, HTMLButtonElement>();
   private readonly tabPanels = new Map<MainMenuTab, HTMLElement>();
+  private readonly careerPanelEl: HTMLElement;
   private readonly lineCardsEl: HTMLElement;
   private readonly tramCardsEl: HTMLElement;
   private readonly lineRecordBadgeEl: HTMLElement;
@@ -194,6 +195,7 @@ export class MainMenu {
 
         <div style="display:flex;gap:6px;padding:10px 22px;border-bottom:1px solid rgba(148,163,184,0.16);background:rgba(15,23,42,0.9);flex-wrap:wrap;">
           <button type="button" data-menu-tab="modes" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Herní režimy</button>
+          <button type="button" data-menu-tab="career" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Kariéra &amp; Mise DPO</button>
           <button type="button" data-menu-tab="controls" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Ovládání (Keybinds)</button>
           <button type="button" data-menu-tab="tutorial" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Tutoriál — Značky a signály</button>
           <button type="button" data-menu-tab="settings" style="cursor:pointer;padding:7px 13px;border-radius:8px;font-size:0.8rem;font-weight:700;">Obraz a zvuk</button>
@@ -295,8 +297,14 @@ export class MainMenu {
             </div>
           </section>
 
+          <!-- TAB 1B: CAREER & MISSIONS -->
+          <section data-menu-panel="career" style="display:none;"></section>
+
           <!-- TAB 2: CONTROLS / KEYBINDS -->
           <section data-menu-panel="controls" style="display:none;">
+            <div style="margin-bottom:10px;padding:8px 12px;border-radius:9px;background:rgba(14,116,144,0.22);border:1px solid rgba(56,189,248,0.38);font-size:0.76rem;color:#bae6fd;">
+              <b>Pěší režim (po zastavení):</b> <b>F</b> vystoupit / nastoupit / interakce • <b>WASD</b> pohyb v salonu a venku • <b>Shift</b> běh • <b>Myš</b> rozhlížení • <b>C</b> 1./3. osoba
+            </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
               <div>
                 <h2 style="margin:0;font-size:1rem;font-weight:800;color:#f8fafc;">Nastavení ovládání — přebindování kláves</h2>
@@ -426,13 +434,14 @@ export class MainMenu {
 
     container.appendChild(this.backdrop);
 
-    for (const tab of ['modes', 'controls', 'tutorial', 'settings'] as MainMenuTab[]) {
+    for (const tab of ['modes', 'career', 'controls', 'tutorial', 'settings'] as MainMenuTab[]) {
       const btn = this.backdrop.querySelector<HTMLButtonElement>(`[data-menu-tab="${tab}"]`)!;
       const panel = this.backdrop.querySelector<HTMLElement>(`[data-menu-panel="${tab}"]`)!;
       this.tabButtons.set(tab, btn);
       this.tabPanels.set(tab, panel);
       btn.addEventListener('click', () => this.setActiveTab(tab));
     }
+    this.careerPanelEl = this.tabPanels.get('career')!;
 
     this.lineCardsEl = this.backdrop.querySelector('[data-role="line-cards"]')!;
     this.tramCardsEl = this.backdrop.querySelector('[data-role="tram-cards"]')!;
@@ -625,6 +634,10 @@ export class MainMenu {
   private showKeybindNotice(text: string): void {
     this.keybindNoticeEl.style.display = 'block';
     this.keybindNoticeEl.textContent = text;
+  }
+
+  getCareerPanelElement(): HTMLElement {
+    return this.careerPanelEl;
   }
 
   isVisible(): boolean {

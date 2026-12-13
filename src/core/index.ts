@@ -36,4 +36,6 @@ export * from './wipers.ts';
 export * from './playerController.ts';
 export * from './onFootTasks.ts';
 export * from './derailmentPhysics.ts';
+export * from './career.ts';
+export * from './missions.ts';
 export * from './dispecer/index.ts';
