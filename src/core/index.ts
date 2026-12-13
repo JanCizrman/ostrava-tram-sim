@@ -34,5 +34,6 @@ export * from './driverReport.ts';
 export * from './collision.ts';
 export * from './wipers.ts';
 export * from './playerController.ts';
+export * from './onFootTasks.ts';
 export * from './derailmentPhysics.ts';
 export * from './dispecer/index.ts';

@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import {
   ATMOSPHERE_PRESETS,
   GRAPHICS_PRESETS,
+  DEFAULT_TRAM_WALK_LAYOUT,
+  FIRST_AID_STEP_LABELS,
+  OnFootTaskManager,
   PedestrianSimulation,
   ShiftTimetable,
   TrackNetwork,
@@ -53,10 +56,12 @@ import {
   type KeyBindingMap,
   type NetworkTramPosition,
   type NetworkTramState,
+  type OnFootTask,
   type OstravaSaveData,
   type RealismMode,
   type SavedLineRecord,
   type StopPoint,
+  type SwitchDirection,
   type TimeOfDay,
   type TramControls,
   type TramDriveProfile,
@@ -82,7 +87,8 @@ import {
 import { ElpBoardManager } from './elpBoards.ts';
 import { DerailmentController } from './derailmentController.ts';
 import { ProceduralEnvironmentManager } from './environment.ts';
-import { OnFootModeController } from './onFootMode.ts';
+import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
+import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PlayerModel } from './playerModel.ts';
@@ -205,6 +211,15 @@ export class OstravaSceneManager {
   private readonly playerModel: PlayerModel;
   private readonly onFootHud: OnFootHud;
   private readonly onFoot: OnFootModeController;
+  private readonly taskManager = new OnFootTaskManager(1337);
+  private readonly taskVisuals: OnFootTaskVisuals;
+  private lastServicedStopsCount = 0;
+  private lastDoorOpenForTask = false;
+  private ambulanceTaskId: string | null = null;
+  private missionForcedFrozenSwitch = false;
+  private shiftOnFootXp = 0;
+  private shiftFirstAidCount = 0;
+  private shiftTasksCompleted = 0;
   private readonly sideMirror: SideMirrorRenderer;
   private slowZoneActive = false;
   private hazardWarningActive = false;
@@ -390,6 +405,7 @@ export class OstravaSceneManager {
       this.onFootHud,
       this.renderer.domElement
     );
+    this.taskVisuals = new OnFootTaskVisuals(this.scene);
     this.derailCtl = new DerailmentController(this.scene, this.tram, this.cameraController);
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
@@ -834,6 +850,15 @@ export class OstravaSceneManager {
     this.derailCtl.reset();
     this.derailStartPosition = null;
     this.sandParticles.clear();
+    this.taskManager.reset(Number(selection.lineId) * 97 + 1337);
+    this.taskVisuals.reset();
+    this.lastServicedStopsCount = 0;
+    this.lastDoorOpenForTask = false;
+    this.ambulanceTaskId = null;
+    this.missionForcedFrozenSwitch = false;
+    this.shiftOnFootXp = 0;
+    this.shiftFirstAidCount = 0;
+    this.shiftTasksCompleted = 0;
     this.izsTracker = createIzsTrackerState();
     this.izsWarningActive = false;
     this.sandingHeld = false;
@@ -1453,10 +1478,46 @@ export class OstravaSceneManager {
     }
   }
 
+  private syncAfterSwitchChange(newDirection?: SwitchDirection): void {
+    const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
+    this.switchVisuals?.sync(upcoming?.locked ? upcoming.switchId : null);
+    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
+      this.tramState.position,
+      this.stops
+    );
+    this.timetable.syncRouteStops(orderedStops);
+    if (newDirection) {
+      const arrow = formatSwitchDirectionArrow(newDirection);
+      const label = formatSwitchDirectionLabel(newDirection);
+      this.setTemporaryHint(`Výhybka přehozena: ${arrow} ${label}`, 1600);
+    }
+  }
+
   private toggleNextSwitch(): void {
     this.audio.unlock();
     if (!this.trackNetwork || !this.tramState) {
       return;
+    }
+    const upcomingBefore = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
+    if (
+      upcomingBefore &&
+      !upcomingBefore.locked &&
+      this.taskManager.decideSwitchFailure({
+        atmosphere: this.atmosphere,
+        missionForcesFrozen: this.missionForcedFrozenSwitch,
+        switchId: upcomingBefore.switchId,
+      })
+    ) {
+      const swNode = this.trackNetwork.getSwitch(upcomingBefore.switchId);
+      if (swNode) {
+        this.taskManager.spawn(
+          'manualSwitch',
+          { space: 'world', x: swNode.x, z: swNode.z, location: 'outside' },
+          { switchId: swNode.id }
+        );
+        this.setTemporaryHint('Porucha přestavníku výhybky — přehoď ručně tágem!', 3200);
+        return;
+      }
     }
     const result = this.trackNetwork.toggleNextSwitch(this.tramState.position);
     if (result.reason === 'occupied') {
@@ -1467,21 +1528,7 @@ export class OstravaSceneManager {
       this.setTemporaryHint('Žádná výhybka do 150 m před tramvají', 2200);
       return;
     }
-    const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
-    this.switchVisuals?.sync(upcoming?.locked ? upcoming.switchId : null);
-
-    // Sync upcoming timetable stops with the newly chosen track branch
-    const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
-      this.tramState.position,
-      this.stops
-    );
-    this.timetable.syncRouteStops(orderedStops);
-
-    if (result.newDirection) {
-      const arrow = formatSwitchDirectionArrow(result.newDirection);
-      const label = formatSwitchDirectionLabel(result.newDirection);
-      this.setTemporaryHint(`Výhybka přehozena: ${arrow} ${label}`, 1600);
-    }
+    this.syncAfterSwitchChange(result.newDirection);
   }
 
   private setDriveMode(mode: DriveMode): void {
@@ -1519,6 +1566,10 @@ export class OstravaSceneManager {
   }
 
   private stepControllerUp(): void {
+    if (this.taskManager.blocksDeparture()) {
+      this.setTemporaryHint('Zatažená záchranná brzda v salonu — uvolni ji pěšky (F)!', 2400);
+      return;
+    }
     if (this.lastDoorPhase !== 'closed') {
       this.setTemporaryHint(
         `Zavřete dveře (${formatKeyCodeLabel(this.keyBindings.toggleDoors)}) před odjezdem`,
@@ -1899,11 +1950,12 @@ export class OstravaSceneManager {
       this.reverseArmed = false;
     }
     const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
+    const blockedByBrake = this.onFoot.isActive() || this.taskManager.blocksDeparture();
     const currentControls: TramControls = {
       accelerate: false,
       brakeOrReverse: false,
       emergencyBrake: this.controls.emergencyBrake,
-      targetController: this.onFoot.isActive() ? Math.min(0, notchSpec.value) : notchSpec.value,
+      targetController: blockedByBrake ? Math.min(0, notchSpec.value) : notchSpec.value,
       cruiseControlTargetMs: effectiveCruiseTargetMs,
       allowReverse: this.reverseArmed,
       doorsOpen: doorsOpenNow,
@@ -1972,13 +2024,20 @@ export class OstravaSceneManager {
       accelMs2: this.tramState.acceleration,
       inSwitchZone: this.tramState.inSwitchOrCurveZone,
     });
+    let footRes: OnFootUpdateResult | null = null;
     if (this.onFoot.isActive() && !dtPaused) {
       const footObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
-      const footRes = this.onFoot.update(dt, {
+      const interactables = this.taskVisuals.buildInteractables(
+        this.taskManager.getActive(),
+        pose,
+        DEFAULT_TRAM_WALK_LAYOUT,
+        doorsOpenNow
+      );
+      footRes = this.onFoot.update(dt, {
         pose,
         doorsOpen: doorsOpenNow,
         tramObbs: footObbs,
-        interactables: [],
+        interactables,
         keyBindings: this.keyBindings,
       });
       this.cabDoorOpen01 = footRes.cabDoorOpen01;
@@ -2168,6 +2227,9 @@ export class OstravaSceneManager {
       this.lastDoorPhase = tt.doorPhase;
     }
     this.tram.updateDoors(dt, tt.doorPhase);
+    if (!dtPaused) {
+      this.stepOnFootTasks(dt, nowMs, pose, doorsOpenNow, tt, footRes);
+    }
 
     const pedRes = this.pedestrianSim.step(dt, {
       tramPos: pose.joint,
@@ -2591,6 +2653,142 @@ export class OstravaSceneManager {
     };
   };
 
+  private completeOnFootTaskReward(task: OnFootTask): void {
+    this.shiftOnFootXp += task.reward.xp;
+    this.shiftTasksCompleted += 1;
+    if (task.kind === 'firstAid') {
+      this.shiftFirstAidCount += 1;
+    }
+    this.dispecerScreen.creditTakeoverEarnings(task.reward.czk, 0, 'onfoot_task');
+    if (task.reward.comfort > 0) {
+      this.tramState = {
+        ...this.tramState,
+        comfort: Math.min(100, this.tramState.comfort + task.reward.comfort),
+      };
+    }
+    this.setTemporaryHint(
+      `Úkol splněn! +${task.reward.xp} XP • +${task.reward.czk} Kč`,
+      2600
+    );
+  }
+
+  private stepOnFootTasks(
+    dt: number,
+    nowMs: number,
+    pose: ArticulatedPose,
+    doorsOpenNow: boolean,
+    tt: ReturnType<ShiftTimetable['getSnapshot']>,
+    footRes: OnFootUpdateResult | null
+  ): void {
+    // 1) Spawn tasks at stop servicing / terminus / departure
+    if (tt.stopsServiced > this.lastServicedStopsCount) {
+      this.lastServicedStopsCount = tt.stopsServiced;
+      const isTerminus = tt.nextScheduledStopName === null || tt.stopsServiced >= this.shiftStats.totalStopsInShift;
+      const spawned = this.taskManager.maybeSpawnOnStopEvent(
+        {
+          kind: isTerminus ? 'terminus' : 'stopServiced',
+          atmosphere: this.atmosphere,
+          loadRatio: tt.passengerCount / Math.max(1, this.activeTramProfile.capacity),
+          stopsServiced: tt.stopsServiced,
+        },
+        DEFAULT_TRAM_WALK_LAYOUT
+      );
+      if (spawned.some((t) => t.kind === 'firstAid')) {
+        this.audio.playDoorWarning();
+        this.setTemporaryHint(
+          'Cestujícímu v zadní části vozu se udělalo nevolno! Zastav na bezpečném místě a poskytni pomoc.',
+          5000
+        );
+      } else if (spawned.some((t) => t.kind === 'cleanSpill')) {
+        this.setTemporaryHint('V salonu je rozlitá káva — na zastávce ji můžeš uklidit (F)', 3000);
+      }
+    }
+    if (this.lastDoorOpenForTask && !doorsOpenNow) {
+      const spawned = this.taskManager.maybeSpawnOnStopEvent(
+        {
+          kind: 'departure',
+          atmosphere: this.atmosphere,
+          loadRatio: tt.passengerCount / Math.max(1, this.activeTramProfile.capacity),
+          stopsServiced: tt.stopsServiced,
+        },
+        DEFAULT_TRAM_WALK_LAYOUT
+      );
+      if (spawned.some((t) => t.kind === 'releaseEmergencyBrake')) {
+        this.audio.playDoorWarning();
+        this.setTemporaryHint('Zatažená záchranná brzda u prostředních dveří — uvolni ji (F)!', 3500);
+      }
+    }
+    this.lastDoorOpenForTask = doorsOpenNow;
+
+    // 2) Grant delay allowance while medical emergency is active
+    if (this.taskManager.isFirstAidActive()) {
+      this.timetable.grantDelayAllowanceSec(dt);
+    }
+
+    // 3) Sync task meshes & ambulance
+    const activeTasks = this.taskManager.getActive();
+    this.taskVisuals.sync(activeTasks, pose, DEFAULT_TRAM_WALK_LAYOUT, nowMs * 0.001);
+    const ambRes = this.taskVisuals.updateAmbulance(dt);
+    if (ambRes.justArrived && this.ambulanceTaskId) {
+      const finished = this.taskManager.completeAmbulanceHandover(this.ambulanceTaskId);
+      this.ambulanceTaskId = null;
+      if (finished) {
+        this.completeOnFootTaskReward(finished);
+      }
+    }
+    const ambDist = this.taskVisuals.getAmbulanceDistance(pose.joint.x, pose.joint.z);
+    if (ambDist !== null) {
+      this.audio.updateIzsSiren(ambDist, ambRes.phase === 'arriving' ? 9 : 0, true);
+    }
+
+    // 4) Update first-aid HUD checklist & process player hold interaction
+    const activeAid = activeTasks.find((t) => t.kind === 'firstAid');
+    this.onFootHud.setFirstAidSteps(
+      this.onFoot.isActive() && activeAid
+        ? FIRST_AID_STEP_LABELS.map((label, idx) => ({ label, done: idx < activeAid.step }))
+        : null
+    );
+
+    if (footRes?.focused && footRes.holdingInteract) {
+      const holdRes = this.taskManager.updateHold(footRes.focused.id, true, dt, {
+        doorsOpen: doorsOpenNow,
+        hazardOn: this.blinkerState === 'hazard',
+      });
+      if (holdRes.completedStep) {
+        const task = this.taskManager.getTask(footRes.focused.id);
+        if (task?.kind === 'cleanSpill' || task?.kind === 'cleanHeadlight') {
+          this.audio.playCleaningSwish();
+        } else if (task?.kind === 'manualSwitch') {
+          this.audio.playSwitchClank();
+          if (task.switchId) {
+            const sw = this.trackNetwork.getSwitch(task.switchId);
+            if (sw) {
+              const res = this.trackNetwork.setSwitchBranch(
+                sw.id,
+                sw.activeBranchIndex + 1,
+                this.tramState.position
+              );
+              this.taskManager.markSwitchManuallyCleared(sw.id);
+              this.syncAfterSwitchChange(res.newDirection);
+            }
+          }
+        } else if (task?.kind === 'firstAid') {
+          this.audio.playDoorOpen();
+          if (task.awaitingAmbulance && !this.ambulanceTaskId) {
+            this.ambulanceTaskId = task.id;
+            this.taskVisuals.startAmbulance(pose.joint.x, pose.joint.z, pose.frontSection.heading);
+            this.setTemporaryHint('ZZS 155 na cestě — předání cestujícího sanitce…', 3800);
+          }
+        } else {
+          this.audio.playDoorOpen();
+        }
+      }
+      if (holdRes.completedTask) {
+        this.completeOnFootTaskReward(holdRes.completedTask);
+      }
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
@@ -2621,6 +2819,7 @@ export class OstravaSceneManager {
     this.derailCtl.dispose();
     this.onFoot.dispose();
     this.onFootHud.dispose();
+    this.taskVisuals.dispose();
     this.playerModel.dispose();
     this.tram.interior.dispose();
     this.weatherParticles.dispose();

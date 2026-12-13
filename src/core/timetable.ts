@@ -143,6 +143,7 @@ export class ShiftTimetable {
   private violationsCount = 0;
   private lastViolationText: string | null = null;
   private lastViolationTimeSec = -Infinity;
+  private delayAllowanceSec = 0;
 
   private lastScheduleDeviationSec = 0;
   private scheduledStops: ScheduledStop[] = [];
@@ -164,6 +165,18 @@ export class ShiftTimetable {
     this.boardingDurationSec = options.boardingDurationSec ?? DEFAULT_BOARDING_DURATION_SEC;
     this.boardingTotalSec = this.boardingDurationSec;
     this.passengerCount = options.initialPassengers ?? 28;
+  }
+
+  grantDelayAllowanceSec(sec: number): void {
+    if (Number.isFinite(sec) && sec > 0) {
+      this.delayAllowanceSec += sec;
+    }
+  }
+
+  private applyDelayAllowance(rawDeviationSec: number): number {
+    return rawDeviationSec > 0
+      ? Math.max(0, rawDeviationSec - this.delayAllowanceSec)
+      : rawDeviationSec;
   }
 
   setBoardingDurationMultiplier(multiplier: number): void {
@@ -193,6 +206,7 @@ export class ShiftTimetable {
     this.violationsCount = 0;
     this.lastViolationText = null;
     this.lastViolationTimeSec = -Infinity;
+    this.delayAllowanceSec = 0;
     this.servicedStopNames.clear();
     this.activeStop = null;
     this.pendingBoardingStop = null;
@@ -350,7 +364,8 @@ export class ShiftTimetable {
       const norm = this.activeStop.name.toLowerCase();
       if (!this.servicedStopNames.has(norm)) {
         const sched = this.scheduledStops.find((s) => s.name.toLowerCase() === norm);
-        const arrivalDev = sched ? this.elapsedShiftSec - sched.targetArrivalSec : 0;
+        const rawArrivalDev = sched ? this.elapsedShiftSec - sched.targetArrivalSec : 0;
+        const arrivalDev = this.applyDelayAllowance(rawArrivalDev);
         this.boardingRemainingSec = this.boardingDurationSec;
         this.boardingTotalSec = this.boardingDurationSec;
         this.pendingBoardingStop = {
@@ -493,7 +508,9 @@ export class ShiftTimetable {
         dist <= STOP_ZONE_RADIUS_METERS
           ? this.elapsedShiftSec
           : this.elapsedShiftSec + dist / COMMERCIAL_SPEED_MS;
-      scheduleDeviationSec = Math.round(predictedArrival - nextSched.targetArrivalSec);
+      scheduleDeviationSec = Math.round(
+        this.applyDelayAllowance(predictedArrival - nextSched.targetArrivalSec)
+      );
       this.lastScheduleDeviationSec = scheduleDeviationSec;
     }
 

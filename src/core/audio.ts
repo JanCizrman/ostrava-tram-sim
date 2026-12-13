@@ -831,6 +831,66 @@ export class TramAudioEngine {
     this.lastAnnouncedStopKey = '';
   }
 
+  /**
+   * Short soft cloth/mop swish sound when cleaning spills or headlights.
+   */
+  playCleaningSwish(): void {
+    if (this.disposed || this.muted) return;
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || !this.noiseBuffer) return;
+
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(950, now);
+      filter.frequency.exponentialRampToValueAtTime(1850, now + 0.16);
+      filter.Q.setValueAtTime(1.6, now);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(master);
+      src.start(now);
+      src.stop(now + 0.24);
+    } catch {
+      // Ignore Web Audio scheduling errors
+    }
+  }
+
+  /**
+   * Metallic clank when throwing a frozen tram switch manually with a switch iron.
+   */
+  playSwitchClank(): void {
+    if (this.disposed || this.muted) return;
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master) return;
+
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.28, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    } catch {
+      // Ignore Web Audio scheduling errors
+    }
+  }
+
   private triggerWheelClack(metallicSwitch: boolean, speedMs: number): void {
     const ctx = this.ctx;
     const master = this.masterGain;

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TRAM_WALK_LAYOUT,
+  OnFootTaskManager,
+  ShiftTimetable,
+  TramAudioEngine,
   buildTramSectionObbs,
   canLeaveCab,
   createCabPlayerState,
@@ -129,5 +132,144 @@ describe('on-foot player controller', () => {
       expect(back.v).toBeCloseTo(v, 5);
       expect(back.u).toBeCloseTo(u, 5);
     }
+  });
+});
+
+describe('on-foot task manager and timetable delay allowance', () => {
+  it('completes cleaning spill after 2.5s hold while preserving partial progress', () => {
+    const mgr = new OnFootTaskManager(42);
+    const task = mgr.spawn('cleanSpill', {
+      space: 'tramLocal',
+      v: -2.2,
+      u: 0.25,
+      location: 'inside',
+    });
+
+    // Hold 1.2s -> partial progress preserved on release
+    let res = mgr.updateHold(task.id, true, 0.2, { doorsOpen: false, hazardOn: false });
+    for (let i = 0; i < 5; i++) {
+      res = mgr.updateHold(task.id, true, 0.2, { doorsOpen: false, hazardOn: false });
+    }
+    expect(res.completedTask).toBeNull();
+    expect(task.progressSec).toBeCloseTo(1.2, 5);
+
+    mgr.updateHold(task.id, false, 0.2, { doorsOpen: false, hazardOn: false });
+    expect(task.progressSec).toBeCloseTo(1.2, 5);
+
+    // Hold remaining 1.4s -> completes
+    for (let i = 0; i < 7; i++) {
+      res = mgr.updateHold(task.id, true, 0.2, { doorsOpen: false, hazardOn: false });
+    }
+    expect(res.completedTask?.kind).toBe('cleanSpill');
+    expect(mgr.getActive()).toHaveLength(0);
+  });
+
+  it('requires doors open for firstAid step 1 and completes after 3 steps + ambulance handover', () => {
+    const mgr = new OnFootTaskManager(99);
+    const task = mgr.spawn('firstAid', {
+      space: 'tramLocal',
+      v: -5.4,
+      u: 0.35,
+      location: 'inside',
+    });
+    expect(mgr.isFirstAidActive()).toBe(true);
+
+    // Step 1 blocked if doors closed
+    const blocked = mgr.updateHold(task.id, true, 0.2, { doorsOpen: false, hazardOn: true });
+    expect(blocked.blockedReason).toContain('Otevři dveře');
+    expect(task.progressSec).toBe(0);
+
+    // Complete 3 steps (1.5s each)
+    for (let step = 0; step < 3; step++) {
+      let stepDone = false;
+      for (let i = 0; i < 10; i++) {
+        const r = mgr.updateHold(task.id, true, 0.2, { doorsOpen: true, hazardOn: true });
+        if (r.completedStep) {
+          stepDone = true;
+          break;
+        }
+      }
+      expect(stepDone).toBe(true);
+    }
+    expect(task.awaitingAmbulance).toBe(true);
+    expect(task.reward.xp).toBe(250); // 200 base + 50 hazard bonus
+
+    const finished = mgr.completeAmbulanceHandover(task.id);
+    expect(finished?.state).toBe('done');
+    expect(mgr.isFirstAidActive()).toBe(false);
+  });
+
+  it('triggers frozen switch in mission once and never re-freezes once cleared', () => {
+    const mgr = new OnFootTaskManager(7);
+    expect(
+      mgr.decideSwitchFailure({ atmosphere: 'day', missionForcesFrozen: true, switchId: 'sw_1' })
+    ).toBe(true);
+    // Second switch won't force-freeze in non-winter once triggered
+    expect(
+      mgr.decideSwitchFailure({ atmosphere: 'day', missionForcesFrozen: true, switchId: 'sw_2' })
+    ).toBe(false);
+
+    const swTask = mgr.spawn(
+      'manualSwitch',
+      { space: 'world', x: 10, z: 20, location: 'outside' },
+      { switchId: 'sw_1' }
+    );
+    let done = null;
+    for (let i = 0; i < 10 && !done; i++) {
+      done = mgr.updateHold(swTask.id, true, 0.2, { doorsOpen: false, hazardOn: true }).completedTask;
+    }
+    expect(done?.kind).toBe('manualSwitch');
+    mgr.markSwitchManuallyCleared('sw_1');
+    expect(
+      mgr.decideSwitchFailure({ atmosphere: 'winter', missionForcesFrozen: true, switchId: 'sw_1', rng: () => 0 })
+    ).toBe(false);
+  });
+
+  it('blocks departure while emergency brake task is active and unblocks on release', () => {
+    const mgr = new OnFootTaskManager(5);
+    const brakeTask = mgr.spawn('releaseEmergencyBrake', {
+      space: 'tramLocal',
+      v: 3.6,
+      u: -0.42,
+      location: 'inside',
+    });
+    expect(mgr.blocksDeparture()).toBe(true);
+
+    for (let i = 0; i < 6; i++) {
+      mgr.updateHold(brakeTask.id, true, 0.2, { doorsOpen: false, hazardOn: false });
+    }
+    expect(mgr.blocksDeparture()).toBe(false);
+  });
+
+  it('spawns stop events deterministically with the same seed', () => {
+    const a = new OnFootTaskManager(2026);
+    const b = new OnFootTaskManager(2026);
+    const resA = a.maybeSpawnOnStopEvent(
+      { kind: 'terminus', atmosphere: 'winter', loadRatio: 0.9, stopsServiced: 5 },
+      DEFAULT_TRAM_WALK_LAYOUT
+    );
+    const resB = b.maybeSpawnOnStopEvent(
+      { kind: 'terminus', atmosphere: 'winter', loadRatio: 0.9, stopsServiced: 5 },
+      DEFAULT_TRAM_WALK_LAYOUT
+    );
+    expect(resA.map((t) => t.kind)).toEqual(resB.map((t) => t.kind));
+  });
+
+  it('offsets positive timetable delay when delay allowance is granted and audio SFX are node-safe', () => {
+    const tt = new ShiftTimetable();
+    const stops = [
+      { stop: { id: 1, name: 'Stop A', x: 0, z: 0 }, distanceMeters: 0, lateralMeters: 2 },
+      { stop: { id: 2, name: 'Stop B', x: 0, z: 500 }, distanceMeters: 500, lateralMeters: 2 },
+    ];
+    tt.resetShift('L8', stops, 20);
+    tt.step(120, { x: 0, z: 500 }, 0, stops, false, 100, 'E'); // 120s elapsed (> target arrival)
+    tt.grantDelayAllowanceSec(120);
+    const snap = tt.step(0.1, { x: 0, z: 500 }, 0, stops, false, 100, 'E');
+    expect(snap.scheduleDeviationSec).toBeLessThanOrEqual(15);
+
+    const audio = new TramAudioEngine();
+    expect(() => audio.playCleaningSwish()).not.toThrow();
+    expect(() => audio.playSwitchClank()).not.toThrow();
+    audio.dispose();
   });
 });
