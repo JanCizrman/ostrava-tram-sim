@@ -891,6 +891,89 @@ export class AiTrafficManager {
     }
   }
 
+  /**
+   * Relocates any AI tram or car within `radiusMeters` of `playerPos` to >= 45 m away
+   * so post-crash / post-derailment recovery never leaves overlapping trams inside each other.
+   */
+  clearNearbyTrafficForRecovery(
+    playerPos: Vec2,
+    radiusMeters = 35,
+    pushDistanceMeters = 55
+  ): { clearedTrams: number; clearedCars: number } {
+    let clearedTrams = 0;
+    let clearedCars = 0;
+
+    const minDistToPlayer = (pose: ArticulatedPose): number =>
+      Math.min(
+        Math.hypot(pose.joint.x - playerPos.x, pose.joint.z - playerPos.z),
+        Math.hypot(pose.frontSection.x - playerPos.x, pose.frontSection.z - playerPos.z),
+        Math.hypot(pose.rearSection.x - playerPos.x, pose.rearSection.z - playerPos.z)
+      );
+
+    const edges = this.network.getEdges().filter((e) => e.length >= 40);
+
+    for (const tram of this.trams) {
+      if (minDistToPlayer(tram.pose) > radiusMeters) {
+        continue;
+      }
+      clearedTrams++;
+      tram.speedMs = 0;
+      tram.braking = true;
+      tram.stopDwellTimerSec = 2.0;
+      tram.waitTimerSec = 0;
+
+      const fwdPos = this.network.advanceAlongPath(tram.position, pushDistanceMeters);
+      const fwdPose = this.network.computeArticulatedPose(fwdPos, null);
+      if (minDistToPlayer(fwdPose) >= 45) {
+        tram.position = fwdPos;
+        tram.pose = fwdPose;
+        continue;
+      }
+
+      const backPos = this.network.advanceAlongPath(tram.position, -pushDistanceMeters);
+      const backPose = this.network.computeArticulatedPose(backPos, null);
+      if (minDistToPlayer(backPose) >= 45) {
+        tram.position = backPos;
+        tram.pose = backPose;
+        continue;
+      }
+
+      // Fallback: move to a safe distant track edge >= 55 m from player
+      let moved = false;
+      for (const edge of edges) {
+        const offset = edge.length * 0.5;
+        const forward: 1 | -1 = edge.oneway ? 1 : tram.id % 2 === 0 ? 1 : -1;
+        const candPos: NetworkTramPosition = {
+          edgeId: edge.id,
+          forward,
+          offsetOnEdge: offset,
+          passedEdges: [],
+          aheadEdges: [],
+        };
+        const candPose = this.network.computeArticulatedPose(candPos, null);
+        if (minDistToPlayer(candPose) >= 55) {
+          tram.position = candPos;
+          tram.pose = candPose;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) {
+        tram.position = fwdPos;
+        tram.pose = fwdPose;
+      }
+    }
+
+    for (const car of this.cars) {
+      if (Math.hypot(car.x - playerPos.x, car.z - playerPos.z) <= radiusMeters) {
+        this.relocateCarNearPlayer(car, playerPos, car.id * 41 + 29);
+        clearedCars++;
+      }
+    }
+
+    return { clearedTrams, clearedCars };
+  }
+
   private spawnInitialTrams(playerFocus: Vec2, count: number): void {
     const edges = this.network.getEdges().filter((e) => e.length >= 65);
     if (edges.length === 0) return;
@@ -1044,19 +1127,72 @@ export class AiTrafficManager {
       const signal = signalManager.findUpcomingTramSignal(tram.position, this.network, 48);
       const stopSigDist = signal && signal.aspect === 'stop' ? signal.distanceMeters : null;
 
-      // Nearest tram ahead in front cone (skip oncoming trams on adjacent track)
+      // Nearest tram ahead (check player bumpers via both ahead track path & front-nose cone, plus other AI trams)
       const fwdX = Math.sin(tram.pose.frontSection.heading);
       const fwdZ = Math.cos(tram.pose.frontSection.heading);
+      const noseX = tram.pose.frontSection.x + fwdX * 5.4;
+      const noseZ = tram.pose.frontSection.z + fwdZ * 5.4;
+      const playerPts = tramCheckPoints(playerPose);
       let obstacleDist: number | null = null;
-      const checkObstacle = (ox: number, oz: number, otherHeading?: number): void => {
+      let playerGapDist: number | null = null;
+
+      // 1. Track-network ahead path check against player tram (accurate on curves & switches)
+      for (let d = 12; d <= 44; d += 3) {
+        const sample = this.network.sampleFromPosition(tram.position, d, false);
+        for (let pIdx = 0; pIdx < playerPts.length; pIdx++) {
+          const pp = playerPts[pIdx];
+          const dist = Math.hypot(pp.x - sample.x, pp.z - sample.z);
+          if (dist < 2.4) {
+            const pHead =
+              pIdx <= 1
+                ? playerPose.frontSection.heading
+                : pIdx >= 3
+                  ? playerPose.rearSection.heading
+                  : playerPose.joint.heading;
+            const dot = sample.tangentX * Math.sin(pHead) + sample.tangentZ * Math.cos(pHead);
+            const lat = Math.abs((pp.x - sample.x) * -sample.tangentZ + (pp.z - sample.z) * sample.tangentX);
+            if (dot < -0.35 && lat > 2.0) {
+              continue;
+            }
+            const gap = Math.max(0, d - 12 - 2.0);
+            playerGapDist = playerGapDist === null ? gap : Math.min(playerGapDist, gap);
+          }
+        }
+      }
+
+      // 2. Forward cone check from front nose against player bumpers & other AI trams
+      const checkPlayerCone = (ox: number, oz: number, otherHeading: number): void => {
+        const dx = ox - noseX;
+        const dz = oz - noseZ;
+        const along = dx * fwdX + dz * fwdZ;
+        const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+        const dot = fwdX * Math.sin(otherHeading) + fwdZ * Math.cos(otherHeading);
+        if (dot < -0.35 && lat > 1.8) {
+          return;
+        }
+        if (along >= -2.5 && along <= 34 && lat <= 2.6) {
+          const gap = Math.max(0, along - 2.0);
+          playerGapDist = playerGapDist === null ? gap : Math.min(playerGapDist, gap);
+        }
+      };
+
+      for (let pIdx = 0; pIdx < playerPts.length; pIdx++) {
+        const pHead =
+          pIdx <= 1
+            ? playerPose.frontSection.heading
+            : pIdx >= 3
+              ? playerPose.rearSection.heading
+              : playerPose.joint.heading;
+        checkPlayerCone(playerPts[pIdx].x, playerPts[pIdx].z, pHead);
+      }
+
+      const checkOtherAiTram = (ox: number, oz: number, otherHeading?: number): void => {
         const dx = ox - tram.pose.joint.x;
         const dz = oz - tram.pose.joint.z;
         const along = dx * fwdX + dz * fwdZ;
         const lat = Math.abs(dx * -fwdZ + dz * fwdX);
         if (otherHeading !== undefined) {
-          const oFwdX = Math.sin(otherHeading);
-          const oFwdZ = Math.cos(otherHeading);
-          const dot = fwdX * oFwdX + fwdZ * oFwdZ;
+          const dot = fwdX * Math.sin(otherHeading) + fwdZ * Math.cos(otherHeading);
           if (dot < -0.3 && lat > 1.8) {
             return;
           }
@@ -1066,20 +1202,9 @@ export class AiTrafficManager {
         }
       };
 
-      checkObstacle(playerPose.joint.x, playerPose.joint.z, playerPose.frontSection.heading);
-      checkObstacle(
-        playerPose.frontSection.x,
-        playerPose.frontSection.z,
-        playerPose.frontSection.heading
-      );
-      checkObstacle(
-        playerPose.rearSection.x,
-        playerPose.rearSection.z,
-        playerPose.rearSection.heading
-      );
       for (let j = 0; j < this.trams.length; j++) {
         if (i === j) continue;
-        checkObstacle(
+        checkOtherAiTram(
           this.trams[j].pose.joint.x,
           this.trams[j].pose.joint.z,
           this.trams[j].pose.frontSection.heading
@@ -1103,6 +1228,17 @@ export class AiTrafficManager {
         distanceToStopSignalMeters: stopSigDist,
         distanceToObstacleTramMeters: obstacleDist,
       });
+
+      let hardBrakeForPlayer = false;
+      if (playerGapDist !== null && playerGapDist <= 30) {
+        if (playerGapDist <= 9.5) {
+          targetSpeed = 0;
+          hardBrakeForPlayer = true;
+        } else {
+          const safeApproach = ((playerGapDist - 8.5) / 21.5) * tram.maxSpeedMs;
+          targetSpeed = Math.min(targetSpeed, Math.max(0, safeApproach));
+        }
+      }
 
       if (nearDeadEnd) {
         targetSpeed = Math.min(targetSpeed, Math.max(0, (distToEdgeEnd - 13) * 0.6));
@@ -1137,7 +1273,7 @@ export class AiTrafficManager {
         targetSpeed = Math.min(targetSpeed, Math.max(0.8, (upcomingStopDist - 3.5) * 0.35));
       }
 
-      const accel = targetSpeed > tram.speedMs ? 1.15 : -2.6;
+      const accel = targetSpeed > tram.speedMs ? 1.15 : hardBrakeForPlayer ? -3.4 : -2.6;
       if (targetSpeed > tram.speedMs) {
         tram.speedMs = Math.min(targetSpeed, tram.speedMs + accel * clampedDt);
         tram.braking = false;

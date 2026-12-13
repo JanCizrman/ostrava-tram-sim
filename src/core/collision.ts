@@ -266,6 +266,18 @@ export function detectTramCollisions(
   return null;
 }
 
+export function shouldShowCollisionAvertedHint(params: {
+  readonly candidate: boolean;
+  readonly alreadyShown: boolean;
+  readonly collided: boolean;
+  readonly speedMs: number;
+}): boolean {
+  if (!params.candidate || params.alreadyShown || params.collided) {
+    return false;
+  }
+  return Math.abs(params.speedMs) <= 0.35;
+}
+
 export function evaluateDerailment(
   speedKmh: number,
   speedLimitKmh: number,

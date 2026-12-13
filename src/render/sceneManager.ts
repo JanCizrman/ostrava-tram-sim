@@ -52,6 +52,7 @@ import {
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
   saveGameData,
+  shouldShowCollisionAvertedHint,
   stepControllerNotch,
   stepGlassDrops,
   stepWipers,
@@ -311,6 +312,7 @@ export class OstravaSceneManager {
   private readonly awardedBlinkerSwitchIds = new Set<string>();
   private lastTrackedSwitchId: string | null = null;
   private avertedNoticeShownForBrake = false;
+  private brakeAvertedCandidate = false;
 
   private tramState!: NetworkTramState;
   private lastPose: ArticulatedPose | null = null;
@@ -612,7 +614,14 @@ export class OstravaSceneManager {
             }
           }
         }
+        // Clear any AI trams or cars within 35 m on both collision recovery AND derailment ("Nakolejit")
+        if (this.aiTraffic && this.lastPose) {
+          this.aiTraffic.clearNearbyTrafficForRecovery(this.lastPose.joint, 35, 55);
+        }
         this.activeIncidentCollision = null;
+        this.avertedNoticeShownForBrake = false;
+        this.brakeAvertedCandidate = false;
+        this.controls.emergencyBrake = false;
         this.collisionImmunityUntilMs = performance.now() + 3000;
         this.setTemporaryHint('Událost odklizena • 3 s imunita pro bezpečný rozjezd', 2600);
       },
@@ -965,6 +974,7 @@ export class OstravaSceneManager {
     this.awardedBlinkerSwitchIds.clear();
     this.lastTrackedSwitchId = null;
     this.avertedNoticeShownForBrake = false;
+    this.brakeAvertedCandidate = false;
     this.shiftStats = {
       distanceMeters: 0,
       lastPos: null,
@@ -1651,6 +1661,10 @@ export class OstravaSceneManager {
   }
 
   private syncAfterSwitchChange(newDirection?: SwitchDirection): void {
+    this.tramState = {
+      ...this.tramState,
+      position: this.trackNetwork.commitAheadPath(this.tramState.position),
+    };
     const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
     this.switchVisuals?.sync(upcoming?.locked ? upcoming.switchId : null);
     const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
@@ -1861,10 +1875,12 @@ export class OstravaSceneManager {
       this.cruiseTargetKmh = null;
       if (!wasActive) {
         this.avertedNoticeShownForBrake = false;
+        this.brakeAvertedCandidate = false;
         this.audio.playMagneticBrakeClamp();
       }
     } else {
       this.avertedNoticeShownForBrake = false;
+      this.brakeAvertedCandidate = false;
     }
   }
 
@@ -2178,8 +2194,7 @@ export class OstravaSceneManager {
         this.activeTramProfile.physicsOverrides
       );
       if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
-        this.avertedNoticeShownForBrake = true;
-        this.setTemporaryHint('Nehoda odvrácena! (magnetická brzda bez penalizace)', 2600);
+        this.brakeAvertedCandidate = true;
       }
       pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
       this.lastPose = pose;
@@ -2348,7 +2363,7 @@ export class OstravaSceneManager {
 
         // Exact OBB/SAT collision & derailment detection
         const immunityActive = nowMs < this.collisionImmunityUntilMs;
-        if (!this.derailCtl.isActive() && !this.incidentModal.isVisible() && Math.abs(this.tramState.speed) > 0.25) {
+        if (!this.derailCtl.isActive() && !this.incidentModal.isVisible()) {
           const tramObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
           const hit = detectTramCollisions(
             tramObbs,
@@ -2358,6 +2373,8 @@ export class OstravaSceneManager {
             immunityActive
           );
           if (hit) {
+            this.brakeAvertedCandidate = false;
+            this.avertedNoticeShownForBrake = true;
             this.activeIncidentCollision = hit;
             if (hit.kind === 'hazard') {
               this.shiftStats.hazardsHit++;
@@ -2376,7 +2393,7 @@ export class OstravaSceneManager {
               cause: hit.cause,
               fineCzk: hit.fineCzk,
             });
-          } else if (!immunityActive) {
+          } else if (!immunityActive && Math.abs(this.tramState.speed) > 0.25) {
             const curveR = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
             const derailEval = evaluateDerailment(
               Math.abs(this.tramState.speed) * 3.6,
@@ -2386,6 +2403,8 @@ export class OstravaSceneManager {
               this.realismMode
             );
             if (derailEval.derailed) {
+              this.brakeAvertedCandidate = false;
+              this.avertedNoticeShownForBrake = true;
               this.exitOnFoot(true);
               this.shiftStats.derailmentsCount++;
               this.blinkerState = 'hazard';
@@ -2405,6 +2424,21 @@ export class OstravaSceneManager {
               this.cameraController.triggerShake(0.06, 0.12);
               this.setTemporaryHint(derailEval.reason, 1200);
             }
+          }
+          if (
+            !hit &&
+            !this.derailCtl.isActive() &&
+            !this.incidentModal.isVisible() &&
+            shouldShowCollisionAvertedHint({
+              candidate: this.brakeAvertedCandidate,
+              alreadyShown: this.avertedNoticeShownForBrake,
+              collided: false,
+              speedMs: this.tramState.speed,
+            })
+          ) {
+            this.avertedNoticeShownForBrake = true;
+            this.brakeAvertedCandidate = false;
+            this.setTemporaryHint('Nehoda odvrácena! (magnetická brzda bez penalizace)', 2600);
           }
         }
       }

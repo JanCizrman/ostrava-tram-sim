@@ -29,7 +29,6 @@ const MAX_PASSED_HISTORY_METERS = 120;
  * reported as locked and cannot be thrown under the front bogie.
  */
 const COMMIT_AHEAD_METERS = 12;
-const MAX_COMMITTED_AHEAD_METERS = 120;
 
 export interface TrackEdge {
   readonly id: number;
@@ -1222,7 +1221,9 @@ export class TrackNetwork {
     const keptAhead: DirectedEdgeRef[] = [];
 
     for (const ref of pos.aheadEdges ?? []) {
-      if (covered > MAX_COMMITTED_AHEAD_METERS) {
+      // Only keep ahead edges still physically occupied by the tram front (< COMMIT_AHEAD_METERS);
+      // once the tram reverses clear of a switch, stale branch history drops so live switch toggles take effect.
+      if (covered >= COMMIT_AHEAD_METERS) {
         break;
       }
       const e = this.edgesById.get(ref.edgeId);

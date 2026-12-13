@@ -81,4 +81,12 @@ export class WorldRoadTrafficController {
   clearCarFromAccident(carId: number, playerPos: Vec2): void {
     this.manager.clearCarFromAccident(carId, playerPos);
   }
+
+  clearNearbyTrafficForRecovery(
+    playerPos: Vec2,
+    radiusMeters = 35,
+    pushDistanceMeters = 55
+  ): { clearedTrams: number; clearedCars: number } {
+    return this.manager.clearNearbyTrafficForRecovery(playerPos, radiusMeters, pushDistanceMeters);
+  }
 }
