@@ -117,7 +117,7 @@ export class DispecerScreen {
       </div>
 
       <!-- Top-right mode buttons & event banner -->
-      <div style="position:fixed;top:14px;right:16px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:220;max-width:min(360px,42vw);">
+      <div style="position:fixed;top:14px;right:16px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:220;max-width:min(360px,42vw);pointer-events:auto;">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
           <button type="button" data-role="disp-to-3d" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(45,212,191,0.55);background:rgba(17,33,54,0.9);color:#5eead4;font-size:0.78rem;font-weight:700;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(15,23,42,0.28);">3D Simulátor</button>
           <button type="button" data-role="disp-reset-progress" style="padding:7px 12px;border-radius:9px;border:1px solid rgba(248,113,113,0.48);background:rgba(69,10,10,0.75);color:#fecaca;font-size:0.78rem;font-weight:700;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(15,23,42,0.28);">Nová hra</button>
@@ -710,10 +710,18 @@ export class DispecerScreen {
         <div style="font-size:0.8rem;color:#94a3b8;margin-bottom:16px;">
           Přepraveno celkem: <b style="color:#f8fafc;">${snap.stats.totalPassengersCarried} cestujících</b> • Den ${snap.day}
         </div>
-        <button type="button" data-role="disp-restart" style="padding:9px 18px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:800;cursor:pointer;">Začít novou hru</button>
+        <div style="display:flex;gap:8px;justify-content:center;">
+          <button type="button" data-role="disp-gameover-menu" style="padding:9px 16px;border-radius:8px;border:1px solid rgba(148,163,184,0.4);background:rgba(30,41,59,0.9);color:#e2e8f0;font-weight:700;cursor:pointer;">Menu [Esc]</button>
+          <button type="button" data-role="disp-restart" style="padding:9px 18px;border-radius:8px;border:none;background:#0284c7;color:#fff;font-weight:800;cursor:pointer;">Začít novou hru</button>
+        </div>
       </div>
     `;
     this.gameOverEl.style.display = 'flex';
+    this.gameOverEl
+      .querySelector('[data-role="disp-gameover-menu"]')
+      ?.addEventListener('click', () => {
+        this.callbacks.onOpenMenu();
+      });
     this.gameOverEl
       .querySelector('[data-role="disp-restart"]')
       ?.addEventListener('click', () => {

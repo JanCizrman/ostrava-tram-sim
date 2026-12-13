@@ -100,6 +100,19 @@ describe('on-foot player controller', () => {
     expect(p.location).toBe('outside');
     expect(p.transition).toBeNull();
 
+    // Stepping back in through open doors returns player inside
+    const threshold = tramLocalToWorld(pose, 8.4, -(DEFAULT_TRAM_WALK_LAYOUT.bodyHalfWidth + 0.45));
+    let pIn = { ...p, x: threshold.x, z: threshold.z, yaw: Math.PI / 2 }; // facing +X (toward tram body)
+    for (let i = 0; i < 40 && pIn.location === 'outside'; i++) {
+      pIn = stepPlayer(
+        pIn,
+        { forward: 1, right: 0, sprint: false, lookDX: 0, lookDY: 0 },
+        1 / 30,
+        { layout: DEFAULT_TRAM_WALK_LAYOUT, pose, doorsOpen: true, tramObbs }
+      );
+    }
+    expect(pIn.location).toBe('inside');
+
     // Walking far away outside is clamped to outsideRadius (35m)
     p = { ...p, yaw: -Math.PI / 2 }; // facing -X (right)
     for (let i = 0; i < 500; i++) {

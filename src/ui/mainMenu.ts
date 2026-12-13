@@ -167,7 +167,7 @@ export class MainMenu {
     this.backdrop.style.cssText = [
       'position:fixed',
       'inset:0',
-      'z-index:260',
+      'z-index:285',
       'display:flex',
       'align-items:center',
       'justify-content:center',
@@ -420,7 +420,7 @@ export class MainMenu {
         </div>
       </div>
 
-      <div data-role="menu-reset-confirm" style="position:fixed;inset:0;z-index:280;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.8);backdrop-filter:blur(6px);padding:16px;">
+      <div data-role="menu-reset-confirm" style="position:fixed;inset:0;z-index:290;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.8);backdrop-filter:blur(6px);padding:16px;">
         <div style="width:min(420px,92vw);padding:20px;border-radius:14px;background:#0f172a;border:1px solid rgba(248,113,113,0.55);box-shadow:0 20px 50px rgba(0,0,0,0.72);">
           <h3 style="margin:0 0 8px;font-size:1rem;font-weight:800;color:#f8fafc;">Nová hra / Reset postupu</h3>
           <p style="margin:0 0 16px;font-size:0.82rem;line-height:1.45;color:#cbd5e1;">Opravdu chcete smazat uložený postup a začít novou hru?</p>

@@ -294,11 +294,26 @@ export class OnFootModeController {
       cam.position.set(wPos.x, eyeY, wPos.z);
       cam.up.set(0, 1, 0);
       cam.lookAt(wPos.x + lookX * 15, eyeY + lookY * 15, wPos.z + lookZ * 15);
+    } else if (!isOutside) {
+      // Keep 3rd-person inside camera cleanly inside the salon below ceiling and in front of cab bulkhead
+      const distBack = 1.05;
+      const rawCamV = this.playerState.v - Math.cos(this.playerState.yaw) * distBack;
+      const rawCamU = this.playerState.u - Math.sin(this.playerState.yaw) * distBack;
+      const camV = Math.max(
+        DEFAULT_TRAM_WALK_LAYOUT.aisleMinV + 0.35,
+        Math.min(DEFAULT_TRAM_WALK_LAYOUT.cabDoorV - 0.35, rawCamV)
+      );
+      const camU = Math.max(-0.42, Math.min(0.42, rawCamU));
+      const camWorld = tramLocalToWorld(ctx.pose, camV, camU);
+      const camY = wPos.y + 1.56;
+      cam.position.set(camWorld.x, camY, camWorld.z);
+      cam.up.set(0, 1, 0);
+      cam.lookAt(wPos.x + lookX * 3, eyeY - 0.1 + lookY * 2, wPos.z + lookZ * 3);
     } else {
-      const distBack = isOutside ? 3.0 : 1.6;
+      const distBack = 3.0;
       const camX = wPos.x - Math.sin(wPos.yawWorld) * distBack;
       const camZ = wPos.z - Math.cos(wPos.yawWorld) * distBack;
-      const camY = wPos.y + (isOutside ? 2.15 : 1.9);
+      const camY = wPos.y + 2.15;
       cam.position.set(camX, camY, camZ);
       cam.up.set(0, 1, 0);
       cam.lookAt(wPos.x + lookX * 5, eyeY + lookY * 3, wPos.z + lookZ * 5);

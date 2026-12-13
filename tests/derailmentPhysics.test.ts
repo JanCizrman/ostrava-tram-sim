@@ -118,5 +118,10 @@ describe('derailment rigid-body physics and tramLocalToWorld', () => {
     const nozzle = tramLocalToWorld(pose, 9.3, 0.72);
     expect(Number.isFinite(nozzle.x)).toBe(true);
     expect(Number.isFinite(nozzle.z)).toBe(true);
+
+    // Fresh derailment state after rerail starts unstopped with zero distance
+    const fresh = startDerailment(buildStraightSections(0), [5.8, 5.8], 10, 1, 25);
+    expect(fresh.stopped).toBe(false);
+    expect(fresh.derailedDistanceM).toBe(0);
   });
 });

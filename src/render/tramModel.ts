@@ -454,7 +454,7 @@ export class StadlerTangoNF2 {
         }
       }
       pushStatic(dpoTurquoise, makeTransformedBox(width, 0.08, length, 0, 0.545, 0), true);
-      pushStatic(upperBodyMat, makeTransformedBox(width, 0.51, length, 0, 2.8, 0), true);
+      pushStatic(upperBodyMat, makeTransformedBox(width, 0.26, length, 0, 2.93, 0), true);
 
       // Optional DPO accent waist stripe (2 meshes merged into 1 per section)
       const stripeGeoms = [-1, 1].map((side) =>
@@ -468,7 +468,7 @@ export class StadlerTangoNF2 {
       for (const side of [-1, 1] as const) {
         pushStatic(
           this.interiorGlowMat,
-          makeTransformedBox(0.06, 0.24, length - 0.15, side * (width * 0.5 - 0.015), 2.67, 0)
+          makeTransformedBox(0.06, 0.22, length - 0.15, side * (width * 0.5 - 0.015), 2.81, 0)
         );
       }
 
@@ -536,8 +536,8 @@ export class StadlerTangoNF2 {
           map: this.cabInfoTexture,
           toneMapped: false,
         });
-        const cabInfoPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.15), infoMat);
-        cabInfoPlane.position.set(0, 2.66, frontZ + 0.48);
+        const cabInfoPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.13), infoMat);
+        cabInfoPlane.position.set(0, 2.75, frontZ + 0.38);
         cabInfoPlane.rotation.y = Math.PI;
         cabInfoPlane.rotation.x = 0.2;
         sec.add(cabInfoPlane);

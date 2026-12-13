@@ -355,10 +355,10 @@ export class TramInterior {
       metalness: 0.34,
     });
     const deskGeom = mergeList([
-      makeBox(1.88, 0.04, 0.42, 0, 1.99, frontZ + 0.35),
-      makeBox(0.05, 0.09, 0.05, -0.18, 2.04, frontZ + 0.3),
-      makeBox(0.05, 0.09, 0.05, -0.09, 2.04, frontZ + 0.3),
-      makeBox(0.18, 0.14, 0.16, 0.14, 2.05, frontZ + 0.4, -0.4),
+      makeBox(1.88, 0.03, 0.42, 0, 1.985, frontZ + 0.35),
+      makeBox(0.045, 0.08, 0.045, 0.66, 2.03, frontZ + 0.32),
+      makeBox(0.045, 0.08, 0.045, 0.76, 2.03, frontZ + 0.32),
+      makeBox(0.2, 0.16, 0.14, -0.56, 2.11, frontZ + 0.44, -0.45),
     ]);
     this.retroGroup.add(new THREE.Mesh(deskGeom, deskMat));
 
@@ -366,19 +366,19 @@ export class TramInterior {
       map: this.analogGaugeTexture,
       toneMapped: false,
     });
-    const dialGeom = new THREE.CircleGeometry(0.085, 24);
+    const dialGeom = new THREE.CircleGeometry(0.08, 24);
     const dial = new THREE.Mesh(dialGeom, dialMat);
-    dial.position.set(0.14, 2.07, frontZ + 0.33);
+    dial.position.set(-0.56, 2.12, frontZ + 0.37);
     dial.rotation.order = 'YXZ';
     dial.rotation.y = Math.PI;
     dial.rotation.x = -0.45;
     this.retroGroup.add(dial);
 
     const needleMat = new THREE.MeshBasicMaterial({ color: 0xf97316, toneMapped: false });
-    const needleGeom = new THREE.BoxGeometry(0.008, 0.068, 0.006);
-    needleGeom.translate(0, 0.028, 0);
+    const needleGeom = new THREE.BoxGeometry(0.008, 0.064, 0.006);
+    needleGeom.translate(0, 0.026, 0);
     this.retroNeedle = new THREE.Mesh(needleGeom, needleMat);
-    this.retroNeedle.position.set(0.14, 2.07, frontZ + 0.324);
+    this.retroNeedle.position.set(-0.56, 2.12, frontZ + 0.364);
     this.retroNeedle.rotation.order = 'YXZ';
     this.retroNeedle.rotation.y = Math.PI;
     this.retroNeedle.rotation.x = -0.45;
@@ -394,8 +394,8 @@ export class TramInterior {
       metalness: 0.42,
     });
     const deskGeom = mergeList([
-      makeBox(1.9, 0.035, 0.44, 0, 1.99, frontZ + 0.35),
-      makeBox(0.32, 0.16, 0.08, -0.14, 2.06, frontZ + 0.4, -0.46),
+      makeBox(1.9, 0.03, 0.44, 0, 1.985, frontZ + 0.35),
+      makeBox(0.32, 0.16, 0.08, -0.58, 2.11, frontZ + 0.43, -0.46),
     ]);
     this.modernGroup.add(new THREE.Mesh(deskGeom, deskMat));
 
@@ -405,7 +405,7 @@ export class TramInterior {
     });
     const lcdGeom = new THREE.PlaneGeometry(0.28, 0.14);
     const lcd = new THREE.Mesh(lcdGeom, lcdMat);
-    lcd.position.set(-0.14, 2.07, frontZ + 0.36);
+    lcd.position.set(-0.58, 2.12, frontZ + 0.39);
     lcd.rotation.order = 'YXZ';
     lcd.rotation.y = Math.PI;
     lcd.rotation.x = -0.46;
@@ -417,7 +417,7 @@ export class TramInterior {
     });
     const dialGeom = new THREE.CircleGeometry(0.072, 24);
     const dial = new THREE.Mesh(dialGeom, dialMat);
-    dial.position.set(0.2, 2.06, frontZ + 0.35);
+    dial.position.set(0.7, 2.11, frontZ + 0.38);
     dial.rotation.order = 'YXZ';
     dial.rotation.y = Math.PI;
     dial.rotation.x = -0.46;
@@ -427,7 +427,7 @@ export class TramInterior {
     const needleGeom = new THREE.BoxGeometry(0.007, 0.056, 0.006);
     needleGeom.translate(0, 0.023, 0);
     this.modernNeedle = new THREE.Mesh(needleGeom, needleMat);
-    this.modernNeedle.position.set(0.2, 2.06, frontZ + 0.344);
+    this.modernNeedle.position.set(0.7, 2.11, frontZ + 0.374);
     this.modernNeedle.rotation.order = 'YXZ';
     this.modernNeedle.rotation.y = Math.PI;
     this.modernNeedle.rotation.x = -0.46;
@@ -443,8 +443,8 @@ export class TramInterior {
       metalness: 0.45,
     });
     const shroudGeom = mergeList([
-      makeBox(0.36, 0.2, 0.05, 0.21, 2.08, frontZ + 0.42, -0.44),
-      makeBox(0.36, 0.2, 0.05, -0.17, 2.08, frontZ + 0.42, -0.44),
+      makeBox(0.36, 0.2, 0.05, 0.7, 2.12, frontZ + 0.44, -0.44),
+      makeBox(0.36, 0.2, 0.05, -0.58, 2.12, frontZ + 0.44, -0.44),
     ]);
     this.digitalGroup.add(new THREE.Mesh(shroudGeom, shroudMat));
 
@@ -459,13 +459,13 @@ export class TramInterior {
     const screenGeom = new THREE.PlaneGeometry(0.32, 0.17);
 
     const leftScreen = new THREE.Mesh(screenGeom, leftMat);
-    leftScreen.position.set(0.21, 2.085, frontZ + 0.39);
+    leftScreen.position.set(0.7, 2.125, frontZ + 0.41);
     leftScreen.rotation.order = 'YXZ';
     leftScreen.rotation.y = Math.PI;
     leftScreen.rotation.x = -0.44;
 
     const rightScreen = new THREE.Mesh(screenGeom, rightMat);
-    rightScreen.position.set(-0.17, 2.085, frontZ + 0.39);
+    rightScreen.position.set(-0.58, 2.125, frontZ + 0.41);
     rightScreen.rotation.order = 'YXZ';
     rightScreen.rotation.y = Math.PI;
     rightScreen.rotation.x = -0.44;
