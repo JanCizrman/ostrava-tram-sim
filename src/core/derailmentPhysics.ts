@@ -79,8 +79,9 @@ export function startDerailment(
   const bodies: DerailBody[] = sections.map((sec, idx) => {
     const fwdX = Math.sin(sec.heading);
     const fwdZ = Math.cos(sec.heading);
-    const rightX = Math.cos(sec.heading);
-    const rightZ = -Math.sin(sec.heading);
+    // Local +X vector (cos h, -sin h) points left in travel direction (consistent with u > 0)
+    const leftX = Math.cos(sec.heading);
+    const leftZ = -Math.sin(sec.heading);
 
     let vx = fwdX * absSpeed;
     let vz = fwdZ * absSpeed;
@@ -92,8 +93,8 @@ export function startDerailment(
         ((absSpeed * absSpeed) / safeRadius) * cfg.centrifugalGain
       );
       const outwardSign = -curveCenterSide;
-      vx += rightX * outwardSign * lateralMag;
-      vz += rightZ * outwardSign * lateralMag;
+      vx += leftX * outwardSign * lateralMag;
+      vz += leftZ * outwardSign * lateralMag;
       omega = outwardSign * Math.min(0.9, (absSpeed / safeRadius) * 0.6);
     }
 

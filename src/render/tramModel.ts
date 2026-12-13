@@ -10,6 +10,7 @@ import {
   type TramModelId,
   type UpcomingTramSignal,
 } from '../core/index.ts';
+import { TramInterior } from './tramInterior.ts';
 
 export interface CabInstrumentState {
   readonly speedKmh: number;
@@ -17,6 +18,7 @@ export interface CabInstrumentState {
   readonly overspeed: boolean;
   readonly doorPhase: DoorPhase;
   readonly controller: number;
+  readonly notchIndex?: number;
   readonly magneticBrakeActive: boolean;
   readonly braking?: boolean;
   readonly switchAhead?: boolean;
@@ -60,6 +62,22 @@ function makeTransformedBox(
   return g;
 }
 
+function makeTransformedPlane(
+  w: number,
+  h: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0
+): THREE.BufferGeometry {
+  const g = new THREE.PlaneGeometry(w, h);
+  if (rx !== 0) g.rotateX(rx);
+  if (ry !== 0) g.rotateY(ry);
+  g.translate(x, y, z);
+  return g;
+}
+
 function mergeBatch(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const merged = mergeGeometries(geoms, false);
   for (const g of geoms) g.dispose();
@@ -75,11 +93,13 @@ function mergeBatch(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry {
  */
 export class StadlerTangoNF2 {
   readonly root = new THREE.Group();
+  readonly interior: TramInterior;
   private readonly frontSection = new THREE.Group();
   private readonly rearSection = new THREE.Group();
   private readonly jointSection = new THREE.Group();
   private readonly frontWindshield: THREE.Mesh;
   private readonly frontGlassMat: THREE.MeshPhysicalMaterial;
+  private readonly seatMat: THREE.MeshStandardMaterial;
   private readonly doorBatches: SectionDoorBatch[] = [];
   private readonly doorSignalLedMat: THREE.MeshStandardMaterial;
   private readonly bodyMat: THREE.MeshPhysicalMaterial;
@@ -91,7 +111,11 @@ export class StadlerTangoNF2 {
   private readonly interiorPassengerInsts: {
     readonly inst: THREE.InstancedMesh;
     readonly slots: readonly { x: number; y: number; z: number; seated: boolean; color: number }[];
+    readonly seatedCount: number;
   }[] = [];
+  private standingPassengersHidden = false;
+  private lastPassengerCount = 0;
+  private lastPassengerCapacity = 100;
   private doorOpenProgress = 0;
   private doorBlinkTimer = 0;
 
@@ -114,8 +138,6 @@ export class StadlerTangoNF2 {
   private cabLeverPivot: THREE.Group | null = null;
   private wiperLeftPivot: THREE.Group | null = null;
   private wiperRightPivot: THREE.Group | null = null;
-  private wiperPhase = 0;
-  private wipersActive = false;
 
   private cabLampDoorsMat: THREE.MeshStandardMaterial | null = null;
   private cabLampSwitchMat: THREE.MeshStandardMaterial | null = null;
@@ -310,6 +332,7 @@ export class StadlerTangoNF2 {
       roughness: 0.65,
       metalness: 0.08,
     });
+    this.seatMat = interiorSeatMat;
     const interiorPaxMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.78,
@@ -400,7 +423,36 @@ export class StadlerTangoNF2 {
         entry.geoms.push(geom);
       };
 
-      pushStatic(interiorRecessMat, makeTransformedBox(1.78, 2.02, length - 0.04, 0, 1.56, 0));
+      // Inward-facing walkable interior shell (floor, ceiling, side panels split at door openings)
+      pushStatic(
+        interiorRecessMat,
+        makeTransformedPlane(2.26, length - 0.06, 0, 0.59, 0, -Math.PI * 0.5, 0)
+      );
+      pushStatic(
+        interiorRecessMat,
+        makeTransformedPlane(2.26, length - 0.06, 0, 2.74, 0, Math.PI * 0.5, 0)
+      );
+      const wallSegments: readonly { zCenter: number; len: number }[] = [
+        { zCenter: -4.225, len: 2.25 },
+        { zCenter: -0.1, len: 3.2 },
+        { zCenter: 4.125, len: 2.45 },
+      ];
+      for (const seg of wallSegments) {
+        for (const side of [-1, 1] as const) {
+          pushStatic(
+            interiorRecessMat,
+            makeTransformedPlane(
+              seg.len,
+              2.15,
+              side * 1.17,
+              1.66,
+              seg.zCenter,
+              0,
+              side === 1 ? -Math.PI * 0.5 : Math.PI * 0.5
+            )
+          );
+        }
+      }
       pushStatic(dpoTurquoise, makeTransformedBox(width, 0.08, length, 0, 0.545, 0), true);
       pushStatic(upperBodyMat, makeTransformedBox(width, 0.51, length, 0, 2.8, 0), true);
 
@@ -413,10 +465,12 @@ export class StadlerTangoNF2 {
       sec.add(stripeMesh);
       this.accentStripeMeshes.push(stripeMesh);
 
-      pushStatic(
-        this.interiorGlowMat,
-        makeTransformedBox(width + 0.03, 0.24, length - 0.15, 0, 2.67, 0)
-      );
+      for (const side of [-1, 1] as const) {
+        pushStatic(
+          this.interiorGlowMat,
+          makeTransformedBox(0.06, 0.24, length - 0.15, side * (width * 0.5 - 0.015), 2.67, 0)
+        );
+      }
 
       const pierSegments: readonly { zCenter: number; len: number }[] = [
         { zCenter: -4.225, len: 2.35 },
@@ -424,11 +478,24 @@ export class StadlerTangoNF2 {
         { zCenter: 4.125, len: 2.55 },
       ];
       for (const pier of pierSegments) {
-        pushStatic(dpoTurquoise, makeTransformedBox(width, 1.98, pier.len, 0, 1.56, pier.zCenter), true);
-        pushStatic(
-          this.interiorGlowMat,
-          makeTransformedBox(width + 0.03, 0.86, Math.max(0.2, pier.len - 0.08), 0, 2.13, pier.zCenter)
-        );
+        for (const side of [-1, 1] as const) {
+          pushStatic(
+            dpoTurquoise,
+            makeTransformedBox(0.12, 1.98, pier.len, side * (width * 0.5 - 0.06), 1.56, pier.zCenter),
+            true
+          );
+          pushStatic(
+            this.interiorGlowMat,
+            makeTransformedBox(
+              0.06,
+              0.86,
+              Math.max(0.2, pier.len - 0.08),
+              side * (width * 0.5 - 0.015),
+              2.13,
+              pier.zCenter
+            )
+          );
+        }
       }
 
       pushStatic(roofWhite, makeTransformedBox(width - 0.12, 0.18, length - 0.1, 0, 3.12, 0), true);
@@ -677,14 +744,15 @@ export class StadlerTangoNF2 {
         }
       }
 
-      // Grab poles + overhead ceiling warm light strips
+      // Grab poles + overhead ceiling warm light strips (standing passengers placed beside poles, outside |x|<=0.45 aisle)
+      const standingSlots: { x: number; y: number; z: number; seated: boolean; color: number }[] = [];
       for (const z of [-3.5, -1.2, 0.9, 3.2]) {
         for (const side of [-1, 1]) {
           pushStatic(safetyYellowMat, makeTransformedBox(0.036, 1.95, 0.036, side * 0.56, 1.68, z));
         }
-        if (paxSlots.length < 22) {
-          paxSlots.push({
-            x: ((slotSeed % 2 === 0 ? 1 : -1) * 0.24),
+        if (paxSlots.length + standingSlots.length < 22) {
+          standingSlots.push({
+            x: (slotSeed % 2 === 0 ? 1 : -1) * 0.64,
             y: 0.74,
             z: z + 0.22,
             seated: false,
@@ -692,6 +760,8 @@ export class StadlerTangoNF2 {
           });
         }
       }
+      const seatedCount = paxSlots.length;
+      paxSlots.push(...standingSlots);
       pushStatic(this.interiorGlowMat, makeTransformedBox(0.28, 0.04, 7.6, 0, 2.86, -0.4));
 
       const paxInst = new THREE.InstancedMesh(passengerBodyGeom, interiorPaxMat, paxSlots.length);
@@ -712,7 +782,7 @@ export class StadlerTangoNF2 {
       if (paxInst.instanceColor) paxInst.instanceColor.needsUpdate = true;
       paxInst.count = 0;
       sec.add(paxInst);
-      this.interiorPassengerInsts.push({ inst: paxInst, slots: paxSlots });
+      this.interiorPassengerInsts.push({ inst: paxInst, slots: paxSlots, seatedCount });
 
       // Emit one merged Mesh per material in this section
       for (const [mat, batch] of batches.entries()) {
@@ -775,11 +845,18 @@ export class StadlerTangoNF2 {
     this.frontSection.add(this.sandDustPoints);
     this.spotLight.target = this.spotTarget;
 
-    const bellows = new THREE.Mesh(new THREE.BoxGeometry(2.15, 2.45, 1.8), darkMask);
-    bellows.position.set(0, 1.82, 0);
+    // Hollow walkable articulated bellows tunnel (outer box shell + inward walls merged into 1 mesh)
+    const bellowsGeom = mergeBatch([
+      makeTransformedBox(0.12, 2.45, 1.8, -1.02, 1.82, 0),
+      makeTransformedBox(0.12, 2.45, 1.8, 1.02, 1.82, 0),
+      makeTransformedBox(2.15, 0.14, 1.8, 0, 0.62, 0),
+      makeTransformedBox(2.15, 0.18, 1.8, 0, 2.95, 0),
+    ]);
+    const bellows = new THREE.Mesh(bellowsGeom, darkMask);
     bellows.castShadow = true;
     this.jointSection.add(bellows);
 
+    this.interior = new TramInterior(this.frontSection, this.rearSection, this.seatMat);
     this.root.add(this.frontSection, this.rearSection, this.jointSection);
 
     this.setDoorsOpen(false);
@@ -811,31 +888,21 @@ export class StadlerTangoNF2 {
     return this.christmasEnabled;
   }
 
-  setWipersActive(active: boolean): void {
-    this.wipersActive = active;
+  setWipersActive(_active: boolean): void {
+    // Compatibility no-op; wipers are now driven explicitly via setWiperAngle01
+  }
+
+  setWiperAngle01(angle01: number): void {
+    const clamped = Math.max(0, Math.min(1, angle01));
+    const angle = -0.95 + clamped * 1.25;
+    if (this.wiperLeftPivot) this.wiperLeftPivot.rotation.z = angle;
+    if (this.wiperRightPivot) this.wiperRightPivot.rotation.z = angle;
   }
 
   updateEffects(dt: number, braking: boolean): void {
     const clampedDt = Math.max(0, Math.min(0.1, dt));
 
     this.taillightMat.emissiveIntensity = braking ? 2.8 : 1.25;
-
-    if (this.wipersActive) {
-      this.wiperPhase = (this.wiperPhase + clampedDt * 3.4) % (Math.PI * 2);
-      const sweep = Math.sin(this.wiperPhase) * 0.68 - 0.15;
-      if (this.wiperLeftPivot) this.wiperLeftPivot.rotation.z = sweep;
-      if (this.wiperRightPivot) this.wiperRightPivot.rotation.z = sweep;
-    } else {
-      const restAngle = -0.95;
-      if (this.wiperLeftPivot) {
-        this.wiperLeftPivot.rotation.z +=
-          (restAngle - this.wiperLeftPivot.rotation.z) * Math.min(1, clampedDt * 6);
-      }
-      if (this.wiperRightPivot) {
-        this.wiperRightPivot.rotation.z +=
-          (restAngle - this.wiperRightPivot.rotation.z) * Math.min(1, clampedDt * 6);
-      }
-    }
 
     if (this.christmasEnabled && this.christmasLights.length > 0) {
       this.christmasTime += clampedDt;
@@ -913,7 +980,8 @@ export class StadlerTangoNF2 {
 
   updateCabInstruments(state: CabInstrumentState, force = false): void {
     if (this.cabLeverPivot) {
-      this.cabLeverPivot.rotation.x = state.controller * 0.44;
+      this.cabLeverPivot.rotation.x =
+        state.notchIndex !== undefined ? (state.notchIndex / 4) * 0.5 : state.controller * 0.44;
     }
 
     if (this.cabLampDoorsMat) {
@@ -1311,13 +1379,22 @@ export class StadlerTangoNF2 {
     }
   }
 
+  setStandingPassengersHidden(hidden: boolean): void {
+    if (this.standingPassengersHidden === hidden) return;
+    this.standingPassengersHidden = hidden;
+    this.updateInteriorOccupancy(this.lastPassengerCount, this.lastPassengerCapacity);
+  }
+
   updateInteriorOccupancy(passengerCount: number, capacity: number): void {
+    this.lastPassengerCount = passengerCount;
+    this.lastPassengerCapacity = capacity;
     const ratio = Math.max(0, Math.min(1, passengerCount / Math.max(1, capacity)));
     for (const batch of this.interiorPassengerInsts) {
+      const maxCount = this.standingPassengersHidden ? batch.seatedCount : batch.slots.length;
       const target =
         passengerCount <= 0
           ? 0
-          : Math.max(1, Math.min(batch.slots.length, Math.round(ratio * batch.slots.length)));
+          : Math.max(1, Math.min(maxCount, Math.round(ratio * maxCount)));
       if (batch.inst.count !== target) {
         batch.inst.count = target;
       }
@@ -1327,6 +1404,7 @@ export class StadlerTangoNF2 {
   setTramProfile(modelId: TramModelId): void {
     const profile = getTramDriveProfile(modelId);
     this.cabStyle = profile.cabStyle;
+    this.interior.setCabStyle(profile.cabStyle);
     const { livery } = profile;
     this.bodyMat.color.setHex(livery.bodyHex);
     this.upperBodyMat.color.setHex(livery.upperHex);

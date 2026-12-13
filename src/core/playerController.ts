@@ -3,7 +3,8 @@ import type { ArticulatedPose, Pose2D } from './tramPhysics.ts';
 /**
  * Converts tram-local coordinates `(v, u)` into 2D world `(x, z)` coordinates.
  * `v` runs longitudinally from the articulated joint (`v > 0` toward front cab,
- * `v < 0` toward rear section). `u` runs laterally (`u > 0` toward right side).
+ * `v < 0` toward rear section). `u` runs along local `+X` (`u > 0` = left side
+ * when facing forward, `u < 0` = right/curb side).
  */
 export function tramLocalToWorld(
   pose: ArticulatedPose,

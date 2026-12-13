@@ -22,6 +22,8 @@ export class TramCameraController {
   private cabYawOffset = 0;
   private cabPitchOffset = 0;
   private cabDragging = false;
+  private cabIdleSinceDragSec = 0;
+  private externalControl = false;
   private dragLastX = 0;
   private dragLastY = 0;
 
@@ -49,23 +51,32 @@ export class TramCameraController {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     domElement.addEventListener('dblclick', this.onDoubleClick);
+    domElement.addEventListener('contextmenu', this.onContextMenu);
   }
 
+  private readonly onContextMenu = (ev: MouseEvent): void => {
+    if (this.mode === 'cab' || this.externalControl) {
+      ev.preventDefault();
+    }
+  };
+
   private readonly onPointerDown = (ev: PointerEvent): void => {
-    if (this.mode !== 'cab' || ev.button !== 0) return;
+    if (this.externalControl || this.mode !== 'cab' || (ev.button !== 0 && ev.button !== 2)) return;
     this.cabDragging = true;
+    this.cabIdleSinceDragSec = 0;
     this.dragLastX = ev.clientX;
     this.dragLastY = ev.clientY;
   };
 
   private readonly onPointerMove = (ev: PointerEvent): void => {
-    if (!this.cabDragging || this.mode !== 'cab') return;
+    if (!this.cabDragging || this.mode !== 'cab' || this.externalControl) return;
     const dx = ev.clientX - this.dragLastX;
     const dy = ev.clientY - this.dragLastY;
     this.dragLastX = ev.clientX;
     this.dragLastY = ev.clientY;
-    this.cabYawOffset = Math.max(-1.3, Math.min(1.3, this.cabYawOffset - dx * 0.0045));
-    this.cabPitchOffset = Math.max(-0.42, Math.min(0.42, this.cabPitchOffset - dy * 0.0038));
+    this.cabIdleSinceDragSec = 0;
+    this.cabYawOffset = Math.max(-1.75, Math.min(1.75, this.cabYawOffset - dx * 0.0045));
+    this.cabPitchOffset = Math.max(-0.42, Math.min(0.6, this.cabPitchOffset - dy * 0.0038));
   };
 
   private readonly onPointerUp = (): void => {
@@ -76,8 +87,19 @@ export class TramCameraController {
     if (this.mode === 'cab') {
       this.cabYawOffset = 0;
       this.cabPitchOffset = 0;
+      this.cabIdleSinceDragSec = 0;
     }
   };
+
+  setExternalControl(active: boolean): void {
+    this.externalControl = active;
+    this.cabDragging = false;
+    this.orbit.enabled = !active && this.mode === 'free';
+  }
+
+  isExternalControl(): boolean {
+    return this.externalControl;
+  }
 
   triggerShake(intensity: number, durationSec: number): void {
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
@@ -171,6 +193,24 @@ export class TramCameraController {
     const speedMs = motion?.speedMs ?? 0;
     const accelMs2 = motion?.accelMs2 ?? 0;
     const inSwitch = motion?.inSwitchZone ?? false;
+
+    if (this.externalControl) {
+      if (this.shakeTimeRemainingSec > 0) {
+        this.shakeTimeRemainingSec = Math.max(0, this.shakeTimeRemainingSec - dt);
+        if (this.shakeTimeRemainingSec === 0) this.shakeIntensity = 0;
+      }
+      this.lastAnchor.set(anchorX, anchorY, anchorZ);
+      return;
+    }
+
+    if (this.mode === 'cab' && !this.cabDragging) {
+      this.cabIdleSinceDragSec += dt;
+      if (this.cabIdleSinceDragSec >= 1.5) {
+        const recenter = Math.min(1, dt * 1.8);
+        this.cabYawOffset += (0 - this.cabYawOffset) * recenter;
+        this.cabPitchOffset += (0 - this.cabPitchOffset) * recenter;
+      }
+    }
 
     // Smoothly track tram direction for chase camera
     const chaseLerp = Math.min(1, dt * 4.5);
@@ -272,6 +312,7 @@ export class TramCameraController {
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);
     this.domElement.removeEventListener('dblclick', this.onDoubleClick);
+    this.domElement.removeEventListener('contextmenu', this.onContextMenu);
     this.orbit.dispose();
   }
 }

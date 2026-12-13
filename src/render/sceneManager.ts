@@ -40,6 +40,7 @@ import {
   resolveDpoLineShift,
   saveGameData,
   stepControllerNotch,
+  stepGlassDrops,
   stepWipers,
   type ArticulatedPose,
   type AtmosphereId,
@@ -195,6 +196,7 @@ export class OstravaSceneManager {
   private derailStartPosition: NetworkTramPosition | null = null;
   private activeDerailCause = '';
   private readonly wiperState: WiperState = createWiperState('off');
+  private dropsCoverage = 0;
   private readonly sideMirror: SideMirrorRenderer;
   private slowZoneActive = false;
   private hazardWarningActive = false;
@@ -371,6 +373,7 @@ export class OstravaSceneManager {
       this.renderer.domElement,
       window.innerWidth / Math.max(1, window.innerHeight)
     );
+    this.tram.interior.setDetailVisible(this.cameraController.getMode() === 'cab');
     this.derailCtl = new DerailmentController(this.scene, this.tram, this.cameraController);
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
@@ -1167,7 +1170,10 @@ export class OstravaSceneManager {
 
     setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
     this.tram.setNightLightingFactor(preset.nightFactor);
-    this.tram.setWipersActive(preset.wipersActive);
+    if (preset.precipitation !== 'none' && this.wiperState.mode === 'off') {
+      this.wiperState.mode = 'interval';
+      this.wiperState.pauseSec = 0;
+    }
     this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
     this.landmarks?.setNightFactor(preset.nightFactor);
     const gfx = getGraphicsPreset(this.graphicsPreset);
@@ -1331,6 +1337,7 @@ export class OstravaSceneManager {
     this.audio.unlock();
     const mode = this.cameraController.toggleMode();
     this.tram.setCabViewVisibility(mode === 'cab');
+    this.tram.interior.setDetailVisible(mode === 'cab');
   }
 
   private toggleSideMirror(): void {
@@ -1879,7 +1886,13 @@ export class OstravaSceneManager {
       this.tram.updateFromPose(pose);
     }
     const wiperStep = stepWipers(this.wiperState, dt);
-    this.tram.setWipersActive(this.wiperState.mode !== 'off' || wiperStep.angle01 > 0.01);
+    this.tram.setWiperAngle01(wiperStep.angle01);
+    this.dropsCoverage = stepGlassDrops(
+      this.dropsCoverage,
+      atmPreset.precipitation,
+      wiperStep.sweepCompleted,
+      dt
+    );
     this.tram.updateEffects(
       dt,
       this.tramState.braking || this.tramState.magneticBrakeActive || this.tramState.controller < -0.05
@@ -2277,6 +2290,7 @@ export class OstravaSceneManager {
       overspeed: this.tramState.overspeed,
       doorPhase: tt.doorPhase,
       controller: this.tramState.controller,
+      notchIndex: this.controllerNotchIndex,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
       braking: this.tramState.braking,
       switchAhead: Boolean(upcomingSwitch && upcomingSwitch.distanceMeters < 65),
@@ -2287,6 +2301,18 @@ export class OstravaSceneManager {
       blinkerPhaseOn,
       nextStopName: tt.nextScheduledStopName ?? stopName,
       upcomingSignal,
+    });
+    this.tram.interior.update(dt, {
+      notchIndex: this.controllerNotchIndex,
+      emergency: this.controls.emergencyBrake,
+      speedKmh,
+      limitKmh: this.tramState.speedLimitKmh,
+      doorsOpen: tt.doorsOpen,
+      lineNumber: this.activeLineNumber,
+      destination: this.activeBuseDestination,
+      nextStop: tt.nextScheduledStopName ?? stopName,
+      dropsCoverage01: this.dropsCoverage,
+      cabDoorOpen01: 0,
     });
 
     this.minimap.update({
@@ -2508,6 +2534,7 @@ export class OstravaSceneManager {
     this.pantographSparks.dispose();
     this.sandParticles.dispose();
     this.derailCtl.dispose();
+    this.tram.interior.dispose();
     this.weatherParticles.dispose();
     this.envManager.dispose();
     this.postProcessing.dispose();
