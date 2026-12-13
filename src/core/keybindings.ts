@@ -247,6 +247,14 @@ export function createDefaultKeyBindings(): KeyBindingMap {
   return { ...DEFAULT_KEY_BINDINGS };
 }
 
+/**
+ * Emergency magnetic track brake responds strictly to the bound emergencyBrake key
+ * (Space by default), never to Shift.
+ */
+export function isEmergencyBrakeKey(code: string, bindings: KeyBindingMap): boolean {
+  return code.length > 0 && code === bindings.emergencyBrake;
+}
+
 export function formatKeyCodeLabel(code: string): string {
   if (!code) return '—';
   if (code === 'Space') return 'Mezerník';

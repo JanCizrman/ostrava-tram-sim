@@ -238,7 +238,7 @@ function generateBallastSet(aniso: number): PbrTextureSet {
     hctx.fill();
   }
 
-  const normal = buildNormalCanvasFromHeight(height, 3.0);
+  const normal = buildNormalCanvasFromHeight(height, 1.35);
   const rough = buildRoughnessCanvasFromHeight(height, 0.94, 0.14);
   return {
     map: wrapTexture(albedo, 1, 1, true, aniso),
@@ -317,7 +317,7 @@ function generateGrassSet(aniso: number, snow: boolean): PbrTextureSet {
     } else {
       const g = 74 + Math.floor(rand() * 38);
       const warmShift = Math.floor((rand() - 0.4) * 14);
-      actx.fillStyle = `rgba(${g - 16 + warmShift},${g},${g - 24},0.16)`;
+      actx.fillStyle = `rgba(${g - 16 + warmShift},${g},${g - 24},0.08)`;
     }
     drawWrappedCircle(actx, size, x, y, rad);
   }
@@ -340,7 +340,7 @@ function generateGrassSet(aniso: number, snow: boolean): PbrTextureSet {
     hctx.fillRect(x, y, 2, 3);
   }
 
-  const normal = buildNormalCanvasFromHeight(height, snow ? 0.95 : 1.5);
+  const normal = buildNormalCanvasFromHeight(height, snow ? 0.65 : 0.55);
   const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.74 : 0.93, 0.14);
   const rep = snow ? 120 : 150;
   return {

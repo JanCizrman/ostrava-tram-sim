@@ -40,6 +40,7 @@ import {
   getMissionById,
   getTramDriveProfile,
   interpolateAtmosphereByClock,
+  isEmergencyBrakeKey,
   isNewLineRecord,
   isTramUnlocked,
   loadKeyBindings,
@@ -371,8 +372,8 @@ export class OstravaSceneManager {
     this.sunLight.position.set(120, 185, 95);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.045;
     this.sunLight.shadow.camera.near = 15;
     this.sunLight.shadow.camera.far = 480;
     const d = 45;
@@ -394,7 +395,7 @@ export class OstravaSceneManager {
       color: 0xffffff,
       map: texLib.grass.map,
       normalMap: texLib.grass.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.22, 0.22),
       roughnessMap: texLib.grass.roughnessMap,
       roughness: 0.94,
       metalness: 0.0,
@@ -1317,6 +1318,7 @@ export class OstravaSceneManager {
     this.hemiLight.intensity = preset.hemiIntensity;
     this.sunLight.color.setHex(preset.sunHex);
     this.sunLight.intensity = preset.sunIntensity;
+    this.sunLight.castShadow = preset.nightFactor < 0.65;
     this.renderer.toneMappingExposure = preset.exposure;
 
     if (rebuildEnv) {
@@ -1965,10 +1967,7 @@ export class OstravaSceneManager {
       return;
     }
 
-    if (
-      ev.code === kb.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
-    ) {
+    if (isEmergencyBrakeKey(ev.code, kb)) {
       ev.preventDefault();
       this.setEmergencyBrake(true);
       return;
@@ -2042,10 +2041,7 @@ export class OstravaSceneManager {
     if (this.onFoot.isActive()) {
       this.onFoot.handleKeyUp(ev, this.keyBindings);
     }
-    if (
-      ev.code === this.keyBindings.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
-    ) {
+    if (isEmergencyBrakeKey(ev.code, this.keyBindings)) {
       this.setEmergencyBrake(false);
     }
     if (ev.code === this.keyBindings.activateSand) {
@@ -2201,10 +2197,14 @@ export class OstravaSceneManager {
       dt,
       this.tramState.braking || this.tramState.magneticBrakeActive || this.tramState.controller < -0.05
     );
+    const hasSand = (this.tramState.sandLevel01 ?? 1) > 0.001;
     const sandVisualActive =
       !dtPaused &&
       !this.derailCtl.isActive() &&
-      (sandingRequested || Boolean(this.tramState.sandingActive) || this.tramState.magneticBrakeActive);
+      hasSand &&
+      (sandingRequested ||
+        Boolean(this.tramState.sandingActive) ||
+        (this.tramState.magneticBrakeActive && Math.abs(this.tramState.speed) > 0.25));
     if (sandVisualActive) {
       this.gameplaySession.onSandUsed(atmPreset.isSlippery);
     }
@@ -2519,7 +2519,10 @@ export class OstravaSceneManager {
         curveRadiusMeters: Infinity,
       });
     } else {
-      this.audio.setSandHissActive(Boolean(this.tramState.sandingActive));
+      this.audio.setSandHissActive(
+        Boolean(this.tramState.sandingActive),
+        Boolean(this.tramState.magneticBrakeActive)
+      );
       this.audio.setWheelSlipActive(Boolean(this.tramState.wheelSlipActive));
       this.audio.updateCityAmbient({
         doorsOpen: tt.doorsOpen,

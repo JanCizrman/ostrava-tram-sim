@@ -141,6 +141,11 @@ export class TramAudioEngine {
   private squealOsc: OscillatorNode | null = null;
   private squealGain: GainNode | null = null;
   private sandGain: GainNode | null = null;
+  private magScrapeGain: GainNode | null = null;
+  private magScrapeFilter: BiquadFilterNode | null = null;
+  private magScrapeLfo: OscillatorNode | null = null;
+  private sandGainTarget = 0;
+  private magScrapeGainTarget = 0;
   private slipOsc: OscillatorNode | null = null;
   private slipGain: GainNode | null = null;
   private sirenOsc: OscillatorNode | null = null;
@@ -360,7 +365,7 @@ export class TramAudioEngine {
     this.squealOsc = squealOsc;
     this.squealGain = squealGain;
 
-    // 4. Continuous sand hiss loop
+    // 4. Continuous pneumatic sand spray hiss loop (strictly high-frequency 2.6-6 kHz)
     if (this.noiseBuffer) {
       const sandSrc = ctx.createBufferSource();
       sandSrc.buffer = this.noiseBuffer;
@@ -368,16 +373,63 @@ export class TramAudioEngine {
 
       const sandFilter = ctx.createBiquadFilter();
       sandFilter.type = 'highpass';
-      sandFilter.frequency.value = 1800;
+      sandFilter.frequency.value = 2600;
+
+      const sandPeak = ctx.createBiquadFilter();
+      sandPeak.type = 'peaking';
+      sandPeak.frequency.value = 4200;
+      sandPeak.Q.value = 1.4;
+      sandPeak.gain.value = 4.5;
 
       const sandGain = ctx.createGain();
       sandGain.gain.value = 0;
 
       sandSrc.connect(sandFilter);
-      sandFilter.connect(sandGain);
+      sandFilter.connect(sandPeak);
+      sandPeak.connect(sandGain);
       sandGain.connect(master);
       sandSrc.start();
       this.sandGain = sandGain;
+    }
+
+    // 4b. Continuous electromagnetic rail-brake steel grind/screech (420-1380 Hz modulated resonance)
+    if (this.noiseBuffer) {
+      const magSrc = ctx.createBufferSource();
+      magSrc.buffer = this.noiseBuffer;
+      magSrc.loop = true;
+
+      const magFilter = ctx.createBiquadFilter();
+      magFilter.type = 'bandpass';
+      magFilter.frequency.value = 680;
+      magFilter.Q.value = 4.2;
+
+      const magRes = ctx.createBiquadFilter();
+      magRes.type = 'peaking';
+      magRes.frequency.value = 880;
+      magRes.Q.value = 5.0;
+      magRes.gain.value = 6.0;
+
+      const magLfo = ctx.createOscillator();
+      magLfo.type = 'triangle';
+      magLfo.frequency.value = 28;
+      const magLfoGain = ctx.createGain();
+      magLfoGain.gain.value = 140;
+      magLfo.connect(magLfoGain);
+      magLfoGain.connect(magFilter.frequency);
+      magLfo.start();
+
+      const magGain = ctx.createGain();
+      magGain.gain.value = 0;
+
+      magSrc.connect(magFilter);
+      magFilter.connect(magRes);
+      magRes.connect(magGain);
+      magGain.connect(master);
+      magSrc.start();
+
+      this.magScrapeFilter = magFilter;
+      this.magScrapeGain = magGain;
+      this.magScrapeLfo = magLfo;
     }
 
     // 5. Wheel slip chatter oscillator
@@ -625,7 +677,7 @@ export class TramAudioEngine {
   }
 
   /**
-   * Sharp electromagnetic metallic rail-clamp clank on magnetic track brake activation.
+   * Deep electromagnetic thump/slam + crisp metallic rail-clamp click on magnetic track brake activation.
    */
   playMagneticBrakeClamp(): void {
     if (this.disposed || this.muted) return;
@@ -636,19 +688,36 @@ export class TramAudioEngine {
 
     try {
       const now = ctx.currentTime;
-      for (const freq of [140, 520, 1280]) {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(freq, now);
-        osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.14);
-        gain.gain.setValueAtTime(0.24, now);
-        gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.15);
-        osc.connect(gain);
-        gain.connect(master);
-        osc.start(now);
-        osc.stop(now + 0.16);
-      }
+      // Low-frequency electromagnet slam onto rail head (115 Hz -> 62 Hz)
+      const thumpOsc = ctx.createOscillator();
+      const thumpGain = ctx.createGain();
+      thumpOsc.type = 'triangle';
+      thumpOsc.frequency.setValueAtTime(115, now);
+      thumpOsc.frequency.exponentialRampToValueAtTime(62, now + 0.14);
+      thumpGain.gain.setValueAtTime(0.42, now);
+      thumpGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.17);
+      thumpOsc.connect(thumpGain);
+      thumpGain.connect(master);
+      thumpOsc.start(now);
+      thumpOsc.stop(now + 0.18);
+
+      // Sharp metallic rail-shoe impact click (~900 Hz)
+      const clickOsc = ctx.createOscillator();
+      const clickFilter = ctx.createBiquadFilter();
+      const clickGain = ctx.createGain();
+      clickOsc.type = 'square';
+      clickOsc.frequency.setValueAtTime(900, now);
+      clickOsc.frequency.exponentialRampToValueAtTime(480, now + 0.07);
+      clickFilter.type = 'bandpass';
+      clickFilter.frequency.value = 920;
+      clickFilter.Q.value = 2.4;
+      clickGain.gain.setValueAtTime(0.24, now);
+      clickGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.085);
+      clickOsc.connect(clickFilter);
+      clickFilter.connect(clickGain);
+      clickGain.connect(master);
+      clickOsc.start(now);
+      clickOsc.stop(now + 0.09);
     } catch {
       // Ignore Web Audio errors
     }
@@ -680,14 +749,51 @@ export class TramAudioEngine {
     }
   }
 
-  setSandHissActive(active: boolean): void {
+  setSandHissActive(active: boolean, reducedBackground = false): void {
+    const target = !this.muted && active ? (reducedBackground ? 0.045 : 0.18) : 0;
+    this.sandGainTarget = target;
     if (!this.ctx || !this.sandGain || this.ctx.state !== 'running') return;
     try {
-      const target = !this.muted && active ? 0.16 : 0;
       this.sandGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.04);
     } catch {
       // Ignore Web Audio errors
     }
+  }
+
+  setMagneticBrakeScrape(active: boolean, speedMs: number): void {
+    const absSpeed = Math.abs(speedMs);
+    const activeScraping = !this.muted && active && absSpeed > 0.15;
+    const target = activeScraping ? Math.min(0.34, 0.14 + absSpeed * 0.018) : 0;
+    this.magScrapeGainTarget = target;
+    if (!this.ctx || !this.magScrapeGain || !this.magScrapeFilter || this.ctx.state !== 'running') {
+      return;
+    }
+    try {
+      const now = this.ctx.currentTime;
+      if (activeScraping) {
+        const centerHz = Math.min(1380, 420 + absSpeed * 65);
+        this.magScrapeFilter.frequency.setTargetAtTime(centerHz, now, 0.04);
+      }
+      this.magScrapeGain.gain.setTargetAtTime(target, now, 0.04);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  getAudioChannelDebugState(): {
+    sandHighpassHz: number;
+    magBandpassMinHz: number;
+    magBandpassMaxHz: number;
+    sandGainTarget: number;
+    magScrapeGainTarget: number;
+  } {
+    return {
+      sandHighpassHz: 2600,
+      magBandpassMinHz: 420,
+      magBandpassMaxHz: 1380,
+      sandGainTarget: this.sandGainTarget,
+      magScrapeGainTarget: this.magScrapeGainTarget,
+    };
   }
 
   setWheelSlipActive(active: boolean): void {
@@ -1143,6 +1249,9 @@ export class TramAudioEngine {
         this.squealGain.gain.setTargetAtTime(squealTarget, now, 0.08);
       }
 
+      // Magnetic rail-brake scrape modulated by speed (stops when stationary)
+      this.setMagneticBrakeScrape(params.magneticBrake, params.speedMs);
+
       // Rail joint & switch clacking
       if (absSpeed > 0.35 && params.dt > 0) {
         this.wheelDistAccum += absSpeed * Math.min(0.1, params.dt);
@@ -1165,6 +1274,7 @@ export class TramAudioEngine {
       this.tractionOscA?.stop();
       this.tractionOscB?.stop();
       this.squealOsc?.stop();
+      this.magScrapeLfo?.stop();
       this.slipOsc?.stop();
       this.sirenOsc?.stop();
       if (this.ctx) {

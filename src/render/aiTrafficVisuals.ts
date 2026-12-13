@@ -127,8 +127,8 @@ export class AiTrafficVisualManager {
     });
     this.brakeInstMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      emissive: 0xffffff,
-      emissiveIntensity: 1.2,
+      emissive: 0x660808,
+      emissiveIntensity: 1.4,
     });
     this.carColorBodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
@@ -350,6 +350,14 @@ export class AiTrafficVisualManager {
     this.nightFactor = n;
     this.headlightMat.emissiveIntensity = 1.6 + n * 1.4;
     this.dpoBusBuseMat.emissiveIntensity = 1.2 + n * 0.9;
+    this.carColorBodyMat.envMapIntensity = 1.15 + n * 0.55;
+    this.vanColorBodyMat.envMapIntensity = 1.05 + n * 0.55;
+    this.ambulanceMat.envMapIntensity = 1.1 + n * 0.5;
+    this.policeMat.envMapIntensity = 1.1 + n * 0.5;
+    this.dpoBlueMat.envMapIntensity = 1.1 + n * 0.55;
+    this.dpoBusWhiteMat.envMapIntensity = 1.1 + n * 0.55;
+    this.cabinGlassMat.emissive.setHex(0x3b3528);
+    this.cabinGlassMat.emissiveIntensity = n * 0.38;
   }
 
   private getOrCreateBuseTexture(lineNumber: string): THREE.CanvasTexture {

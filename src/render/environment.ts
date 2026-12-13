@@ -60,7 +60,7 @@ export class ProceduralEnvironmentManager {
       this.currentEnvTarget?.dispose();
       this.currentEnvTarget = nextTarget;
       scene.environment = nextTarget.texture;
-      scene.environmentIntensity = preset.id === 'night' ? 0.55 : 0.92;
+      scene.environmentIntensity = preset.id === 'night' ? 0.68 : 0.92;
     } else {
       this.currentEnvTarget?.dispose();
       this.currentEnvTarget = null;

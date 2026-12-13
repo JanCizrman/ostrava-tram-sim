@@ -164,6 +164,8 @@ export class StadlerTangoNF2 {
   private readonly spotTarget = new THREE.Object3D();
   private readonly beamCones: THREE.Mesh[] = [];
   private readonly beamMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowBaseOpacity: number;
   private readonly interiorLights: THREE.PointLight[] = [];
   private readonly interiorGlowMat: THREE.MeshStandardMaterial;
 
@@ -408,17 +410,36 @@ export class StadlerTangoNF2 {
     this.cabInfoTexture = new THREE.CanvasTexture(this.cabInfoCanvas);
     this.cabInfoTexture.colorSpace = THREE.SRGBColorSpace;
 
+    const beamCanvas = document.createElement('canvas');
+    beamCanvas.width = 128;
+    beamCanvas.height = 128;
+    const beamCtx = beamCanvas.getContext('2d');
+    if (beamCtx) {
+      beamCtx.clearRect(0, 0, 128, 128);
+      const grad = beamCtx.createRadialGradient(64, 124, 4, 64, 96, 118);
+      grad.addColorStop(0.0, 'rgba(255, 250, 210, 0.95)');
+      grad.addColorStop(0.35, 'rgba(255, 246, 190, 0.36)');
+      grad.addColorStop(0.72, 'rgba(255, 240, 175, 0.08)');
+      grad.addColorStop(1.0, 'rgba(255, 240, 175, 0.0)');
+      beamCtx.fillStyle = grad;
+      beamCtx.fillRect(0, 0, 128, 128);
+    }
+    const beamTex = new THREE.CanvasTexture(beamCanvas);
+    beamTex.colorSpace = THREE.SRGBColorSpace;
+
     this.beamMat = new THREE.MeshBasicMaterial({
       color: 0xfef9c3,
+      map: beamTex,
       transparent: true,
       opacity: 0.0,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
     });
 
-    this.spotLight = new THREE.SpotLight(0xfffbeb, 0, 110, Math.PI * 0.22, 0.48, 1.25);
-    this.spotLight.position.set(0, 1.15, 6.2);
-    this.spotTarget.position.set(0, 0.2, 36);
+    this.spotLight = new THREE.SpotLight(0xfffbeb, 0, 115, Math.PI * 0.24, 0.72, 1.4);
+    this.spotLight.castShadow = false;
+    this.spotLight.position.set(0, 1.28, 6.2);
+    this.spotTarget.position.set(0, 0.15, 34);
 
     // Pre-build shared merged door leaf geometries (frame + glass)
     const leafFrameGeom = mergeBatch([
@@ -716,16 +737,14 @@ export class StadlerTangoNF2 {
       sec.add(new THREE.Mesh(rightBlinkGeom, this.rightBlinkerMat));
 
       if (isFront) {
-        const coneGeoms = [-0.82, 0.82].map((lx) => {
-          const coneGeom = new THREE.ConeGeometry(2.6, 28, 12, 1, true);
-          coneGeom.translate(0, -14, 0);
-          coneGeom.rotateX(Math.PI / 2);
-          coneGeom.translate(lx, 0.96, length * 0.5 + 1.05);
-          return coneGeom;
-        });
-        const cone = new THREE.Mesh(mergeBatch(coneGeoms), this.beamMat);
-        sec.add(cone);
-        this.beamCones.push(cone);
+        // Soft forward-only additive ground glow halo (strictly +Z ahead of front nose, never rear)
+        const haloGeom = new THREE.PlaneGeometry(7.6, 22);
+        haloGeom.rotateX(-Math.PI * 0.5);
+        haloGeom.translate(0, 0.24, length * 0.5 + 1.2 + 11.0);
+        const haloMesh = new THREE.Mesh(haloGeom, this.beamMat);
+        haloMesh.frustumCulled = false;
+        sec.add(haloMesh);
+        this.beamCones.push(haloMesh);
       }
 
       // Doors: steps/rails/LEDs merged into static batches, 8 sliding door leaves instanced!
@@ -897,11 +916,12 @@ export class StadlerTangoNF2 {
 
     // Contact shadows (fake AO) beneath sections and joint to ground the tram on ballast/rails
     const contactShadowTex = getSharedTextureLibrary().contactShadow;
-    const contactShadowMat = new THREE.MeshBasicMaterial({
+    this.contactShadowBaseOpacity = contactShadowTex ? 0.62 : 0.24;
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
       color: 0x090d16,
       map: contactShadowTex,
       transparent: true,
-      opacity: contactShadowTex ? 0.68 : 0.28,
+      opacity: this.contactShadowBaseOpacity,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -4,
@@ -909,18 +929,18 @@ export class StadlerTangoNF2 {
     });
     const sectionShadowGeom = new THREE.PlaneGeometry(2.85, 11.8);
     sectionShadowGeom.rotateX(-Math.PI * 0.5);
-    const frontShadow = new THREE.Mesh(sectionShadowGeom, contactShadowMat);
-    frontShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    const frontShadow = new THREE.Mesh(sectionShadowGeom, this.contactShadowMat);
+    frontShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
     this.frontSection.add(frontShadow);
 
-    const rearShadow = new THREE.Mesh(sectionShadowGeom, contactShadowMat);
-    rearShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    const rearShadow = new THREE.Mesh(sectionShadowGeom, this.contactShadowMat);
+    rearShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
     this.rearSection.add(rearShadow);
 
     const jointShadowGeom = new THREE.PlaneGeometry(2.5, 2.8);
     jointShadowGeom.rotateX(-Math.PI * 0.5);
-    const jointShadow = new THREE.Mesh(jointShadowGeom, contactShadowMat);
-    jointShadow.position.set(0, Y_TRACK_BALLAST + 0.015, 0);
+    const jointShadow = new THREE.Mesh(jointShadowGeom, this.contactShadowMat);
+    jointShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
     this.jointSection.add(jointShadow);
 
     // Dynamic articulated accordion bellows (stretches cleanly across curve chord)
@@ -1296,19 +1316,21 @@ export class StadlerTangoNF2 {
       this.beamMat.opacity = 0;
     } else if (mode === 'low') {
       this.headlightMat.emissiveIntensity = 1.8 + n * 1.1;
-      this.spotLight.intensity = 65 * (0.2 + n * 1.0);
-      this.spotLight.distance = 85;
-      this.spotLight.angle = Math.PI * 0.22;
-      this.spotTarget.position.set(0, 0.1, 30);
-      this.beamMat.opacity = 0.04 + n * 0.13;
+      this.spotLight.intensity = 58 * (0.2 + n * 1.0);
+      this.spotLight.distance = 88;
+      this.spotLight.angle = Math.PI * 0.24;
+      this.spotTarget.position.set(0, 0.12, 34);
+      this.beamMat.opacity = 0.02 + n * 0.055;
     } else {
       this.headlightMat.emissiveIntensity = 2.3 + n * 1.1;
-      this.spotLight.intensity = 155 * (0.35 + n * 1.1);
+      this.spotLight.intensity = 135 * (0.35 + n * 1.05);
       this.spotLight.distance = 155;
-      this.spotLight.angle = Math.PI * 0.27;
-      this.spotTarget.position.set(0, 0.35, 62);
-      this.beamMat.opacity = 0.08 + n * 0.2;
+      this.spotLight.angle = Math.PI * 0.28;
+      this.spotTarget.position.set(0, 0.35, 64);
+      this.beamMat.opacity = 0.03 + n * 0.075;
     }
+
+    this.contactShadowMat.opacity = this.contactShadowBaseOpacity * (1 - 0.78 * n);
 
     for (const cone of this.beamCones) {
       cone.visible = mode !== 'off' && n > 0.1;

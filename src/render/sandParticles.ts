@@ -2,13 +2,55 @@ import * as THREE from 'three';
 import { tramLocalToWorld, type ArticulatedPose } from '../core/index.ts';
 import { Y_RAIL_TOP } from './surfaceLayers.ts';
 
-const MAX_SAND_PARTICLES = 640;
-const EMISSION_RATE_PER_SEC = 420;
-const MAX_DECAL_INSTANCES = 260;
+const MAX_SAND_PARTICLES = 900;
+const EMISSION_RATE_PER_SEC = 560;
+const MAX_DECAL_INSTANCES = 300;
 const DECAL_LIFETIME_SEC = 15.0;
 const RAIL_HALF_GAUGE = 0.7175;
-const RAIL_TOP_Y = Y_RAIL_TOP + 0.004;
 const FRONT_BOGIE_V = 9.3;
+
+export const SAND_NOZZLE_Y = Y_RAIL_TOP + 0.35;
+export const SAND_DECAL_Y = Y_RAIL_TOP + 0.018;
+export const SAND_DECAL_WIDTH = 0.16;
+export const SAND_PARTICLE_MIN_SIZE = 0.14;
+export const SAND_PARTICLE_MAX_SIZE = 0.22;
+
+function buildSandTrailTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, 64, 128);
+  const grad = ctx.createLinearGradient(0, 0, 64, 0);
+  grad.addColorStop(0.0, 'rgba(236, 203, 124, 0.0)');
+  grad.addColorStop(0.18, 'rgba(236, 203, 124, 0.92)');
+  grad.addColorStop(0.5, 'rgba(246, 224, 160, 0.98)');
+  grad.addColorStop(0.82, 'rgba(236, 203, 124, 0.92)');
+  grad.addColorStop(1.0, 'rgba(236, 203, 124, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 128);
+
+  // Fine granular sand speckles
+  let s = 0x918273;
+  const rand = (): number => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  for (let i = 0; i < 650; i++) {
+    const x = 8 + rand() * 48;
+    const y = rand() * 128;
+    ctx.fillStyle = rand() < 0.5 ? 'rgba(255, 245, 210, 0.72)' : 'rgba(186, 146, 70, 0.65)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 const SAND_VERTEX_SHADER = `
   attribute float aAlpha;
@@ -17,7 +59,7 @@ const SAND_VERTEX_SHADER = `
   void main() {
     vAlpha = aAlpha;
     vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    gl_PointSize = aSize * (280.0 / max(1.0, -mvPos.z));
+    gl_PointSize = clamp(aSize * (520.0 / max(1.0, -mvPos.z)), 3.0, 42.0);
     gl_Position = projectionMatrix * mvPos;
   }
 `;
@@ -29,8 +71,8 @@ const SAND_FRAGMENT_SHADER = `
     vec2 uv = gl_PointCoord - vec2(0.5);
     float d = dot(uv, uv);
     if (d > 0.25) discard;
-    float soft = smoothstep(0.25, 0.03, d);
-    vec3 ochre = mix(vec3(0.831, 0.635, 0.290), vec3(0.910, 0.812, 0.580), soft);
+    float soft = smoothstep(0.25, 0.02, d);
+    vec3 ochre = mix(vec3(0.925, 0.796, 0.486), vec3(0.976, 0.902, 0.706), soft);
     gl_FragColor = vec4(ochre, vAlpha * soft);
   }
 `;
@@ -54,8 +96,10 @@ export class SandParticleSystem {
 
   // Rail sand trail decals
   private readonly decalGeom: THREE.PlaneGeometry;
+  private readonly decalTex: THREE.CanvasTexture | null;
   private readonly decalMat: THREE.MeshStandardMaterial;
   private readonly decalMesh: THREE.InstancedMesh;
+  private wasActive = false;
   private readonly decalX = new Float32Array(MAX_DECAL_INSTANCES);
   private readonly decalZ = new Float32Array(MAX_DECAL_INSTANCES);
   private readonly decalHeading = new Float32Array(MAX_DECAL_INSTANCES);
@@ -99,15 +143,21 @@ export class SandParticleSystem {
     this.points.visible = false;
     this.scene.add(this.points);
 
-    this.decalGeom = new THREE.PlaneGeometry(0.11, 0.7);
+    this.decalGeom = new THREE.PlaneGeometry(SAND_DECAL_WIDTH, 0.78);
     this.decalGeom.rotateX(-Math.PI * 0.5);
+    this.decalTex = buildSandTrailTexture();
     this.decalMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.92,
-      metalness: 0.04,
+      map: this.decalTex,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.96,
+      metalness: 0.02,
+      emissive: 0x3a2f18,
+      emissiveIntensity: 0.18,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
 
     this.decalMesh = new THREE.InstancedMesh(this.decalGeom, this.decalMat, MAX_DECAL_INSTANCES);
@@ -135,31 +185,32 @@ export class SandParticleSystem {
     this.nextParticleCursor = (this.nextParticleCursor + 1) % MAX_SAND_PARTICLES;
 
     const u = sideIndex === 0 ? -RAIL_HALF_GAUGE : RAIL_HALF_GAUGE;
-    const nozzleV = FRONT_BOGIE_V + 0.55;
+    const nozzleV = FRONT_BOGIE_V + 0.35;
     const world = tramLocalToWorld(pose, nozzleV, u);
     const fwdX = Math.sin(world.heading);
     const fwdZ = Math.cos(world.heading);
     const rightX = Math.cos(world.heading);
     const rightZ = -Math.sin(world.heading);
 
-    const spreadLat = (this.nextRand() - 0.5) * 0.32;
-    const spreadFwd = (this.nextRand() - 0.5) * 0.4;
-    const jetSpeed = 1.6 + Math.abs(speedMs) * 0.25 + this.nextRand() * 0.6;
+    const spreadLat = (this.nextRand() - 0.5) * 0.24;
+    const spreadFwd = (this.nextRand() - 0.5) * 0.35;
+    const jetSpeed = 0.9 + Math.abs(speedMs) * 0.22 + this.nextRand() * 0.45;
     const dirSign = speedMs >= -0.2 ? -1 : 1;
 
     const i3 = idx * 3;
-    this.positions[i3] = world.x + (this.nextRand() - 0.5) * 0.04;
-    this.positions[i3 + 1] = 0.55 + (this.nextRand() - 0.5) * 0.03;
-    this.positions[i3 + 2] = world.z + (this.nextRand() - 0.5) * 0.04;
+    this.positions[i3] = world.x + (this.nextRand() - 0.5) * 0.05;
+    this.positions[i3 + 1] = SAND_NOZZLE_Y + (this.nextRand() - 0.5) * 0.03;
+    this.positions[i3 + 2] = world.z + (this.nextRand() - 0.5) * 0.05;
 
     this.velocities[i3] = fwdX * (dirSign * jetSpeed + spreadFwd) + rightX * spreadLat;
-    this.velocities[i3 + 1] = -2.2 - this.nextRand() * 0.45;
+    this.velocities[i3 + 1] = -2.4 - this.nextRand() * 0.55;
     this.velocities[i3 + 2] = fwdZ * (dirSign * jetSpeed + spreadFwd) + rightZ * spreadLat;
 
     this.ages[idx] = 0;
-    this.maxAges[idx] = 0.72 + this.nextRand() * 0.38;
-    this.alphas[idx] = 0.88;
-    this.sizes[idx] = 0.34 + this.nextRand() * 0.22;
+    this.maxAges[idx] = 0.65 + this.nextRand() * 0.35;
+    this.alphas[idx] = 0.85;
+    this.sizes[idx] =
+      SAND_PARTICLE_MIN_SIZE + this.nextRand() * (SAND_PARTICLE_MAX_SIZE - SAND_PARTICLE_MIN_SIZE);
     this.grounded[idx] = 0;
   }
 
@@ -177,7 +228,7 @@ export class SandParticleSystem {
       this.decalBirthSec[idx] = this.clockSec;
       this.decalAlive[idx] = 1;
 
-      this.tmpPos.set(w.x, RAIL_TOP_Y, w.z);
+      this.tmpPos.set(w.x, SAND_DECAL_Y, w.z);
       this.tmpEuler.set(0, pose.frontSection.heading, 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
       this.tmpScale.set(1, 1, 1);
@@ -205,7 +256,7 @@ export class SandParticleSystem {
       const age = this.clockSec - this.decalBirthSec[i];
       if (age >= DECAL_LIFETIME_SEC) {
         this.decalAlive[i] = 0;
-        this.tmpPos.set(this.decalX[i], RAIL_TOP_Y - 0.1, this.decalZ[i]);
+        this.tmpPos.set(this.decalX[i], SAND_DECAL_Y - 0.1, this.decalZ[i]);
         this.tmpQuat.identity();
         this.tmpScale.set(0, 0, 0);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
@@ -217,7 +268,7 @@ export class SandParticleSystem {
       anyAlive = true;
       const t = Math.max(0, Math.min(1, age / DECAL_LIFETIME_SEC));
       const widthScale = 1.0 - t * 0.7;
-      this.tmpPos.set(this.decalX[i], RAIL_TOP_Y, this.decalZ[i]);
+      this.tmpPos.set(this.decalX[i], SAND_DECAL_Y, this.decalZ[i]);
       this.tmpEuler.set(0, this.decalHeading[i], 0);
       this.tmpQuat.setFromEuler(this.tmpEuler);
       this.tmpScale.set(widthScale, 1, 1);
@@ -250,8 +301,12 @@ export class SandParticleSystem {
     this.clockSec += clampedDt;
 
     if (active) {
+      if (!this.wasActive) {
+        this.timeSinceDecal = 0.6; // Emit immediate rail decal on first active frame
+      }
+      this.wasActive = true;
       this.emitCarry += EMISSION_RATE_PER_SEC * clampedDt;
-      const toSpawn = Math.min(32, Math.floor(this.emitCarry));
+      const toSpawn = Math.min(40, Math.floor(this.emitCarry));
       this.emitCarry -= toSpawn;
       for (let i = 0; i < toSpawn; i++) {
         this.spawnParticle(pose, i & 1, speedMs);
@@ -259,12 +314,13 @@ export class SandParticleSystem {
 
       this.distanceSinceDecal += Math.abs(speedMs) * clampedDt;
       this.timeSinceDecal += clampedDt;
-      if (this.distanceSinceDecal >= 0.6 || this.timeSinceDecal >= 1.2) {
+      if (this.distanceSinceDecal >= 0.45 || this.timeSinceDecal >= 0.6) {
         this.distanceSinceDecal = 0;
         this.timeSinceDecal = 0;
         this.emitRailDecalPair(pose);
       }
     } else {
+      this.wasActive = false;
       this.emitCarry = 0;
     }
 
@@ -284,13 +340,13 @@ export class SandParticleSystem {
       this.positions[i3 + 1] += this.velocities[i3 + 1] * clampedDt;
       this.positions[i3 + 2] += this.velocities[i3 + 2] * clampedDt;
 
-      if (this.grounded[i] === 0 && this.positions[i3 + 1] <= 0.2) {
+      if (this.grounded[i] === 0 && this.positions[i3 + 1] <= Y_RAIL_TOP + 0.015) {
         this.grounded[i] = 1;
-        this.positions[i3 + 1] = 0.2;
-        this.velocities[i3] = this.velocities[i3] * 0.25 + (this.nextRand() - 0.5) * 0.65;
-        this.velocities[i3 + 1] = 0.15 + this.nextRand() * 0.12;
-        this.velocities[i3 + 2] = this.velocities[i3 + 2] * 0.25 + (this.nextRand() - 0.5) * 0.65;
-        this.sizes[i] = 0.68 + this.nextRand() * 0.35;
+        this.positions[i3 + 1] = Y_RAIL_TOP + 0.015;
+        this.velocities[i3] = this.velocities[i3] * 0.25 + (this.nextRand() - 0.5) * 0.7;
+        this.velocities[i3 + 1] = 0.2 + this.nextRand() * 0.16;
+        this.velocities[i3 + 2] = this.velocities[i3 + 2] * 0.25 + (this.nextRand() - 0.5) * 0.7;
+        this.sizes[i] = SAND_PARTICLE_MAX_SIZE + this.nextRand() * 0.08;
       } else if (this.grounded[i] === 1) {
         const drag = Math.exp(-3.2 * clampedDt);
         this.velocities[i3] *= drag;
@@ -298,7 +354,7 @@ export class SandParticleSystem {
       }
 
       const life01 = age / maxAge;
-      this.alphas[i] = this.grounded[i] === 1 ? Math.max(0, 0.58 * (1 - life01)) : 0.88;
+      this.alphas[i] = this.grounded[i] === 1 ? Math.max(0, 0.68 * (1 - life01)) : 0.85;
     }
 
     this.points.visible = anyParticleVisible;
@@ -327,6 +383,7 @@ export class SandParticleSystem {
     this.distanceSinceDecal = 0;
     this.timeSinceDecal = 0;
     this.emitCarry = 0;
+    this.wasActive = false;
   }
 
   dispose(): void {
@@ -335,6 +392,7 @@ export class SandParticleSystem {
     this.pointsMat.dispose();
     this.scene.remove(this.decalMesh);
     this.decalGeom.dispose();
+    this.decalTex?.dispose();
     this.decalMat.dispose();
   }
 }
