@@ -48,8 +48,16 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - Stylizovaný 3D model řidiče DPO (`playerModel.ts`), pěší režim uvnitř salonu i venku (`playerController.ts`, `onFootMode.ts`, `onFootHud.ts`) a 4 interaktivní úkoly (`onFootTasks.ts`, `onFootTaskVisuals.ts`: čištění, 3kroková první pomoc s příjezdem IZS, ruční přehození výhybky, záchranná brzda / zavazadlo).
   - Kariéra řidiče DPO (`career.ts`: 6 hodností, XP, odemykání v Kariéře vs. volný Sandbox), 6 scénářových misí a 3 denní výzvy (`missions.ts`, `careerModal.ts`, `missionTracker.ts`, `gameplaySession.ts`).
 
+- **Milník 17 (Zákaz kolizí na kolejích, nulový Z-fighting, tenké troleje, textury vozidel/překážek, lidský ostravský hlas DPO, oprava Dopplera IZS, Bloom, budovy & Photo Mode `F9`):**
+  - `src/world/corridorClearance.ts`: striktní 2D OBB/polygonová kontrola všech 4 ostravských dominant (min. 10 m od kolejí, 6 m od nástupišť, 5 m od silnic, spirálový posun nebo potlačení kolizní dominanty) i všech OSM budov.
+  - `src/render/surfaceLayers.ts` + `src/render/chunkMeshBuilder.ts`: deterministická Y-hierarchie vrstev (`0.00` až `0.28 m`) s `polygonOffset` a deduplikací hranic chunků, oříznuté levé/pravé chodníky mimo křižovatky/koleje/nástupiště, BKP přejezdové panely, tenké dráty troleje (`4.54 m`), sloupy mimo nástupiště a přesné ukotvení chodců na dlažbě (`Y_PLATFORM_TOP`/`Y_SIDEWALK`).
+  - Kalibrace Bloomu (`lightingPresets.ts`, `graphicsPresets.ts`, `postProcessing.ts`: denní `threshold >= 1.0`, `strength 0.20–0.24`), bezešvé PBR textury (`textures.ts`) a kontaktní stíny (AO) pod tramvajemi, AI auty, chodci a sokly budov.
+  - `src/render/vehicleTextures.ts` + `tramModel.ts` + `aiTrafficVisuals.ts` + `world/hazards.ts`: nátěry DPO (`T3`/`VarioLF`/`Stadler nOVA`), pružný kloubový měch a spřáhlo `T3+T3`, texturovaná AI auta s českou SPZ, autobus DPO, sanitka ZZS 155 (Battenburg) a Policie ČR 158, 3,5m ochrana přejezdů a texturované dopravní překážky/značky.
+  - `src/core/announcements.ts` + `tools/generate_dpo_announcements.py` + `src/core/audio.ts`: přirozený český ženský hlas `cs-CZ-VlastaNeural` (`public/assets/audio/announcements/` + `manifest.json`) přes tramvajový PA filtr s gongem DPO a fallbackem na Web Speech, opravený Dopplerův efekt sirén IZS (`c_eff = 180 m/s`, `setTargetAtTime`) a městský ambient.
+  - Členité přepracované ostravské dominanty (`landmarks.ts`), 4 architektonické styly budov s metrickými UV, městský mobiliář (`InstancedMesh`) a `Photo Mode` (`F9`, `src/render/photoMode.ts` s PNG snímky).
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (29 souborů, 123 testů): `npx vitest run --bail 1`
+- Jednotkové testy (32 souborů, 131 testů): `npx vitest run --bail 1`
