@@ -193,7 +193,8 @@ export function evaluatePlayerIzsInteraction(
   playerPos: Vec2,
   playerSpeedMs: number,
   cars: readonly AiCarState[],
-  tracker: IzsTrackerState
+  tracker: IzsTrackerState,
+  playerVel: Vec2 = { x: 0, z: 0 }
 ): PlayerIzsEvaluation {
   let nearest: AiCarState | null = null;
   let nearestDist = Infinity;
@@ -206,7 +207,7 @@ export function evaluatePlayerIzsInteraction(
     }
   }
 
-  if (!nearest || nearestDist > 75) {
+  if (!nearest || nearestDist > 160) {
     let bonusAwarded = false;
     if (
       tracker.activeCarId !== null &&
@@ -237,12 +238,14 @@ export function evaluatePlayerIzsInteraction(
 
   const dx = playerPos.x - nearest.x;
   const dz = playerPos.z - nearest.z;
-  const len = Math.hypot(dx, dz) || 1;
-  const dirToPlayerX = dx / len;
-  const dirToPlayerZ = dz / len;
+  const len = Math.hypot(dx, dz);
+  const dirToPlayerX = len > 1e-4 ? dx / len : 0;
+  const dirToPlayerZ = len > 1e-4 ? dz / len : 0;
   const carVx = Math.sin(nearest.heading) * nearest.speedMs;
   const carVz = Math.cos(nearest.heading) * nearest.speedMs;
-  const radialVelocityMs = -(carVx * dirToPlayerX + carVz * dirToPlayerZ);
+  // Positive radialVelocityMs = IZS approaching listener -> higher pitch
+  const radialVelocityMs =
+    len > 1e-4 ? (carVx - playerVel.x) * dirToPlayerX + (carVz - playerVel.z) * dirToPlayerZ : 0;
 
   const playerKmh = Math.abs(playerSpeedMs) * 3.6;
   let bonusAwarded = false;

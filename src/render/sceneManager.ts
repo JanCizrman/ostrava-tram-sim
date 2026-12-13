@@ -2250,17 +2250,23 @@ export class OstravaSceneManager {
       }
 
       if (!dtPaused) {
+        const playerVel = {
+          x: Math.sin(pose.frontSection.heading) * this.tramState.speed,
+          z: Math.cos(pose.frontSection.heading) * this.tramState.speed,
+        };
         const izsEval = evaluatePlayerIzsInteraction(
           pose.joint,
           this.tramState.speed,
           this.aiTraffic.getCars(),
-          this.izsTracker
+          this.izsTracker,
+          playerVel
         );
         this.izsWarningActive = izsEval.warningActive;
         this.audio.updateIzsSiren(
           izsEval.distanceMeters,
           izsEval.radialVelocityMs,
-          izsEval.emergencyCar !== null
+          izsEval.emergencyCar !== null,
+          izsEval.emergencyCar?.emergencyKind ?? 'ambulance'
         );
         if (izsEval.bonusAwarded) {
           this.shiftStats.izsYieldBonuses++;
@@ -2429,6 +2435,12 @@ export class OstravaSceneManager {
       this.audio.setSandHissActive(false);
       this.audio.setWheelSlipActive(false);
       this.audio.updateIzsSiren(null, 0, false);
+      this.audio.updateCityAmbient({
+        doorsOpen: false,
+        isOnFoot: false,
+        wetness: atmPreset.wetness,
+        speedMs: 0,
+      });
       this.audio.update({
         dt: 0.016,
         speedMs: 0,
@@ -2441,6 +2453,12 @@ export class OstravaSceneManager {
     } else {
       this.audio.setSandHissActive(Boolean(this.tramState.sandingActive));
       this.audio.setWheelSlipActive(Boolean(this.tramState.wheelSlipActive));
+      this.audio.updateCityAmbient({
+        doorsOpen: tt.doorsOpen,
+        isOnFoot: this.onFoot.isActive(),
+        wetness: atmPreset.wetness,
+        speedMs: this.tramState.speed,
+      });
       this.audio.update({
         dt,
         speedMs: this.tramState.speed,
@@ -2461,11 +2479,13 @@ export class OstravaSceneManager {
       tt.nextScheduledStopName !== this.lastAnnouncedDepartureStop
     ) {
       this.lastAnnouncedDepartureStop = tt.nextScheduledStopName;
-      this.audio.announceNextStop(tt.nextScheduledStopName);
+      this.audio.announceNextStop(tt.nextScheduledStopName, {
+        isTerminus: tt.nextScheduledStopName === this.selectedDestinationName,
+      });
     }
 
     // Keep ground, sky dome, weather particles, dynamic lights, and tight shadow frustum centered near tram
-    this.groundMesh.position.set(pose.joint.x, -0.02, pose.joint.z);
+    this.groundMesh.position.set(pose.joint.x, Y_GROUND_BASE, pose.joint.z);
     this.envManager.updatePosition(pose.joint.x, pose.joint.z);
     this.weatherParticles.update(rawDt, pose.joint.x, pose.joint.z);
     this.sunLight.position.set(

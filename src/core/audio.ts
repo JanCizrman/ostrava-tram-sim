@@ -1,3 +1,8 @@
+import {
+  DpoAnnouncementPlayer,
+  type AnnouncementPlayOptions,
+} from './announcements.ts';
+
 export interface TramAudioUpdateParams {
   readonly dt: number;
   readonly speedMs: number;
@@ -8,11 +13,22 @@ export interface TramAudioUpdateParams {
   readonly curveRadiusMeters?: number;
 }
 
+export interface CityAmbientParams {
+  readonly doorsOpen: boolean;
+  readonly isOnFoot: boolean;
+  readonly wetness: number;
+  readonly speedMs: number;
+}
+
 export interface AnnouncementResult {
   readonly text: string;
   readonly gongPlayed: boolean;
   readonly spoken: boolean;
 }
+
+export const DOPPLER_EFFECTIVE_SOUND_SPEED_MS = 180;
+export const DOPPLER_RATIO_MIN = 0.84;
+export const DOPPLER_RATIO_MAX = 1.18;
 
 const AUDIO_VOLUME_STORAGE_KEY = 'ostrava_tram_volume_v1';
 const AUDIO_MUTE_STORAGE_KEY = 'ostrava_tram_muted_v1';
@@ -55,13 +71,44 @@ export function computeCurveSquealGain(speedMs: number, curveRadiusMeters: numbe
 }
 
 /**
+ * Computes exact radial velocity (m/s) of a moving sound source relative to a moving listener.
+ * Positive values mean the source and listener are approaching; negative values mean receding.
+ */
+export function computeRadialVelocity(
+  sourcePos: { readonly x: number; readonly z: number },
+  sourceVel: { readonly x: number; readonly z: number },
+  listenerPos: { readonly x: number; readonly z: number },
+  listenerVel: { readonly x: number; readonly z: number } = { x: 0, z: 0 }
+): number {
+  const dx = listenerPos.x - sourcePos.x;
+  const dz = listenerPos.z - sourcePos.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1e-4) {
+    return 0;
+  }
+  const relVx = sourceVel.x - listenerVel.x;
+  const relVz = sourceVel.z - listenerVel.z;
+  return (relVx * dx + relVz * dz) / (dist + 1e-4);
+}
+
+/**
+ * Pure acoustic Doppler frequency ratio clamped safely to `[0.84, 1.18]`.
+ */
+export function computeDopplerRatio(
+  radialVelocityMs: number,
+  effectiveSoundSpeedMs = DOPPLER_EFFECTIVE_SOUND_SPEED_MS
+): number {
+  const cEff = Math.max(20, effectiveSoundSpeedMs);
+  const clampedRadial = Math.max(-cEff * 0.45, Math.min(cEff * 0.45, radialVelocityMs));
+  const raw = cEff / Math.max(1, cEff - clampedRadial);
+  return Math.max(DOPPLER_RATIO_MIN, Math.min(DOPPLER_RATIO_MAX, raw));
+}
+
+/**
  * Pure acoustic Doppler frequency shift for approaching/receding IZS emergency sirens.
  */
 export function computeDopplerFrequencyHz(baseFreqHz: number, radialVelocityMs: number): number {
-  const speedOfSound = 343;
-  const clampedRadial = Math.max(-55, Math.min(55, radialVelocityMs));
-  // Positive radialVelocityMs = approaching -> higher pitch
-  return baseFreqHz * (speedOfSound / (speedOfSound - clampedRadial));
+  return baseFreqHz * computeDopplerRatio(radialVelocityMs);
 }
 
 interface GlobalAudioLike {
@@ -98,6 +145,10 @@ export class TramAudioEngine {
   private slipGain: GainNode | null = null;
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
+  private cityTrafficGain: GainNode | null = null;
+  private cityWindGain: GainNode | null = null;
+  private cityRainGain: GainNode | null = null;
+  private readonly announcementPlayer = new DpoAnnouncementPlayer();
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
   private vehiclePitchMultiplier = 1.0;
@@ -173,6 +224,7 @@ export class TramAudioEngine {
   }
 
   private cancelPendingSpeech(): void {
+    this.announcementPlayer.stopActive();
     const env = getGlobalEnv();
     if (this.speechTimerId !== null && env.clearTimeout) {
       env.clearTimeout(this.speechTimerId);
@@ -198,6 +250,7 @@ export class TramAudioEngine {
         }
         const ctx = new AudioCtxCtor();
         this.ctx = ctx;
+        void this.announcementPlayer.ensureManifest();
 
         const master = ctx.createGain();
         master.gain.value = this.muted ? 0 : 0.35 * this.masterVolume;
@@ -347,7 +400,7 @@ export class TramAudioEngine {
     // 6. Two-tone IZS siren oscillator (Doppler modulated)
     const sirenOsc = ctx.createOscillator();
     sirenOsc.type = 'triangle';
-    sirenOsc.frequency.value = 660;
+    sirenOsc.frequency.value = 440;
     const sirenGain = ctx.createGain();
     sirenGain.gain.value = 0;
     sirenOsc.connect(sirenGain);
@@ -355,6 +408,52 @@ export class TramAudioEngine {
     sirenOsc.start();
     this.sirenOsc = sirenOsc;
     this.sirenGain = sirenGain;
+
+    // 7. Subtle Ostrava urban ambient bed (distant traffic, breeze, rain)
+    if (this.noiseBuffer) {
+      const trafficSrc = ctx.createBufferSource();
+      trafficSrc.buffer = this.noiseBuffer;
+      trafficSrc.loop = true;
+      const trafficFilter = ctx.createBiquadFilter();
+      trafficFilter.type = 'lowpass';
+      trafficFilter.frequency.value = 240;
+      const trafficGain = ctx.createGain();
+      trafficGain.gain.value = 0;
+      trafficSrc.connect(trafficFilter);
+      trafficFilter.connect(trafficGain);
+      trafficGain.connect(master);
+      trafficSrc.start();
+      this.cityTrafficGain = trafficGain;
+
+      const windSrc = ctx.createBufferSource();
+      windSrc.buffer = this.noiseBuffer;
+      windSrc.loop = true;
+      const windFilter = ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 520;
+      windFilter.Q.value = 0.85;
+      const windGain = ctx.createGain();
+      windGain.gain.value = 0;
+      windSrc.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(master);
+      windSrc.start();
+      this.cityWindGain = windGain;
+
+      const rainSrc = ctx.createBufferSource();
+      rainSrc.buffer = this.noiseBuffer;
+      rainSrc.loop = true;
+      const rainFilter = ctx.createBiquadFilter();
+      rainFilter.type = 'highpass';
+      rainFilter.frequency.value = 2400;
+      const rainGain = ctx.createGain();
+      rainGain.gain.value = 0;
+      rainSrc.connect(rainFilter);
+      rainFilter.connect(rainGain);
+      rainGain.connect(master);
+      rainSrc.start();
+      this.cityRainGain = rainGain;
+    }
   }
 
   /**
@@ -609,20 +708,52 @@ export class TramAudioEngine {
   updateIzsSiren(
     distanceMeters: number | null,
     radialVelocityMs: number,
-    active: boolean
+    active: boolean,
+    sirenStyle: 'ambulance' | 'police' = 'ambulance'
   ): void {
     if (!this.ctx || !this.sirenGain || !this.sirenOsc || this.ctx.state !== 'running') return;
     try {
       const now = this.ctx.currentTime;
-      if (!active || this.muted || distanceMeters === null || distanceMeters > 90) {
+      if (!active || this.muted || distanceMeters === null || distanceMeters > 160) {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.08);
         return;
       }
-      const baseHz = Math.floor(now * 2.2) % 2 === 0 ? 660 : 880;
+      // Authentic Czech two-tone siren (~0.55 s per tone)
+      const toneHigh = Math.floor(now / 0.55) % 2 === 1;
+      const baseHz =
+        sirenStyle === 'police'
+          ? toneHigh
+            ? 880
+            : 660
+          : toneHigh
+            ? 587.33
+            : 440;
       const dopplerHz = computeDopplerFrequencyHz(baseHz, radialVelocityMs);
-      const atten = Math.max(0, Math.min(1, 1 - distanceMeters / 90));
-      this.sirenOsc.frequency.setTargetAtTime(dopplerHz, now, 0.03);
-      this.sirenGain.gain.setTargetAtTime(atten * atten * 0.22, now, 0.06);
+      const atten = Math.max(0, Math.min(1, 1 - distanceMeters / 160));
+      this.sirenOsc.frequency.setTargetAtTime(dopplerHz, now, 0.08);
+      this.sirenGain.gain.setTargetAtTime(atten * atten * 0.2, now, 0.08);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  updateCityAmbient(params: CityAmbientParams): void {
+    if (this.disposed || !this.ctx || this.ctx.state !== 'running') return;
+    try {
+      const now = this.ctx.currentTime;
+      if (this.muted) {
+        this.cityTrafficGain?.gain.setTargetAtTime(0, now, 0.12);
+        this.cityWindGain?.gain.setTargetAtTime(0, now, 0.12);
+        this.cityRainGain?.gain.setTargetAtTime(0, now, 0.12);
+        return;
+      }
+      const exposureMult = params.isOnFoot ? 2.4 : params.doorsOpen ? 1.8 : 0.55;
+      const speedWind = Math.min(1.5, Math.abs(params.speedMs) * 0.06);
+      const w = Math.max(0, Math.min(1, params.wetness));
+
+      this.cityTrafficGain?.gain.setTargetAtTime(0.018 * exposureMult, now, 0.25);
+      this.cityWindGain?.gain.setTargetAtTime((0.008 + speedWind * 0.01) * exposureMult, now, 0.25);
+      this.cityRainGain?.gain.setTargetAtTime(w * 0.022 * exposureMult, now, 0.25);
     } catch {
       // Ignore Web Audio errors
     }
@@ -737,9 +868,17 @@ export class TramAudioEngine {
   }
 
   /**
-   * Plays DPO Ostrava two-tone chime (E5 -> C5) and announces the next stop via Czech speechSynthesis.
+   * Plays DPO Ostrava two-tone chime (E5 -> C5) and announces the next stop using
+   * natural human Czech .mp3 clips via tram PA EQ, with Web Speech API fallback.
    */
-  announceNextStop(stopName: string, force = false): AnnouncementResult {
+  announceNextStop(
+    stopName: string,
+    forceOrOptions: boolean | AnnouncementPlayOptions = false
+  ): AnnouncementResult {
+    const options: AnnouncementPlayOptions =
+      typeof forceOrOptions === 'boolean' ? { force: forceOrOptions } : forceOrOptions;
+    const force = Boolean(options.force);
+
     const text = formatNextStopAnnouncement(stopName);
     const key = stopName.trim().toLowerCase();
     if (!key || this.disposed || this.muted) {
@@ -784,47 +923,66 @@ export class TramAudioEngine {
       }
     }
 
+    const speakFallback = () => {
+      const env = getGlobalEnv();
+      try {
+        const synth = env.speechSynthesis;
+        const UtteranceCtor = env.SpeechSynthesisUtterance;
+        if (!synth || !UtteranceCtor || this.disposed || this.muted) return;
+        synth.cancel();
+        const utter = new UtteranceCtor(text);
+        utter.lang = 'cs-CZ';
+        utter.rate = 0.96;
+        utter.pitch = 1.0;
+        utter.volume = Math.max(0, Math.min(1, this.masterVolume));
+        const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+        const czVoice = voices.find((v) => v.lang.toLowerCase().startsWith('cs'));
+        if (czVoice) {
+          utter.voice = czVoice;
+        }
+        synth.speak(utter);
+      } catch {
+        // Safe silent fallback
+      }
+    };
+
+    if (ctx && master) {
+      void this.announcementPlayer.playStopAnnouncement(
+        ctx,
+        master,
+        stopName,
+        options,
+        0.48,
+        speakFallback
+      );
+      return { text, gongPlayed, spoken: true };
+    }
+
     let spoken = false;
     const env = getGlobalEnv();
-    try {
-      const synth = env.speechSynthesis;
-      const UtteranceCtor = env.SpeechSynthesisUtterance;
-      if (synth && UtteranceCtor) {
-        const speakFn = () => {
-          if (this.disposed || this.muted) return;
-          try {
-            synth.cancel();
-            const utter = new UtteranceCtor(text);
-            utter.lang = 'cs-CZ';
-            utter.rate = 0.96;
-            utter.pitch = 1.0;
-            utter.volume = Math.max(0, Math.min(1, this.masterVolume));
-            const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-            const czVoice = voices.find((v) => v.lang.toLowerCase().startsWith('cs'));
-            if (czVoice) {
-              utter.voice = czVoice;
-            }
-            synth.speak(utter);
-          } catch {
-            // Safe silent fallback if speech synthesis is blocked or missing
-          }
-        };
-
-        if (env.setTimeout) {
-          if (this.speechTimerId !== null && env.clearTimeout) {
-            env.clearTimeout(this.speechTimerId);
-          }
-          this.speechTimerId = env.setTimeout(speakFn, 480);
-        } else {
-          speakFn();
+    if (env.speechSynthesis && env.SpeechSynthesisUtterance) {
+      if (env.setTimeout) {
+        if (this.speechTimerId !== null && env.clearTimeout) {
+          env.clearTimeout(this.speechTimerId);
         }
-        spoken = true;
+        this.speechTimerId = env.setTimeout(speakFallback, 480);
+      } else {
+        speakFallback();
       }
-    } catch {
-      // Safe fallback when speechSynthesis is absent
+      spoken = true;
     }
 
     return { text, gongPlayed, spoken };
+  }
+
+  announceDoorsClosing(): void {
+    if (this.disposed || this.muted) return;
+    this.unlock();
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (ctx && master) {
+      void this.announcementPlayer.playPhraseClip(ctx, master, 'doors_closing', 0.05);
+    }
   }
 
   resetAnnouncementHistory(): void {
@@ -1002,6 +1160,7 @@ export class TramAudioEngine {
   dispose(): void {
     this.disposed = true;
     this.cancelPendingSpeech();
+    this.announcementPlayer.dispose();
     try {
       this.tractionOscA?.stop();
       this.tractionOscB?.stop();
