@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { ArticulatedPose } from '../core/index.ts';
+import {
+  CAMERA_FAR,
+  CAMERA_NEAR_CAB,
+  CAMERA_NEAR_EXTERIOR,
+} from './surfaceLayers.ts';
 
 export type CameraMode = 'cab' | 'chase' | 'free';
 
@@ -39,7 +44,7 @@ export class TramCameraController {
 
   constructor(domElement: HTMLElement, aspect: number) {
     this.domElement = domElement;
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.25, 2500);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, CAMERA_NEAR_EXTERIOR, CAMERA_FAR);
     this.orbit = new OrbitControls(this.camera, domElement);
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = 0.08;
@@ -95,6 +100,13 @@ export class TramCameraController {
     this.externalControl = active;
     this.cabDragging = false;
     this.orbit.enabled = !active && this.mode === 'free';
+    if (!active) {
+      const targetNear = this.mode === 'cab' ? CAMERA_NEAR_CAB : CAMERA_NEAR_EXTERIOR;
+      if (this.camera.near !== targetNear) {
+        this.camera.near = targetNear;
+        this.camera.updateProjectionMatrix();
+      }
+    }
   }
 
   isExternalControl(): boolean {
@@ -138,8 +150,10 @@ export class TramCameraController {
     this.cabDragging = false;
 
     const targetFov = this.mode === 'cab' ? 74 : 62;
-    if (this.camera.fov !== targetFov) {
+    const targetNear = this.mode === 'cab' ? CAMERA_NEAR_CAB : CAMERA_NEAR_EXTERIOR;
+    if (this.camera.fov !== targetFov || this.camera.near !== targetNear) {
       this.camera.fov = targetFov;
+      this.camera.near = targetNear;
       this.camera.updateProjectionMatrix();
     }
 

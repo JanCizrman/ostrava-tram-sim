@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { PedestrianAgent } from '../core/index.ts';
+import type { PlacedPlatform } from '../world/stopPlacement.ts';
+import { Y_PLATFORM_TOP, Y_SIDEWALK } from './surfaceLayers.ts';
 
-const PLATFORM_TOP_Y = 0.28;
 const MAX_PEDESTRIANS = 128;
 
 /**
@@ -26,6 +27,31 @@ export class PedestrianVisualManager {
   private readonly dummyRoot = new THREE.Object3D();
   private readonly dummyPart = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
+  private readonly platformByStopId = new Map<number, PlacedPlatform>();
+
+  setPlatforms(platforms: readonly PlacedPlatform[]): void {
+    this.platformByStopId.clear();
+    for (const p of platforms) {
+      this.platformByStopId.set(p.stopId, p);
+    }
+  }
+
+  private resolveAgentGroundY(agent: PedestrianAgent): number {
+    const plat = this.platformByStopId.get(agent.stopId);
+    if (!plat) {
+      return agent.state === 'waiting' || agent.state === 'alighting' ? Y_PLATFORM_TOP : Y_SIDEWALK;
+    }
+    const dx = agent.x - plat.x;
+    const dz = agent.z - plat.z;
+    const cosA = Math.cos(plat.angle);
+    const sinA = Math.sin(plat.angle);
+    const lx = dx * cosA - dz * sinA;
+    const lz = dx * sinA + dz * cosA;
+    if (Math.abs(lx) <= plat.width * 0.5 + 0.18 && Math.abs(lz) <= plat.length * 0.5 + 0.18) {
+      return Y_PLATFORM_TOP;
+    }
+    return Y_SIDEWALK;
+  }
 
   constructor() {
     this.group.name = 'pedestrians-layer';
@@ -109,16 +135,17 @@ export class PedestrianVisualManager {
         ? Math.abs(Math.cos(a.walkPhase)) * (isRunning ? 0.055 : 0.032)
         : Math.sin(nowSec * 1.8 + a.walkPhase) * 0.008;
       const leanX = isRunning ? 0.22 : 0;
+      const groundY = this.resolveAgentGroundY(a);
 
       // Shadow
-      this.dummyRoot.position.set(a.x, PLATFORM_TOP_Y + 0.012, a.z);
+      this.dummyRoot.position.set(a.x, groundY + 0.008, a.z);
       this.dummyRoot.rotation.set(0, a.yaw, 0);
       this.dummyRoot.scale.setScalar(a.heightScale);
       this.dummyRoot.updateMatrix();
       this.shadowInst.setMatrixAt(i, this.dummyRoot.matrix);
 
-      // Body root matrix with bob + running lean
-      this.dummyRoot.position.set(a.x, PLATFORM_TOP_Y + bobY, a.z);
+      // Body root matrix with bob + running lean (feet sit at local y = 0.0)
+      this.dummyRoot.position.set(a.x, groundY + bobY, a.z);
       this.dummyRoot.rotation.set(leanX, a.yaw, 0, 'YXZ');
       this.dummyRoot.scale.setScalar(a.heightScale);
       this.dummyRoot.updateMatrix();
@@ -143,13 +170,13 @@ export class PedestrianVisualManager {
         }
       };
 
-      setPart(this.torsoInst, 0, 0.98, 0, 0, a.coatColor);
-      setPart(this.headInst, 0, 1.38, 0, 0);
-      setPart(this.hairInst, 0, 1.39, 0, 0);
-      setPart(this.leftArmInst, -0.215, 1.2, 0, isWalking ? -swing * 0.78 : armIdle, a.coatColor);
-      setPart(this.rightArmInst, 0.215, 1.2, 0, isWalking ? swing * 0.78 : -armIdle, a.coatColor);
-      setPart(this.leftLegInst, -0.085, 0.72, 0, swing, a.pantsColor);
-      setPart(this.rightLegInst, 0.085, 0.72, 0, -swing, a.pantsColor);
+      setPart(this.torsoInst, 0, 0.7, 0, 0, a.coatColor);
+      setPart(this.headInst, 0, 1.1, 0, 0);
+      setPart(this.hairInst, 0, 1.11, 0, 0);
+      setPart(this.leftArmInst, -0.215, 0.92, 0, isWalking ? -swing * 0.78 : armIdle, a.coatColor);
+      setPart(this.rightArmInst, 0.215, 0.92, 0, isWalking ? swing * 0.78 : -armIdle, a.coatColor);
+      setPart(this.leftLegInst, -0.085, 0.44, 0, swing, a.pantsColor);
+      setPart(this.rightLegInst, 0.085, 0.44, 0, -swing, a.pantsColor);
     }
 
     const all = [

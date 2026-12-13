@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PlacedPlatform } from '../world/stopPlacement.ts';
 import type { RouteStopDistance, Vec2 } from '../core/index.ts';
+import { Y_PLATFORM_TOP } from './surfaceLayers.ts';
 
 const POOL_SIZE = 6;
 const MAX_DIST_SQ = 260 * 260;
@@ -155,10 +156,10 @@ export class ElpBoardManager {
       const p = item.p;
       const c = Math.cos(p.angle);
       const s = Math.sin(p.angle);
-      // Place ELP board near rear/mid of platform, offset slightly inward from track edge
-      const lx = 0.55;
-      const lz = Math.min(3.5, p.length * 0.28);
-      slot.group.position.set(p.x + lx * c + lz * s, 0.25, p.z - lx * s + lz * c);
+      // Place ELP board near front/mid of platform, anchored cleanly on Y_PLATFORM_TOP and clear of shelter glass
+      const lx = 0.3;
+      const lz = Math.min(4.2, p.length * 0.34);
+      slot.group.position.set(p.x + lx * c + lz * s, Y_PLATFORM_TOP, p.z - lx * s + lz * c);
       slot.group.rotation.set(0, p.angle + Math.PI * 0.5, 0);
 
       const routeMatch = params.orderedStops.find((rs) => rs.stop.id === p.stopId);

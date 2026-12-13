@@ -103,6 +103,7 @@ import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
 import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
+import { Y_GROUND_BASE } from './surfaceLayers.ts';
 import { PlayerModel } from './playerModel.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
 import { SandParticleSystem } from './sandParticles.ts';
@@ -400,7 +401,7 @@ export class OstravaSceneManager {
       this.groundMat
     );
     this.groundMesh.rotation.x = -Math.PI / 2;
-    this.groundMesh.position.y = -0.02;
+    this.groundMesh.position.y = Y_GROUND_BASE;
     this.groundMesh.receiveShadow = true;
     this.scene.add(this.groundMesh);
 
@@ -829,13 +830,19 @@ export class OstravaSceneManager {
 
     this.pedestrianSim.registerPlatforms(this.placedPlatforms);
     this.pedestrianVisuals = new PedestrianVisualManager();
+    this.pedestrianVisuals.setPlatforms(this.placedPlatforms);
     this.scene.add(this.pedestrianVisuals.group);
 
     this.hazards = new WorldHazardManager();
     this.scene.add(this.hazards.group);
     this.hazards.regenerateForShift(this.trackNetwork, startPos, 1);
 
-    this.landmarks = new OstravaLandmarksManager(this.stops);
+    this.landmarks = new OstravaLandmarksManager(
+      this.stops,
+      this.allTracks,
+      this.allRoads,
+      this.placedPlatforms
+    );
     this.scene.add(this.landmarks.group);
     this.landmarks.updateVisibility(initialPose.joint);
     const initPedRes = this.pedestrianSim.step(0.016, {
@@ -1460,7 +1467,15 @@ export class OstravaSceneManager {
       160
     );
     const gfx = getGraphicsPreset(this.graphicsPreset);
-    const group = buildChunkGroup(key, chunk, localTracks, localRoads, gfx.treesEnabled);
+    const group = buildChunkGroup(
+      key,
+      chunk,
+      localTracks,
+      localRoads,
+      gfx.treesEnabled,
+      this.placedPlatforms,
+      this.landmarks?.getPlacedFootprints() ?? []
+    );
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
     this.syncAiRoads();

@@ -652,13 +652,41 @@ export function computeStopPlatforms(
   return placed;
 }
 
+export function isPoleClearOfPlatforms(
+  poleX: number,
+  poleZ: number,
+  platforms: readonly PlacedPlatform[],
+  extraWidth = 0.85,
+  extraLength = 1.4
+): boolean {
+  for (const plat of platforms) {
+    const halfW = plat.width * 0.5 + extraWidth;
+    const halfL = plat.length * 0.5 + extraLength;
+    const broadR = Math.hypot(halfW, halfL) + 1;
+    const dx = poleX - plat.x;
+    const dz = poleZ - plat.z;
+    if (Math.abs(dx) > broadR || Math.abs(dz) > broadR) {
+      continue;
+    }
+    const cosA = Math.cos(plat.angle);
+    const sinA = Math.sin(plat.angle);
+    const lx = dx * cosA - dz * sinA;
+    const lz = dx * sinA + dz * cosA;
+    if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfL) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function computeCatenaryPoles(
   chunkTracks: readonly OsmTrack[],
   allTracks: readonly OsmTrack[],
-  allRoads: readonly OsmRoad[] = []
+  allRoads: readonly OsmRoad[] = [],
+  platforms: readonly PlacedPlatform[] = []
 ): PlacedCatenaryPole[] {
   const poles: PlacedCatenaryPole[] = [];
-  const candidateOffsets = [CATENARY_POLE_OFFSET, 2.95];
+  const candidateOffsets = [CATENARY_POLE_OFFSET, 2.95, 3.85, 4.65];
   const indexedRoads = indexVehicleRoads(allRoads);
 
   // Pre-filter tracks to bounding box of chunkTracks + 25m for fast point-to-track clearance
@@ -686,6 +714,13 @@ export function computeCatenaryPoles(
       r.maxZ >= minTz - 30 &&
       r.minZ <= maxTz + 30
   );
+  const nearPlatforms = platforms.filter(
+    (p) =>
+      p.x >= minTx - 40 &&
+      p.x <= maxTx + 40 &&
+      p.z >= minTz - 40 &&
+      p.z <= maxTz + 40
+  );
 
   const isValidPolePosition = (
     poleX: number,
@@ -702,6 +737,9 @@ export function computeCatenaryPoles(
       (other) => Math.hypot(other.x - poleX, other.z - poleZ) < 14
     );
     if (tooCloseToPole) {
+      return { valid: false, trackClearance: -1, distFromTrack };
+    }
+    if (!isPoleClearOfPlatforms(poleX, poleZ, nearPlatforms)) {
       return { valid: false, trackClearance: -1, distFromTrack };
     }
     const trackClearance = minDistancePointToTracks(poleX, poleZ, nearTracks);
@@ -805,42 +843,44 @@ export function computeCatenaryPoles(
             }
           }
 
-          // If default positions on this side fall on a road, attempt perpendicular curb shift
-          if (!sideHasDefault && localRoads.length > 0) {
-            const probeX = px + side.nx * CATENARY_POLE_OFFSET;
-            const probeZ = pz + side.nz * CATENARY_POLE_OFFSET;
+          // If default positions on this side fall on a road or platform, attempt perpendicular shift
+          if (!sideHasDefault) {
+            if (localRoads.length > 0) {
+              const probeX = px + side.nx * CATENARY_POLE_OFFSET;
+              const probeZ = pz + side.nz * CATENARY_POLE_OFFSET;
 
-            // Find the most intruding road near the probe point
-            let worstRoad: { item: IndexedRoad; closest: PolylineClosestPoint; clearance: number } | null =
-              null;
-            for (const item of localRoads) {
-              const closest = closestPointOnPolyline2D(probeX, probeZ, item.road.points);
-              if (!closest) {
-                continue;
+              // Find the most intruding road near the probe point
+              let worstRoad: { item: IndexedRoad; closest: PolylineClosestPoint; clearance: number } | null =
+                null;
+              for (const item of localRoads) {
+                const closest = closestPointOnPolyline2D(probeX, probeZ, item.road.points);
+                if (!closest) {
+                  continue;
+                }
+                const clearance = closest.dist - item.halfWidth;
+                if (!worstRoad || clearance < worstRoad.clearance) {
+                  worstRoad = { item, closest, clearance };
+                }
               }
-              const clearance = closest.dist - item.halfWidth;
-              if (!worstRoad || clearance < worstRoad.clearance) {
-                worstRoad = { item, closest, clearance };
+
+              if (worstRoad && worstRoad.clearance < POLE_ROAD_MARGIN) {
+                const halfW = worstRoad.item.halfWidth;
+                const c = worstRoad.closest;
+                const dx = probeX - c.closestX;
+                const dz = probeZ - c.closestZ;
+                const len = Math.hypot(dx, dz);
+                const outNx = len > 1e-4 ? dx / len : -c.tangentZ;
+                const outNz = len > 1e-4 ? dz / len : c.tangentX;
+
+                for (const curbMargin of [POLE_CURB_TARGET, 1.05]) {
+                  const shiftDist = halfW + curbMargin;
+                  considerCandidate(c.closestX + outNx * shiftDist, c.closestZ + outNz * shiftDist);
+                  considerCandidate(c.closestX - outNx * shiftDist, c.closestZ - outNz * shiftDist);
+                }
               }
             }
 
-            if (worstRoad && worstRoad.clearance < POLE_ROAD_MARGIN) {
-              const halfW = worstRoad.item.halfWidth;
-              const c = worstRoad.closest;
-              const dx = probeX - c.closestX;
-              const dz = probeZ - c.closestZ;
-              const len = Math.hypot(dx, dz);
-              const outNx = len > 1e-4 ? dx / len : -c.tangentZ;
-              const outNz = len > 1e-4 ? dz / len : c.tangentX;
-
-              for (const curbMargin of [POLE_CURB_TARGET, 1.05]) {
-                const shiftDist = halfW + curbMargin;
-                considerCandidate(c.closestX + outNx * shiftDist, c.closestZ + outNz * shiftDist);
-                considerCandidate(c.closestX - outNx * shiftDist, c.closestZ - outNz * shiftDist);
-              }
-            }
-
-            // Also scan outward along track normal up to MAX_POLE_ARM_REACH
+            // Scan outward along track normal (e.g. behind platform back edge) up to MAX_POLE_ARM_REACH
             for (let ext = 3.5; ext <= MAX_POLE_ARM_REACH; ext += 0.75) {
               considerCandidate(px + side.nx * ext, pz + side.nz * ext);
             }

@@ -1,15 +1,34 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { OsmBuilding, OsmChunk, OsmRoad, OsmStop, OsmTrack } from '../world/osmTypes.ts';
+import { worldToChunkCoords } from '../world/chunkManager.ts';
+import {
+  isBuildingPolygonClearOfCorridors,
+  type OrientedRect2D,
+} from '../world/corridorClearance.ts';
+import type { OsmBuilding, OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
 import {
   computeCatenaryPoles,
   computeStopPlatforms,
+  distancePointToSegment2D,
   getRoadHalfWidth,
+  isPoleClearOfPlatforms,
+  isVehicleRoad,
   minDistancePointToTracks,
   minRoadClearance,
   type PlacedCatenaryPole,
   type PlacedPlatform,
 } from '../world/stopPlacement.ts';
+import {
+  computeLayerMicroOffset,
+  Y_PLATFORM_TOP,
+  Y_RAIL_TOP,
+  Y_ROAD_ASPHALT,
+  Y_ROAD_MARKINGS,
+  Y_SIDEWALK,
+  Y_SLEEPERS,
+  Y_TRACK_BALLAST,
+  Y_TRACK_CROSSING_PANEL,
+} from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 
 const TRACK_GAUGE = 1.435;
@@ -28,6 +47,20 @@ const sharedMaterials = {
     roughnessMap: texLib.ballast.roughnessMap,
     roughness: 0.94,
     metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  }),
+  crossingPanel: new THREE.MeshStandardMaterial({
+    color: 0x64748b,
+    map: texLib.asphalt.map,
+    normalMap: texLib.asphalt.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughness: 0.82,
+    metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   }),
   rail: new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
@@ -49,6 +82,9 @@ const sharedMaterials = {
     roughnessMap: texLib.asphalt.roughnessMap,
     roughness: 0.88,
     metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   }),
   roadSidewalk: new THREE.MeshStandardMaterial({
     color: 0xe5e7eb,
@@ -58,6 +94,9 @@ const sharedMaterials = {
     roughnessMap: texLib.sidewalk.roughnessMap,
     roughness: 0.9,
     metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   }),
   roadPedestrian: new THREE.MeshStandardMaterial({
     color: 0xcbd5e1,
@@ -67,11 +106,17 @@ const sharedMaterials = {
     roughnessMap: texLib.sidewalk.roughnessMap,
     roughness: 0.88,
     metalness: 0.03,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   }),
   laneMarking: new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.78,
     metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   }),
   buildingWalls: new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -133,9 +178,9 @@ const sharedMaterials = {
     metalness: 0.6,
   }),
   catenaryWire: new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.38,
-    metalness: 0.75,
+    color: 0x3b4252,
+    roughness: 0.72,
+    metalness: 0.42,
     side: THREE.DoubleSide,
   }),
   streetLampBulb: new THREE.MeshStandardMaterial({
@@ -374,80 +419,197 @@ function makeGeometryFromBuffers(
   return geom;
 }
 
-function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void {
-  if (tracks.length === 0) {
+function pointBelongsToChunk(x: number, z: number, chunk: OsmChunk): boolean {
+  const cc = worldToChunkCoords(x, z, chunk.chunkSize);
+  return cc.cx === chunk.cx && cc.cz === chunk.cz;
+}
+
+function extractOwnedPolylines(
+  points: readonly (readonly [number, number])[],
+  chunk: OsmChunk
+): (readonly [number, number])[][] {
+  const runs: (readonly [number, number])[][] = [];
+  let current: (readonly [number, number])[] | null = null;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const midX = (a[0] + b[0]) * 0.5;
+    const midZ = (a[1] + b[1]) * 0.5;
+    if (pointBelongsToChunk(midX, midZ, chunk)) {
+      if (!current) {
+        current = [a, b];
+      } else {
+        current.push(b);
+      }
+    } else if (current) {
+      runs.push(current);
+      current = null;
+    }
+  }
+  if (current) {
+    runs.push(current);
+  }
+  return runs;
+}
+
+function isPointOnVehicleRoad(
+  x: number,
+  z: number,
+  roads: readonly OsmRoad[],
+  extraMargin = 0.9,
+  excludeRoadId?: number
+): boolean {
+  for (const r of roads) {
+    if (!isVehicleRoad(r) || (excludeRoadId !== undefined && r.id === excludeRoadId)) {
+      continue;
+    }
+    const maxDist = getRoadHalfWidth(r.highway) + extraMargin;
+    const pts = r.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [ax, az] = pts[i];
+      const [bx, bz] = pts[i + 1];
+      if (
+        Math.max(ax, bx) < x - maxDist ||
+        Math.min(ax, bx) > x + maxDist ||
+        Math.max(az, bz) < z - maxDist ||
+        Math.min(az, bz) > z + maxDist
+      ) {
+        continue;
+      }
+      if (distancePointToSegment2D(x, z, ax, az, bx, bz) <= maxDist) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildTrackMeshes(
+  chunk: OsmChunk,
+  allRoads: readonly OsmRoad[],
+  group: THREE.Group
+): void {
+  if (chunk.tracks.length === 0) {
     return;
   }
 
+  const vehicleRoads = allRoads.filter((r) => isVehicleRoad(r) && r.points.length >= 2);
   const ballastPos: number[] = [];
   const ballastNorm: number[] = [];
   const ballastUv: number[] = [];
+  const panelPos: number[] = [];
+  const panelNorm: number[] = [];
+  const panelUv: number[] = [];
   const railPos: number[] = [];
   const railNorm: number[] = [];
   const railUv: number[] = [];
   const sleeperTransforms: { x: number; z: number; angle: number }[] = [];
 
-  for (const track of tracks) {
-    appendBoxRibbon(
-      ballastPos,
-      ballastNorm,
-      {
-        points: track.points,
-        halfWidth: 1.3,
-        bottomY: 0.0,
-        topY: 0.08,
-        uvScaleU: 0.38,
-        uvScaleV: 0.35,
-      },
-      ballastUv
-    );
-    appendBoxRibbon(
-      railPos,
-      railNorm,
-      {
-        points: track.points,
-        halfWidth: 0.045,
-        bottomY: 0.08,
-        topY: 0.22,
-        offsetLateral: -HALF_GAUGE,
-        uvScaleU: 1 / 0.09,
-        uvScaleV: 0.5,
-      },
-      railUv
-    );
-    appendBoxRibbon(
-      railPos,
-      railNorm,
-      {
-        points: track.points,
-        halfWidth: 0.045,
-        bottomY: 0.08,
-        topY: 0.22,
-        offsetLateral: HALF_GAUGE,
-        uvScaleU: 1 / 0.09,
-        uvScaleV: 0.5,
-      },
-      railUv
-    );
+  for (let trackIdx = 0; trackIdx < chunk.tracks.length; trackIdx++) {
+    const track = chunk.tracks[trackIdx];
+    const ownedRuns = extractOwnedPolylines(track.points, chunk);
+    const ballastTopY = Y_TRACK_BALLAST + computeLayerMicroOffset(track.id ?? trackIdx, 5);
 
-    for (let i = 0; i < track.points.length - 1; i++) {
-      const [ax, az] = track.points[i];
-      const [bx, bz] = track.points[i + 1];
-      const dx = bx - ax;
-      const dz = bz - az;
-      const segLen = Math.hypot(dx, dz);
-      if (segLen < 0.2) {
-        continue;
-      }
-      const angle = Math.atan2(dx, dz);
-      const count = Math.max(1, Math.floor(segLen / SLEEPER_SPACING));
-      for (let s = 0; s < count; s++) {
-        const t = (s + 0.5) / count;
-        sleeperTransforms.push({
-          x: ax + dx * t,
-          z: az + dz * t,
-          angle,
-        });
+    for (const run of ownedRuns) {
+      appendBoxRibbon(
+        railPos,
+        railNorm,
+        {
+          points: run,
+          halfWidth: 0.036,
+          bottomY: Y_SLEEPERS,
+          topY: Y_RAIL_TOP,
+          offsetLateral: -HALF_GAUGE,
+          uvScaleU: 1 / 0.072,
+          uvScaleV: 0.5,
+        },
+        railUv
+      );
+      appendBoxRibbon(
+        railPos,
+        railNorm,
+        {
+          points: run,
+          halfWidth: 0.036,
+          bottomY: Y_SLEEPERS,
+          topY: Y_RAIL_TOP,
+          offsetLateral: HALF_GAUGE,
+          uvScaleU: 1 / 0.072,
+          uvScaleV: 0.5,
+        },
+        railUv
+      );
+
+      for (let i = 0; i < run.length - 1; i++) {
+        const [ax, az] = run[i];
+        const [bx, bz] = run[i + 1];
+        const dx = bx - ax;
+        const dz = bz - az;
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.15) continue;
+
+        const subSteps = Math.max(1, Math.ceil(segLen / 2.2));
+        const angle = Math.atan2(dx, dz);
+
+        for (let step = 0; step < subSteps; step++) {
+          const t0 = step / subSteps;
+          const t1 = (step + 1) / subSteps;
+          const sx0 = ax + dx * t0;
+          const sz0 = az + dz * t0;
+          const sx1 = ax + dx * t1;
+          const sz1 = az + dz * t1;
+          const mx = (sx0 + sx1) * 0.5;
+          const mz = (sz0 + sz1) * 0.5;
+          const subLen = segLen / subSteps;
+
+          const isCrossing = isPointOnVehicleRoad(mx, mz, vehicleRoads, 0.85);
+          if (isCrossing) {
+            appendBoxRibbon(
+              panelPos,
+              panelNorm,
+              {
+                points: [
+                  [sx0, sz0],
+                  [sx1, sz1],
+                ],
+                halfWidth: 1.32,
+                bottomY: 0.0,
+                topY: Y_TRACK_CROSSING_PANEL,
+                uvScaleU: 0.38,
+                uvScaleV: 0.45,
+              },
+              panelUv
+            );
+          } else {
+            appendBoxRibbon(
+              ballastPos,
+              ballastNorm,
+              {
+                points: [
+                  [sx0, sz0],
+                  [sx1, sz1],
+                ],
+                halfWidth: 1.3,
+                bottomY: 0.0,
+                topY: ballastTopY,
+                uvScaleU: 0.38,
+                uvScaleV: 0.35,
+              },
+              ballastUv
+            );
+
+            const sleeperCount = Math.max(1, Math.floor(subLen / SLEEPER_SPACING));
+            for (let s = 0; s < sleeperCount; s++) {
+              const st = (s + 0.5) / sleeperCount;
+              sleeperTransforms.push({
+                x: sx0 + (sx1 - sx0) * st,
+                z: sz0 + (sz1 - sz0) * st,
+                angle,
+              });
+            }
+          }
+        }
       }
     }
   }
@@ -460,6 +622,14 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
     group.add(mesh);
   }
 
+  const panelGeom = makeGeometryFromBuffers(panelPos, panelNorm, panelUv);
+  if (panelGeom) {
+    const mesh = new THREE.Mesh(panelGeom, sharedMaterials.crossingPanel);
+    mesh.receiveShadow = true;
+    mesh.name = 'chunk-crossing-panels';
+    group.add(mesh);
+  }
+
   const railGeom = makeGeometryFromBuffers(railPos, railNorm, railUv);
   if (railGeom) {
     const mesh = new THREE.Mesh(railGeom, sharedMaterials.rail);
@@ -469,7 +639,7 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
   }
 
   if (sleeperTransforms.length > 0) {
-    const sleeperGeom = new THREE.BoxGeometry(2.15, 0.09, 0.22);
+    const sleeperGeom = new THREE.BoxGeometry(2.15, 0.045, 0.22);
     const instanced = new THREE.InstancedMesh(
       sleeperGeom,
       sharedMaterials.sleeper,
@@ -481,7 +651,7 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
     const dummy = new THREE.Object3D();
     for (let i = 0; i < sleeperTransforms.length; i++) {
       const tr = sleeperTransforms[i];
-      dummy.position.set(tr.x, 0.085, tr.z);
+      dummy.position.set(tr.x, Y_SLEEPERS - 0.0225, tr.z);
       dummy.rotation.set(0, tr.angle, 0);
       dummy.updateMatrix();
       instanced.setMatrixAt(i, dummy.matrix);
@@ -492,33 +662,38 @@ function buildTrackMeshes(tracks: readonly OsmTrack[], group: THREE.Group): void
 }
 
 function buildCatenaryMeshes(
-  chunkTracks: readonly OsmTrack[],
+  chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
   allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
   group: THREE.Group
 ): void {
-  if (chunkTracks.length === 0) {
+  if (chunk.tracks.length === 0) {
     return;
   }
 
   const wirePos: number[] = [];
   const wireNorm: number[] = [];
 
-  for (const track of chunkTracks) {
-    appendBoxRibbon(wirePos, wireNorm, {
-      points: track.points,
-      halfWidth: 0.025,
-      bottomY: 4.3,
-      topY: 4.35,
-      includeBottom: true,
-    });
-    appendBoxRibbon(wirePos, wireNorm, {
-      points: track.points,
-      halfWidth: 0.018,
-      bottomY: 4.92,
-      topY: 4.96,
-      includeBottom: true,
-    });
+  for (const track of chunk.tracks) {
+    const ownedRuns = extractOwnedPolylines(track.points, chunk);
+    for (const run of ownedRuns) {
+      // Realistic thin overhead contact wire (aligned at y=4.54m) & messenger cable
+      appendBoxRibbon(wirePos, wireNorm, {
+        points: run,
+        halfWidth: 0.014,
+        bottomY: 4.525,
+        topY: 4.553,
+        includeBottom: true,
+      });
+      appendBoxRibbon(wirePos, wireNorm, {
+        points: run,
+        halfWidth: 0.011,
+        bottomY: 5.08,
+        topY: 5.102,
+        includeBottom: true,
+      });
+    }
   }
 
   const wireGeom = makeGeometryFromBuffers(wirePos, wireNorm);
@@ -528,7 +703,13 @@ function buildCatenaryMeshes(
     group.add(mesh);
   }
 
-  const poles: PlacedCatenaryPole[] = computeCatenaryPoles(chunkTracks, allTracks, allRoads);
+  const poles: PlacedCatenaryPole[] = computeCatenaryPoles(
+    chunk.tracks,
+    allTracks,
+    allRoads,
+    platforms
+  ).filter((p) => pointBelongsToChunk(p.x, p.z, chunk));
+
   if (poles.length === 0) {
     return;
   }
@@ -626,8 +807,8 @@ function appendDashedCenterline(
               [ax + (bx - ax) * t1, az + (bz - az) * t1],
             ],
             halfWidth: 0.08,
-            bottomY: 0.045,
-            topY: 0.052,
+            bottomY: Y_ROAD_ASPHALT + 0.008,
+            topY: Y_ROAD_MARKINGS,
           });
         }
         s = stepEnd + gapLen;
@@ -639,10 +820,17 @@ function appendDashedCenterline(
   }
 }
 
-function buildRoadMesh(roads: readonly OsmRoad[], group: THREE.Group): void {
-  if (roads.length === 0) {
+function buildRoadMesh(
+  chunk: OsmChunk,
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
+  group: THREE.Group
+): void {
+  if (chunk.roads.length === 0) {
     return;
   }
+  const vehicleRoads = allRoads.filter((r) => isVehicleRoad(r) && r.points.length >= 2);
   const asphaltPos: number[] = [];
   const asphaltNorm: number[] = [];
   const asphaltUv: number[] = [];
@@ -655,58 +843,130 @@ function buildRoadMesh(roads: readonly OsmRoad[], group: THREE.Group): void {
   const markingPos: number[] = [];
   const markingNorm: number[] = [];
 
-  for (const road of roads) {
+  const isSidewalkPointBlocked = (px: number, pz: number, sourceRoadId: number): boolean => {
+    if (isPointOnVehicleRoad(px, pz, vehicleRoads, 0.45, sourceRoadId)) {
+      return true;
+    }
+    if (minDistancePointToTracks(px, pz, allTracks) < 2.6) {
+      return true;
+    }
+    if (!isPoleClearOfPlatforms(px, pz, platforms, 0.5, 0.5)) {
+      return true;
+    }
+    return false;
+  };
+
+  for (let roadIdx = 0; roadIdx < chunk.roads.length; roadIdx++) {
+    const road = chunk.roads[roadIdx];
     const halfWidth = getRoadHalfWidth(road.highway);
+    const ownedRuns = extractOwnedPolylines(road.points, chunk);
+    const asphaltTopY = Y_ROAD_ASPHALT + computeLayerMicroOffset(road.id ?? roadIdx, 4);
+
     if (road.highway === 'pedestrian') {
-      appendBoxRibbon(
-        pedestrianPos,
-        pedestrianNorm,
-        {
-          points: road.points,
-          halfWidth,
-          bottomY: -0.02,
-          topY: 0.032,
-          uvScaleU: 0.45,
-          uvScaleV: 0.45,
-        },
-        pedestrianUv
-      );
+      for (const run of ownedRuns) {
+        appendBoxRibbon(
+          pedestrianPos,
+          pedestrianNorm,
+          {
+            points: run,
+            halfWidth,
+            bottomY: 0.0,
+            topY: Y_SIDEWALK,
+            uvScaleU: 0.45,
+            uvScaleV: 0.45,
+          },
+          pedestrianUv
+        );
+      }
       for (const [px, pz] of road.points) {
-        appendFlatDisc(pedestrianPos, pedestrianNorm, px, pz, halfWidth, 0.032, 8, pedestrianUv, 0.45);
+        if (pointBelongsToChunk(px, pz, chunk)) {
+          appendFlatDisc(pedestrianPos, pedestrianNorm, px, pz, halfWidth, Y_SIDEWALK, 8, pedestrianUv, 0.45);
+        }
       }
     } else {
-      appendBoxRibbon(
-        sidewalkPos,
-        sidewalkNorm,
-        {
-          points: road.points,
-          halfWidth: halfWidth + 1.3,
-          bottomY: -0.02,
-          topY: 0.022,
-          uvScaleU: 0.45,
-          uvScaleV: 0.45,
-        },
-        sidewalkUv
-      );
-      appendBoxRibbon(
-        asphaltPos,
-        asphaltNorm,
-        {
-          points: road.points,
-          halfWidth,
-          bottomY: -0.02,
-          topY: 0.045,
-          uvScaleU: 1 / (halfWidth * 2),
-          uvScaleV: 0.14,
-        },
-        asphaltUv
-      );
-      for (const [px, pz] of road.points) {
-        appendFlatDisc(sidewalkPos, sidewalkNorm, px, pz, halfWidth + 1.3, 0.022, 8, sidewalkUv, 0.45);
-        appendFlatDisc(asphaltPos, asphaltNorm, px, pz, halfWidth, 0.045, 10, asphaltUv, 0.14);
+      for (const run of ownedRuns) {
+        appendBoxRibbon(
+          asphaltPos,
+          asphaltNorm,
+          {
+            points: run,
+            halfWidth,
+            bottomY: 0.0,
+            topY: asphaltTopY,
+            uvScaleU: 1 / (halfWidth * 2),
+            uvScaleV: 0.14,
+          },
+          asphaltUv
+        );
+
+        // Emit separate left/right sidewalk ribbons clipped cleanly against intersections, tracks, and platforms
+        const swOffset = halfWidth + 0.675;
+        for (let i = 0; i < run.length - 1; i++) {
+          const [ax, az] = run[i];
+          const [bx, bz] = run[i + 1];
+          const dx = bx - ax;
+          const dz = bz - az;
+          const segLen = Math.hypot(dx, dz);
+          if (segLen < 0.2) continue;
+
+          const nx = -dz / segLen;
+          const nz = dx / segLen;
+          const subSteps = Math.max(1, Math.ceil(segLen / 3.5));
+
+          for (const side of [-1, 1] as const) {
+            for (let step = 0; step < subSteps; step++) {
+              const t0 = step / subSteps;
+              const t1 = (step + 1) / subSteps;
+              const sx0 = ax + dx * t0;
+              const sz0 = az + dz * t0;
+              const sx1 = ax + dx * t1;
+              const sz1 = az + dz * t1;
+
+              const ox0 = sx0 + nx * swOffset * side;
+              const oz0 = sz0 + nz * swOffset * side;
+              const ox1 = sx1 + nx * swOffset * side;
+              const oz1 = sz1 + nz * swOffset * side;
+              const omx = (ox0 + ox1) * 0.5;
+              const omz = (oz0 + oz1) * 0.5;
+
+              if (
+                isSidewalkPointBlocked(ox0, oz0, road.id) ||
+                isSidewalkPointBlocked(omx, omz, road.id) ||
+                isSidewalkPointBlocked(ox1, oz1, road.id)
+              ) {
+                continue;
+              }
+
+              appendBoxRibbon(
+                sidewalkPos,
+                sidewalkNorm,
+                {
+                  points: [
+                    [sx0, sz0],
+                    [sx1, sz1],
+                  ],
+                  halfWidth: 0.675,
+                  offsetLateral: swOffset * side,
+                  bottomY: 0.0,
+                  topY: Y_SIDEWALK,
+                  uvScaleU: 0.45,
+                  uvScaleV: 0.45,
+                },
+                sidewalkUv
+              );
+            }
+          }
+        }
+
+        if (road.highway === 'primary' || road.highway === 'secondary') {
+          appendDashedCenterline(markingPos, markingNorm, run);
+        }
       }
-      if (road.highway === 'primary' || road.highway === 'secondary') {
-        appendDashedCenterline(markingPos, markingNorm, road.points);
+
+      for (const [px, pz] of road.points) {
+        if (pointBelongsToChunk(px, pz, chunk)) {
+          appendFlatDisc(asphaltPos, asphaltNorm, px, pz, halfWidth, asphaltTopY, 10, asphaltUv, 0.14);
+        }
       }
     }
   }
@@ -763,8 +1023,15 @@ function polygonSignedArea(points: readonly (readonly [number, number])[]): numb
   return area * 0.5;
 }
 
-function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Group): void {
-  if (buildings.length === 0) {
+function buildBuildingsMesh(
+  chunk: OsmChunk,
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
+  landmarkFootprints: readonly OrientedRect2D[],
+  group: THREE.Group
+): void {
+  if (chunk.buildings.length === 0) {
     return;
   }
   const wallPos: number[] = [];
@@ -777,7 +1044,7 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
   const roofCol: number[] = [];
   const roofUv: number[] = [];
 
-  for (const b of buildings) {
+  for (const b of chunk.buildings) {
     if (b.points.length < 3) {
       continue;
     }
@@ -791,6 +1058,22 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
         : b.points;
 
     if (ring.length < 3 || Math.abs(polygonSignedArea(ring)) < 4) {
+      continue;
+    }
+
+    let centX = 0;
+    let centZ = 0;
+    for (const [px, pz] of ring) {
+      centX += px;
+      centZ += pz;
+    }
+    centX /= ring.length;
+    centZ /= ring.length;
+    if (!pointBelongsToChunk(centX, centZ, chunk)) {
+      continue;
+    }
+
+    if (!isBuildingPolygonClearOfCorridors(ring, allTracks, allRoads, platforms, landmarkFootprints)) {
       continue;
     }
 
@@ -886,18 +1169,20 @@ function buildBuildingsMesh(buildings: readonly OsmBuilding[], group: THREE.Grou
 }
 
 function buildStopMeshes(
-  stops: readonly OsmStop[],
+  chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
   group: THREE.Group
 ): PlacedPlatform[] {
-  const platforms: PlacedPlatform[] = computeStopPlatforms(stops, allTracks);
+  const ownedStops = chunk.stops.filter((s) => pointBelongsToChunk(s.x, s.z, chunk));
+  const platforms: PlacedPlatform[] = computeStopPlatforms(ownedStops, allTracks);
   if (platforms.length === 0) {
     return platforms;
   }
 
   const n = platforms.length;
+  const platHeight = 0.3;
   const platInst = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 0.43, 1),
+    new THREE.BoxGeometry(1, platHeight, 1),
     sharedMaterials.platform,
     n
   );
@@ -971,9 +1256,9 @@ function buildStopMeshes(
     scale.set(1, 1, 1);
     parentMat.compose(pos, quat, scale);
 
-    // 1. Platform slab
+    // 1. Platform slab (top exactly at Y_PLATFORM_TOP = 0.28, base slightly below 0)
     localMat.compose(
-      new THREE.Vector3(0, 0.065, 0),
+      new THREE.Vector3(0, Y_PLATFORM_TOP - 0.15, 0),
       new THREE.Quaternion(),
       new THREE.Vector3(p.width, 1, p.length)
     );
@@ -981,7 +1266,7 @@ function buildStopMeshes(
 
     // 2. Yellow safety rim
     localMat.compose(
-      new THREE.Vector3(-p.width * 0.5 + 0.16, 0.285, 0),
+      new THREE.Vector3(-p.width * 0.5 + 0.16, Y_PLATFORM_TOP + 0.006, 0),
       new THREE.Quaternion(),
       new THREE.Vector3(1, 1, Math.max(1, p.length - 0.2))
     );
@@ -1092,9 +1377,10 @@ function buildTreeMeshes(
         const px = ax + dx * t + nx * offset * side;
         const pz = az + dz * t + nz * offset * side;
 
+        if (!pointBelongsToChunk(px, pz, chunk)) continue;
         if (minDistancePointToTracks(px, pz, allTracks) < 4.8) continue;
         if (minRoadClearance(px, pz, allRoads) < 2.1) continue;
-        if (platforms.some((p) => Math.hypot(p.x - px, p.z - pz) < p.length * 0.5 + 3.0)) continue;
+        if (!isPoleClearOfPlatforms(px, pz, platforms, 1.5, 2.0)) continue;
         if (isInsideAnyBuilding(px, pz, chunk.buildings)) continue;
         if (trees.some((tr) => Math.hypot(tr.x - px, tr.z - pz) < 13)) continue;
 
@@ -1158,15 +1444,16 @@ function buildTreeMeshes(
 }
 
 function buildStreetLampMeshes(
-  chunkRoads: readonly OsmRoad[],
+  chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
   allRoads: readonly OsmRoad[],
+  platforms: readonly PlacedPlatform[],
   group: THREE.Group
 ): void {
   const lamps: { x: number; z: number; angle: number }[] = [];
   const majorHighways = new Set(['primary', 'secondary', 'tertiary']);
 
-  for (const road of chunkRoads) {
+  for (const road of chunk.roads) {
     if (!majorHighways.has(road.highway) || road.points.length < 2) continue;
     const curbOffset = getRoadHalfWidth(road.highway) + 0.85;
     let accum = 22;
@@ -1193,9 +1480,11 @@ function buildStreetLampMeshes(
           const px = ax + ux * d + rightX * curbOffset * side;
           const pz = az + uz * d + rightZ * curbOffset * side;
           if (
+            pointBelongsToChunk(px, pz, chunk) &&
             !lamps.some((l) => Math.hypot(l.x - px, l.z - pz) < 28) &&
             minDistancePointToTracks(px, pz, allTracks) >= 2.2 &&
-            minRoadClearance(px, pz, allRoads) >= 0.35
+            minRoadClearance(px, pz, allRoads) >= 0.35 &&
+            isPoleClearOfPlatforms(px, pz, platforms, 0.8, 1.0)
           ) {
             lamps.push({
               x: px,
@@ -1293,9 +1582,10 @@ function buildStreetDetailsMeshes(
         const px = ax + ux * (segLen * 0.45) + nx * bayOffset * side;
         const pz = az + uz * (segLen * 0.45) + nz * bayOffset * side;
         if (
+          pointBelongsToChunk(px, pz, chunk) &&
           minDistancePointToTracks(px, pz, allTracks) >= 3.35 &&
           minRoadClearance(px, pz, allRoads) >= 0.4 &&
-          !platforms.some((p) => Math.hypot(p.x - px, p.z - pz) < p.length * 0.5 + 3.0) &&
+          isPoleClearOfPlatforms(px, pz, platforms, 1.5, 2.0) &&
           !isInsideAnyBuilding(px, pz, chunk.buildings) &&
           !parkedCars.some((c) => Math.hypot(c.x - px, c.z - pz) < 7.5)
         ) {
@@ -1312,8 +1602,10 @@ function buildStreetDetailsMeshes(
         const sx = ax + ux * 4.5 + nx * (roadHalf + 1.0);
         const sz = az + uz * 4.5 + nz * (roadHalf + 1.0);
         if (
+          pointBelongsToChunk(sx, sz, chunk) &&
           minDistancePointToTracks(sx, sz, allTracks) >= 2.5 &&
           minRoadClearance(sx, sz, allRoads) >= 0.35 &&
+          isPoleClearOfPlatforms(sx, sz, platforms, 0.8, 1.0) &&
           !pedSignals.some((p) => Math.hypot(p.x - sx, p.z - sz) < 24)
         ) {
           pedSignals.push({ x: sx, z: sz, yaw });
@@ -1392,22 +1684,33 @@ export function buildChunkGroup(
   chunk: OsmChunk,
   allTracks: readonly OsmTrack[] = chunk.tracks,
   allRoads: readonly OsmRoad[] = chunk.roads,
-  treesEnabled = true
+  treesEnabled = true,
+  allPlatforms: readonly PlacedPlatform[] = [],
+  landmarkFootprints: readonly OrientedRect2D[] = []
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = `chunk-${key}`;
-  group.userData.chunkCenter = {
-    x: (chunk.cx + 0.5) * chunk.chunkSize,
-    z: (chunk.cz + 0.5) * chunk.chunkSize,
-  };
-  buildRoadMesh(chunk.roads, group);
-  buildTrackMeshes(chunk.tracks, group);
-  buildCatenaryMeshes(chunk.tracks, allTracks, allRoads, group);
-  buildStreetLampMeshes(chunk.roads, allTracks, allRoads, group);
-  const platforms = buildStopMeshes(chunk.stops, allTracks, group);
-  buildBuildingsMesh(chunk.buildings, group);
-  buildTreeMeshes(chunk, allTracks, allRoads, platforms, group, treesEnabled);
-  buildStreetDetailsMeshes(chunk, allTracks, allRoads, platforms, group);
+  const centerX = (chunk.cx + 0.5) * chunk.chunkSize;
+  const centerZ = (chunk.cz + 0.5) * chunk.chunkSize;
+  group.userData.chunkCenter = { x: centerX, z: centerZ };
+
+  const localPlatforms = buildStopMeshes(chunk, allTracks, group);
+  const nearPlatforms =
+    allPlatforms.length > 0
+      ? allPlatforms.filter(
+          (p) =>
+            Math.abs(p.x - centerX) <= chunk.chunkSize &&
+            Math.abs(p.z - centerZ) <= chunk.chunkSize
+        )
+      : localPlatforms;
+
+  buildRoadMesh(chunk, allTracks, allRoads, nearPlatforms, group);
+  buildTrackMeshes(chunk, allRoads, group);
+  buildCatenaryMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
+  buildStreetLampMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
+  buildBuildingsMesh(chunk, allTracks, allRoads, nearPlatforms, landmarkFootprints, group);
+  buildTreeMeshes(chunk, allTracks, allRoads, nearPlatforms, group, treesEnabled);
+  buildStreetDetailsMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   return group;
 }
 

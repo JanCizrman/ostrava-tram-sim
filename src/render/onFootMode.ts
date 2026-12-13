@@ -14,6 +14,7 @@ import {
   type Obb2D,
   type PlayerState,
 } from '../core/index.ts';
+import { CAMERA_NEAR_CAB } from './surfaceLayers.ts';
 import type { TramCameraController } from './cameraController.ts';
 import type { PlayerModel, PlayerToolKind } from './playerModel.ts';
 import type { OnFootHud } from '../ui/onFootHud.ts';
@@ -137,6 +138,7 @@ export class OnFootModeController {
 
     this.cameraCtl.setExternalControl(true);
     this.cameraCtl.camera.fov = 72;
+    this.cameraCtl.camera.near = CAMERA_NEAR_CAB;
     this.cameraCtl.camera.updateProjectionMatrix();
 
     const w = playerWorldPosition(this.playerState, pose, DEFAULT_TRAM_WALK_LAYOUT);

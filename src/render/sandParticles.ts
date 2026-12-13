@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { tramLocalToWorld, type ArticulatedPose } from '../core/index.ts';
+import { Y_RAIL_TOP } from './surfaceLayers.ts';
 
 const MAX_SAND_PARTICLES = 640;
 const EMISSION_RATE_PER_SEC = 420;
 const MAX_DECAL_INSTANCES = 260;
 const DECAL_LIFETIME_SEC = 15.0;
 const RAIL_HALF_GAUGE = 0.7175;
-const RAIL_TOP_Y = 0.224;
+const RAIL_TOP_Y = Y_RAIL_TOP + 0.004;
 const FRONT_BOGIE_V = 9.3;
 
 const SAND_VERTEX_SHADER = `

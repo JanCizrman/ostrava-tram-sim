@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { resolveLandmarkAnchors, type StopPoint, type Vec2 } from '../core/index.ts';
+import type { OsmRoad, OsmTrack } from './osmTypes.ts';
+import type { PlacedPlatform } from './stopPlacement.ts';
+import {
+  findClearLandmarkPlacement,
+  LANDMARK_FOOTPRINTS,
+  type OrientedRect2D,
+} from './corridorClearance.ts';
 
 function box(w: number, h: number, d: number, x: number, y: number, z: number, ry = 0): THREE.BufferGeometry {
   const g = new THREE.BoxGeometry(w, h, d);
@@ -59,6 +66,7 @@ function createStationSignTexture(text: string): THREE.CanvasTexture {
 export class OstravaLandmarksManager {
   readonly group = new THREE.Group();
   private readonly landmarkGroups: THREE.Group[] = [];
+  private readonly placedFootprints: OrientedRect2D[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
@@ -73,7 +81,12 @@ export class OstravaLandmarksManager {
   private readonly boltGlowMat: THREE.MeshStandardMaterial;
   private readonly dpoBlueMat: THREE.MeshStandardMaterial;
 
-  constructor(stops: readonly StopPoint[]) {
+  constructor(
+    stops: readonly StopPoint[],
+    tracks: readonly OsmTrack[] = [],
+    roads: readonly OsmRoad[] = [],
+    platforms: readonly PlacedPlatform[] = []
+  ) {
     this.group.name = 'ostrava-landmarks';
 
     this.rustSteelMat = new THREE.MeshStandardMaterial({
@@ -141,6 +154,29 @@ export class OstravaLandmarksManager {
 
     const anchors = resolveLandmarkAnchors(stops);
     for (const anchor of anchors) {
+      const dims = LANDMARK_FOOTPRINTS[anchor.id];
+      const placement =
+        tracks.length > 0 || roads.length > 0 || platforms.length > 0
+          ? findClearLandmarkPlacement(anchor, dims, tracks, roads, platforms, 90)
+          : {
+              x: anchor.x,
+              z: anchor.z,
+              yaw: anchor.yaw,
+              shiftedMeters: 0,
+              clearance: {
+                clear: true,
+                minTrackDist: Infinity,
+                minRoadDist: Infinity,
+                minPlatformDist: Infinity,
+                nearestTrackPoint: null,
+              },
+            };
+
+      if (!placement) {
+        // Never spawn a landmark if no conflict-free plot exists within 90 m
+        continue;
+      }
+
       let g: THREE.Group;
       if (anchor.id === 'dolni_vitkovice') {
         g = this.buildDolniVitkovice();
@@ -152,11 +188,22 @@ export class OstravaLandmarksManager {
         g = this.buildCentrumElektra();
       }
       g.name = `landmark-${anchor.id}`;
-      g.position.set(anchor.x, 0, anchor.z);
-      g.rotation.y = anchor.yaw;
+      g.position.set(placement.x, 0, placement.z);
+      g.rotation.y = placement.yaw;
       this.landmarkGroups.push(g);
+      this.placedFootprints.push({
+        cx: placement.x,
+        cz: placement.z,
+        halfWidth: dims.halfWidth,
+        halfDepth: dims.halfDepth,
+        yaw: placement.yaw,
+      });
       this.group.add(g);
     }
+  }
+
+  getPlacedFootprints(): readonly OrientedRect2D[] {
+    return this.placedFootprints;
   }
 
   private addMerged(
