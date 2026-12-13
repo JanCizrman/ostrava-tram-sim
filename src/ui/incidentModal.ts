@@ -5,6 +5,7 @@ export interface IncidentModalInfo {
   readonly title: string;
   readonly cause: string;
   readonly fineCzk: number;
+  readonly distanceMeters?: number;
 }
 
 export interface IncidentModalCallbacks {
@@ -19,8 +20,11 @@ export class IncidentModal {
   private readonly backdrop: HTMLDivElement;
   private readonly titleEl: HTMLElement;
   private readonly causeEl: HTMLElement;
+  private readonly distanceRowEl: HTMLElement;
+  private readonly distanceValEl: HTMLElement;
   private readonly fineEl: HTMLElement;
   private readonly clearBtn: HTMLButtonElement;
+  private readonly restartBtn: HTMLButtonElement;
 
   constructor(container: HTMLElement, callbacks: IncidentModalCallbacks) {
     this.backdrop = document.createElement('div');
@@ -55,6 +59,10 @@ export class IncidentModal {
             <div style="font-size:0.72rem;color:#94a3b8;font-weight:700;text-transform:uppercase;">Příčina události</div>
             <div data-role="incident-cause" style="font-size:0.9rem;font-weight:700;color:#f8fafc;margin-top:3px;">—</div>
           </div>
+          <div data-role="incident-dist-row" style="display:none;align-items:center;justify-content:space-between;padding:8px 12px;border-radius:10px;background:rgba(2,6,23,0.65);border:1px solid rgba(251,191,36,0.35);">
+            <span style="font-size:0.8rem;font-weight:700;color:#fde68a;">Vykolejená vzdálenost</span>
+            <span data-role="incident-dist-val" style="font-size:0.9rem;font-weight:900;color:#fef08a;">0 m</span>
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:10px;background:rgba(127,29,29,0.24);border:1px solid rgba(248,113,113,0.38);">
             <span style="font-size:0.8rem;font-weight:700;color:#fecaca;">Škodní protokol / pokuta DPO</span>
             <span data-role="incident-fine" style="font-size:0.92rem;font-weight:900;color:#fca5a5;">-0 Kč</span>
@@ -73,8 +81,11 @@ export class IncidentModal {
 
     this.titleEl = this.backdrop.querySelector('[data-role="incident-title"]')!;
     this.causeEl = this.backdrop.querySelector('[data-role="incident-cause"]')!;
+    this.distanceRowEl = this.backdrop.querySelector('[data-role="incident-dist-row"]')!;
+    this.distanceValEl = this.backdrop.querySelector('[data-role="incident-dist-val"]')!;
     this.fineEl = this.backdrop.querySelector('[data-role="incident-fine"]')!;
     this.clearBtn = this.backdrop.querySelector('[data-role="incident-clear-btn"]')!;
+    this.restartBtn = this.backdrop.querySelector('[data-role="incident-restart-btn"]')!;
 
     this.clearBtn.addEventListener('click', () => {
       this.hide();
@@ -92,10 +103,17 @@ export class IncidentModal {
     this.titleEl.textContent = info.title;
     this.causeEl.textContent = info.cause;
     this.fineEl.textContent = `-${formatCzkAmount(info.fineCzk)}`;
+    if (info.kind === 'derailment' && typeof info.distanceMeters === 'number') {
+      this.distanceRowEl.style.display = 'flex';
+      this.distanceValEl.textContent = `${info.distanceMeters.toFixed(1)} m`;
+    } else {
+      this.distanceRowEl.style.display = 'none';
+    }
     this.clearBtn.textContent =
       info.kind === 'derailment'
-        ? 'Nakolejit soupravu a pokračovat'
+        ? 'Nakolejit na nejbližší přímý úsek'
         : 'Odklidit nehodu a pokračovat';
+    this.restartBtn.textContent = info.kind === 'derailment' ? 'Restartovat' : 'Restartovat směnu';
     this.backdrop.style.display = 'flex';
   }
 

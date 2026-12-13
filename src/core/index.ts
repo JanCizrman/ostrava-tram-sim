@@ -32,4 +32,7 @@ export * from './audio.ts';
 export * from './hazards.ts';
 export * from './driverReport.ts';
 export * from './collision.ts';
+export * from './wipers.ts';
+export * from './playerController.ts';
+export * from './derailmentPhysics.ts';
 export * from './dispecer/index.ts';

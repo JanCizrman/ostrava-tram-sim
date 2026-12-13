@@ -1120,7 +1120,7 @@ export class TramHud {
 
             <div class="tsw-ind-row">
               <button type="button" class="tsw-ind-btn" data-role="ind-doors">Dveře [E]</button>
-              <button type="button" class="tsw-ind-btn" data-role="ind-bell">Zvonek [Mez]</button>
+              <button type="button" class="tsw-ind-btn" data-role="ind-bell">Zvonek [B]</button>
               <button type="button" class="tsw-ind-btn" data-role="ind-switch">Výhybka [G]</button>
               <button type="button" class="tsw-ind-btn" data-role="ind-cruise">Tempomat [T]</button>
               <button type="button" class="tsw-ind-btn" data-role="ind-mirror">Zrcátko [R]</button>

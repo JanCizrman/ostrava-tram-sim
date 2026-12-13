@@ -12,15 +12,18 @@ import {
   computeDriverReport,
   createInitialNetworkTramState,
   createIzsTrackerState,
+  createWiperState,
   detectTramCollisions,
   evaluateDerailment,
   evaluatePlayerIzsInteraction,
   extractSavedProgressSummary,
   findNearestStop,
+  findRerailOffset,
   formatHeadlightLabel,
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
   formatSwitchDirectionLabel,
+  formatWiperModeLabel,
   getAtmospherePreset,
   getControllerNotchSpec,
   getGraphicsPreset,
@@ -31,11 +34,13 @@ import {
   loadSaveData,
   nextAtmosphere,
   nextHeadlightMode,
+  nextWiperMode,
   resetSaveData,
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
   saveGameData,
   stepControllerNotch,
+  stepWipers,
   type ArticulatedPose,
   type AtmosphereId,
   type AtmospherePreset,
@@ -44,6 +49,7 @@ import {
   type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
+  type NetworkTramPosition,
   type NetworkTramState,
   type OstravaSaveData,
   type RealismMode,
@@ -55,6 +61,7 @@ import {
   type TramModelId,
   type UpcomingTramSignal,
   type Vec2,
+  type WiperState,
 } from '../core/index.ts';
 import { WorldChunkManager } from '../world/chunkManager.ts';
 import { WorldHazardManager } from '../world/hazards.ts';
@@ -71,10 +78,12 @@ import {
   setChunkAtmosphere,
 } from './chunkMeshBuilder.ts';
 import { ElpBoardManager } from './elpBoards.ts';
+import { DerailmentController } from './derailmentController.ts';
 import { ProceduralEnvironmentManager } from './environment.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
+import { SandParticleSystem } from './sandParticles.ts';
 import { SideMirrorRenderer } from './sideMirror.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { getSharedTextureLibrary } from './textures.ts';
@@ -181,6 +190,11 @@ export class OstravaSceneManager {
   private landmarks: OstravaLandmarksManager | null = null;
   private readonly elpBoards = new ElpBoardManager();
   private readonly pantographSparks = new PantographSparkSystem();
+  private readonly sandParticles: SandParticleSystem;
+  private readonly derailCtl: DerailmentController;
+  private derailStartPosition: NetworkTramPosition | null = null;
+  private activeDerailCause = '';
+  private readonly wiperState: WiperState = createWiperState('off');
   private readonly sideMirror: SideMirrorRenderer;
   private slowZoneActive = false;
   private hazardWarningActive = false;
@@ -349,12 +363,15 @@ export class OstravaSceneManager {
     this.scene.add(this.pantographSparks.group);
 
     this.tram = new StadlerTangoNF2();
+    this.tram.setLegacySandDustVisible(false);
     this.scene.add(this.tram.root);
+    this.sandParticles = new SandParticleSystem(this.scene);
 
     this.cameraController = new TramCameraController(
       this.renderer.domElement,
       window.innerWidth / Math.max(1, window.innerHeight)
     );
+    this.derailCtl = new DerailmentController(this.scene, this.tram, this.cameraController);
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
     this.postProcessing = new PostProcessingPipeline(
@@ -486,6 +503,34 @@ export class OstravaSceneManager {
     this.incidentModal = new IncidentModal(container, {
       onClearAndContinue: () => {
         this.tram.setDerailmentOffset(0, 0);
+        if (this.derailCtl.isActive() && this.derailStartPosition && this.trackNetwork) {
+          const startPos = this.derailStartPosition;
+          const offset = findRerailOffset((off) => {
+            const p = this.trackNetwork.advanceAlongPath(startPos, off);
+            const curveR = this.trackNetwork.computeCurveRadiusMeters(p);
+            const upcomingSw = this.trackNetwork.findUpcomingSwitch(p, 25);
+            const limitInfo = this.trackNetwork.getSpeedLimitAtPosition(p);
+            return {
+              curveRadiusM: curveR,
+              nearSwitch: Boolean(upcomingSw) || limitInfo.reason === 'switch',
+            };
+          });
+          const rerailPos = this.trackNetwork.advanceAlongPath(startPos, offset ?? 0);
+          this.tramState = {
+            ...this.tramState,
+            position: rerailPos,
+            speed: 0,
+            controller: 0,
+            braking: true,
+          };
+          this.derailCtl.reset();
+          this.derailStartPosition = null;
+          this.lastPose = this.trackNetwork.computeArticulatedPose(rerailPos, null);
+          this.tram.updateFromPose(this.lastPose);
+        } else {
+          this.derailCtl.reset();
+          this.derailStartPosition = null;
+        }
         if (this.activeIncidentCollision && this.lastPose) {
           if (this.activeIncidentCollision.kind === 'car' && this.aiTraffic) {
             this.aiTraffic.clearCarFromAccident(
@@ -508,6 +553,8 @@ export class OstravaSceneManager {
       },
       onRestartShift: () => {
         this.tram.setDerailmentOffset(0, 0);
+        this.derailCtl.reset();
+        this.derailStartPosition = null;
         this.activeIncidentCollision = null;
         if (this.lastShiftSelection) {
           void this.startLineShift(this.lastShiftSelection);
@@ -764,6 +811,9 @@ export class OstravaSceneManager {
     this.activeIncidentCollision = null;
     this.collisionImmunityUntilMs = performance.now() + 2000;
     this.tram.setDerailmentOffset(0, 0);
+    this.derailCtl.reset();
+    this.derailStartPosition = null;
+    this.sandParticles.clear();
     this.izsTracker = createIzsTrackerState();
     this.izsWarningActive = false;
     this.sandingHeld = false;
@@ -1289,6 +1339,18 @@ export class OstravaSceneManager {
     this.setTemporaryHint(open ? 'Boční zrcátko vysunuto' : 'Boční zrcátko zasunuto', 1200);
   }
 
+  private cycleWipers(): void {
+    this.audio.unlock();
+    this.wiperState.mode = nextWiperMode(this.wiperState.mode);
+    this.wiperState.pauseSec = 0;
+    this.setTemporaryHint(`Stěrače: ${formatWiperModeLabel(this.wiperState.mode)}`, 1400);
+  }
+
+  private handleInteractKey(): void {
+    this.audio.unlock();
+    this.setTemporaryHint('Pěší režim bude aktivní od Fáze 3', 1400);
+  }
+
   private ringBell(): void {
     this.audio.unlock();
     this.audio.playBell();
@@ -1606,8 +1668,7 @@ export class OstravaSceneManager {
 
     if (
       ev.code === kb.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft')) ||
-      (ev.code === 'KeyB' && this.isFallbackCodeUnbound('KeyB'))
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
     ) {
       ev.preventDefault();
       this.setEmergencyBrake(true);
@@ -1657,6 +1718,12 @@ export class OstravaSceneManager {
     ) {
       ev.preventDefault();
       this.ringBell();
+    } else if (ev.code === kb.interact) {
+      ev.preventDefault();
+      this.handleInteractKey();
+    } else if (ev.code === kb.toggleWipers) {
+      ev.preventDefault();
+      this.cycleWipers();
     } else if (ev.code === kb.toggleMinimap) {
       ev.preventDefault();
       this.toggleMinimap();
@@ -1675,8 +1742,7 @@ export class OstravaSceneManager {
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
     if (
       ev.code === this.keyBindings.emergencyBrake ||
-      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft')) ||
-      (ev.code === 'KeyB' && this.isFallbackCodeUnbound('KeyB'))
+      (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
     ) {
       this.setEmergencyBrake(false);
     }
@@ -1783,23 +1849,46 @@ export class OstravaSceneManager {
       this.statusHint = '';
     }
 
-    this.tramState = this.trackNetwork.stepTram(
-      this.tramState,
-      currentControls,
-      dt,
-      this.activeTramProfile.physicsOverrides
-    );
-    if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
-      this.avertedNoticeShownForBrake = true;
-      this.setTemporaryHint('Nehoda odvrácena! (magnetická brzda bez penalizace)', 2600);
+    let pose: ArticulatedPose;
+    if (this.derailCtl.isActive()) {
+      const derailRes = dtPaused ? null : this.derailCtl.update(dt);
+      pose = derailRes ? derailRes.pose : (this.lastPose ?? this.trackNetwork.computeArticulatedPose(this.tramState.position, null));
+      this.lastPose = pose;
+      if (derailRes?.justStopped && !this.incidentModal.isVisible()) {
+        this.incidentModal.show({
+          kind: 'derailment',
+          title: 'Mimořádná událost — Vykolejení (Dispečink DPO)',
+          cause: this.activeDerailCause || 'Vykolejení tramvaje při překročení rychlosti',
+          fineCzk: 22000,
+          distanceMeters: derailRes.distanceM,
+        });
+      }
+    } else {
+      this.tramState = this.trackNetwork.stepTram(
+        this.tramState,
+        currentControls,
+        dt,
+        this.activeTramProfile.physicsOverrides
+      );
+      if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
+        this.avertedNoticeShownForBrake = true;
+        this.setTemporaryHint('Nehoda odvrácena! (magnetická brzda bez penalizace)', 2600);
+      }
+      pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
+      this.lastPose = pose;
+      this.tram.updateFromPose(pose);
     }
-    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
-    this.lastPose = pose;
-    this.tram.updateFromPose(pose);
+    const wiperStep = stepWipers(this.wiperState, dt);
+    this.tram.setWipersActive(this.wiperState.mode !== 'off' || wiperStep.angle01 > 0.01);
     this.tram.updateEffects(
       dt,
       this.tramState.braking || this.tramState.magneticBrakeActive || this.tramState.controller < -0.05
     );
+    const sandVisualActive =
+      !dtPaused &&
+      !this.derailCtl.isActive() &&
+      (sandingRequested || Boolean(this.tramState.sandingActive) || this.tramState.magneticBrakeActive);
+    this.sandParticles.update(dt, sandVisualActive, pose, this.tramState.speed);
     this.cameraController.update(pose, {
       dt: rawDt,
       speedMs: this.tramState.speed,
@@ -1903,7 +1992,7 @@ export class OstravaSceneManager {
 
         // Exact OBB/SAT collision & derailment detection
         const immunityActive = nowMs < this.collisionImmunityUntilMs;
-        if (!this.incidentModal.isVisible() && Math.abs(this.tramState.speed) > 0.25) {
+        if (!this.derailCtl.isActive() && !this.incidentModal.isVisible() && Math.abs(this.tramState.speed) > 0.25) {
           const tramObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
           const hit = detectTramCollisions(
             tramObbs,
@@ -1943,19 +2032,18 @@ export class OstravaSceneManager {
             if (derailEval.derailed) {
               this.shiftStats.derailmentsCount++;
               this.blinkerState = 'hazard';
-              this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
               this.controllerNotchIndex = 0;
               this.cruiseControlActive = false;
-              this.tram.setDerailmentOffset(0.45, 0.16);
-              this.cameraController.triggerShake(0.38, 0.7);
+              this.derailStartPosition = this.tramState.position;
+              this.activeDerailCause = derailEval.reason;
+              const rHead = pose.rearSection.heading;
+              const fHead = pose.frontSection.heading;
+              const dot = Math.cos(rHead) * Math.sin(fHead) - Math.sin(rHead) * Math.cos(fHead);
+              const curveCenterSide: 1 | -1 = dot < 0 ? -1 : 1;
+              this.derailCtl.begin(pose, Math.abs(this.tramState.speed), curveCenterSide, curveR);
+              this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
               this.timetable.recordViolation(50, derailEval.reason);
               this.audio.playCollisionImpact();
-              this.incidentModal.show({
-                kind: 'derailment',
-                title: 'Vykolejení tramvaje',
-                cause: derailEval.reason,
-                fineCzk: 22000,
-              });
             } else if (derailEval.warning) {
               this.cameraController.triggerShake(0.06, 0.12);
               this.setTemporaryHint(derailEval.reason, 1200);
@@ -2418,6 +2506,8 @@ export class OstravaSceneManager {
     this.landmarks?.dispose();
     this.elpBoards.dispose();
     this.pantographSparks.dispose();
+    this.sandParticles.dispose();
+    this.derailCtl.dispose();
     this.weatherParticles.dispose();
     this.envManager.dispose();
     this.postProcessing.dispose();

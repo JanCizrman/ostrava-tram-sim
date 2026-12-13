@@ -148,6 +148,8 @@ export class StadlerTangoNF2 {
   private cabStyle: TramCabStyle = 'digital';
   private derailLateralOffset = 0;
   private derailYawOffset = 0;
+  private freePoseActive = false;
+  private legacySandDustEnabled = true;
   private activeLineNumber = '1';
   private activeDestination = 'Dubina';
 
@@ -1154,12 +1156,51 @@ export class StadlerTangoNF2 {
     }
   }
 
+  setLegacySandDustVisible(enabled: boolean): void {
+    this.legacySandDustEnabled = enabled;
+    if (!enabled) {
+      this.sandDustPoints.visible = false;
+      this.sandDustMat.opacity = 0;
+    }
+  }
+
+  applyFreePose(
+    front: { x: number; z: number; heading: number; roll: number; pitch: number },
+    rear: { x: number; z: number; heading: number; roll: number; pitch: number }
+  ): void {
+    this.freePoseActive = true;
+    this.frontSection.rotation.order = 'YXZ';
+    this.rearSection.rotation.order = 'YXZ';
+    this.frontSection.position.set(front.x, 0, front.z);
+    this.frontSection.rotation.set(front.pitch, front.heading, front.roll);
+
+    this.rearSection.position.set(rear.x, 0, rear.z);
+    this.rearSection.rotation.set(rear.pitch, rear.heading, rear.roll);
+
+    const fConnX = front.x - Math.sin(front.heading) * 5.8;
+    const fConnZ = front.z - Math.cos(front.heading) * 5.8;
+    const rConnX = rear.x + Math.sin(rear.heading) * 5.8;
+    const rConnZ = rear.z + Math.cos(rear.heading) * 5.8;
+    let dH = front.heading - rear.heading;
+    while (dH > Math.PI) dH -= Math.PI * 2;
+    while (dH <= -Math.PI) dH += Math.PI * 2;
+    this.jointSection.position.set((fConnX + rConnX) * 0.5, 0, (fConnZ + rConnZ) * 0.5);
+    this.jointSection.rotation.y = rear.heading + dH * 0.5;
+  }
+
+  clearFreePose(): void {
+    this.freePoseActive = false;
+    this.frontSection.rotation.set(0, this.frontSection.rotation.y, 0);
+    this.rearSection.rotation.set(0, this.rearSection.rotation.y, 0);
+  }
+
   setDerailmentOffset(lateralMeters: number, yawOffsetRad: number): void {
     this.derailLateralOffset = lateralMeters;
     this.derailYawOffset = yawOffsetRad;
   }
 
   updateFromPose(pose: ArticulatedPose): void {
+    if (this.freePoseActive) return;
     const fh = pose.frontSection.heading;
     const rx = Math.cos(fh) * this.derailLateralOffset;
     const rz = -Math.sin(fh) * this.derailLateralOffset;
@@ -1252,7 +1293,8 @@ export class StadlerTangoNF2 {
     this.rightBlinkerMat.emissiveIntensity = rightOn ? 3.2 : 0;
     this.rightBlinkerMat.color.setHex(rightOn ? 0xfbbf24 : 0x451a03);
 
-    if (sandingActive) {
+    if (sandingActive && this.legacySandDustEnabled) {
+      this.sandDustPoints.visible = true;
       this.sandDustPhase += Math.max(0.001, dt) * 18;
       this.sandDustMat.opacity = 0.72;
       for (let i = 0; i < 18; i++) {
