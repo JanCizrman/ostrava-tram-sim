@@ -103,6 +103,7 @@ import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
 import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
+import { PhotoModeController } from './photoMode.ts';
 import { Y_GROUND_BASE } from './surfaceLayers.ts';
 import { PlayerModel } from './playerModel.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
@@ -243,6 +244,8 @@ export class OstravaSceneManager {
   private shiftFirstAidCount = 0;
   private shiftTasksCompleted = 0;
   private readonly sideMirror: SideMirrorRenderer;
+  private readonly photoMode: PhotoModeController;
+  private photoSavedMinimapVisible = true;
   private slowZoneActive = false;
   private hazardWarningActive = false;
   private readonly pedestrianSim = new PedestrianSimulation();
@@ -720,6 +723,14 @@ export class OstravaSceneManager {
       },
     });
     this.careerPanel.render(this.career, getActiveChallenges(formatUtcDateKey()));
+
+    this.photoMode = new PhotoModeController({
+      container,
+      canvas: this.renderer.domElement,
+      camera: this.cameraController.camera,
+      onRenderFrame: () => this.postProcessing.render(),
+      onExitRequested: () => this.togglePhotoMode(),
+    });
 
     this.applyGraphicsPreset(this.graphicsPreset);
     this.applyAtmosphere(this.atmosphere);
@@ -1505,6 +1516,31 @@ export class OstravaSceneManager {
     this.tram.interior.setDetailVisible(mode === 'cab');
   }
 
+  private togglePhotoMode(): void {
+    if (this.photoMode.isActive()) {
+      this.photoMode.exit();
+      this.hud.setVisible(true);
+      this.minimap.setVisible(this.photoSavedMinimapVisible);
+      if (this.onFoot.isActive()) {
+        this.onFootHud.show();
+      }
+      this.cameraController.setExternalControl(this.onFoot.isActive());
+      const camMode = this.cameraController.getMode();
+      this.tram.setCabViewVisibility(camMode === 'cab' && !this.onFoot.isActive());
+      this.tram.interior.setDetailVisible(camMode === 'cab' && !this.onFoot.isActive());
+    } else {
+      this.photoSavedMinimapVisible = this.minimap.isVisible();
+      this.hud.setVisible(false);
+      this.minimap.setVisible(false);
+      this.onFootHud.hide();
+      this.sideMirror.setSuppressed(true);
+      this.cameraController.setExternalControl(true);
+      this.tram.setCabViewVisibility(false);
+      this.tram.interior.setDetailVisible(false);
+      this.photoMode.enter();
+    }
+  }
+
   private toggleSideMirror(): void {
     this.audio.unlock();
     const open = this.sideMirror.toggleManual();
@@ -1842,6 +1878,10 @@ export class OstravaSceneManager {
 
     if (ev.code === 'Escape') {
       if (!ev.repeat) {
+        if (this.photoMode.isActive()) {
+          this.togglePhotoMode();
+          return;
+        }
         if (this.activeGameMode === 'dispecer' && this.dispecerScreen.closeModalsOnEscape()) {
           return;
         }
@@ -1861,6 +1901,16 @@ export class OstravaSceneManager {
         activeEl.tagName === 'TEXTAREA' ||
         activeEl.tagName === 'SELECT')
     ) {
+      return;
+    }
+
+    if (ev.code === 'F9' && !ev.repeat) {
+      ev.preventDefault();
+      this.togglePhotoMode();
+      return;
+    }
+
+    if (this.photoMode.isActive()) {
       return;
     }
 
@@ -2018,7 +2068,11 @@ export class OstravaSceneManager {
       return;
     }
 
-    const dtPaused = menuOpen || this.driverReportModal.isVisible() || this.incidentModal.isVisible();
+    const dtPaused =
+      menuOpen ||
+      this.photoMode.isActive() ||
+      this.driverReportModal.isVisible() ||
+      this.incidentModal.isVisible();
     const dt = dtPaused ? 0 : rawDt;
     if (rawDt > 0.001 && rawDt < 0.5) {
       const instantFps = 1 / rawDt;
@@ -2150,6 +2204,9 @@ export class OstravaSceneManager {
       accelMs2: this.tramState.acceleration,
       inSwitchZone: this.tramState.inSwitchOrCurveZone,
     });
+    if (this.photoMode.isActive()) {
+      this.photoMode.update(rawDt);
+    }
     let footRes: OnFootUpdateResult | null = null;
     if (this.onFoot.isActive() && !dtPaused) {
       const footObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
@@ -2548,7 +2605,8 @@ export class OstravaSceneManager {
     const nearStopForMirror = (nearest?.distanceMeters ?? 999) <= 28;
     this.sideMirror.updateAutoState(speedKmh, nearStopForMirror, tt.doorPhase !== 'closed');
     this.sideMirror.updateCameraFromPose(pose, this.activeTramProfile.frontNoseOffsetMeters);
-    const suppressMirror = menuOpen || this.hud.isCleanCabMode() || this.onFoot.isActive();
+    const suppressMirror =
+      menuOpen || this.hud.isCleanCabMode() || this.onFoot.isActive() || this.photoMode.isActive();
     this.sideMirror.setSuppressed(suppressMirror);
     const announcement = this.trackNetwork.computeStopAnnouncement(
       this.tramState.position,
@@ -2981,6 +3039,7 @@ export class OstravaSceneManager {
     window.removeEventListener('pointerdown', this.onFirstGesture);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     this.audio.dispose();
+    this.photoMode.dispose();
     this.cameraController.dispose();
     this.hud.dispose();
     this.missionTracker.dispose();

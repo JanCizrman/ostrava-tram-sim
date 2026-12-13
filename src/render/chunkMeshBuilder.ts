@@ -122,15 +122,76 @@ const sharedMaterials = {
   buildingWalls: new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    map: texLib.buildingFacade.map,
-    normalMap: texLib.buildingFacade.normalMap,
+    map: texLib.facadeHistoric.map,
+    normalMap: texLib.facadeHistoric.normalMap,
     normalScale: new THREE.Vector2(0.8, 0.8),
-    roughnessMap: texLib.buildingFacade.roughnessMap,
+    roughnessMap: texLib.facadeHistoric.roughnessMap,
     roughness: 0.84,
     metalness: 0.08,
     emissive: 0xffe4a0,
-    emissiveMap: texLib.buildingFacade.emissiveMap ?? null,
+    emissiveMap: texLib.facadeHistoric.emissiveMap ?? null,
     emissiveIntensity: 0.0,
+  }),
+  buildingPanelak: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: texLib.facadePanelak.map,
+    normalMap: texLib.facadePanelak.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: texLib.facadePanelak.roughnessMap,
+    roughness: 0.86,
+    metalness: 0.06,
+    emissive: 0xffe4a0,
+    emissiveMap: texLib.facadePanelak.emissiveMap ?? null,
+    emissiveIntensity: 0.0,
+  }),
+  buildingModern: new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: texLib.facadeModern.map,
+    normalMap: texLib.facadeModern.normalMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughnessMap: texLib.facadeModern.roughnessMap,
+    roughness: 0.28,
+    metalness: 0.35,
+    clearcoat: 0.75,
+    emissive: 0xffe4a0,
+    emissiveMap: texLib.facadeModern.emissiveMap ?? null,
+    emissiveIntensity: 0.0,
+  }),
+  buildingIndustrial: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: texLib.facadeIndustrial.map,
+    normalMap: texLib.facadeIndustrial.normalMap,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughnessMap: texLib.facadeIndustrial.roughnessMap,
+    roughness: 0.88,
+    metalness: 0.14,
+    emissive: 0xffe4a0,
+    emissiveMap: texLib.facadeIndustrial.emissiveMap ?? null,
+    emissiveIntensity: 0.0,
+  }),
+  totemSign: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: texLib.dpoTotemSign,
+    roughness: 0.4,
+    metalness: 0.25,
+  }),
+  totemTimetable: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: texLib.dpoTimetable,
+    roughness: 0.5,
+  }),
+  furnitureMetal: new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.5,
+    metalness: 0.65,
+  }),
+  furnitureWood: new THREE.MeshStandardMaterial({
+    color: 0x854d0e,
+    roughness: 0.78,
+    metalness: 0.05,
   }),
   buildingRoofs: new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -236,6 +297,9 @@ export function setChunkAtmosphere(
   sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 2.6;
   sharedMaterials.shelterGlass.emissiveIntensity = n * 0.45;
   sharedMaterials.buildingWalls.emissiveIntensity = n * 1.35;
+  sharedMaterials.buildingPanelak.emissiveIntensity = n * 1.35;
+  sharedMaterials.buildingModern.emissiveIntensity = n * 1.35;
+  sharedMaterials.buildingIndustrial.emissiveIntensity = n * 1.25;
   sharedMaterials.pedSignalGreen.emissiveIntensity = 0.8 + n * 1.2;
 
   // Wetness makes asphalt, sidewalks, and platforms strongly reflective
@@ -1024,6 +1088,23 @@ function polygonSignedArea(points: readonly (readonly [number, number])[]): numb
   return area * 0.5;
 }
 
+type BuildingStyle = 'historic' | 'panelak' | 'modern' | 'industrial';
+
+function classifyBuildingStyle(b: OsmBuilding): BuildingStyle {
+  const t = b.buildingType;
+  const h = b.heightMeters;
+  if (t === 'industrial' || t === 'warehouse' || t === 'manufacture' || t === 'garage') {
+    return 'industrial';
+  }
+  if (t === 'commercial' || t === 'retail' || t === 'office' || t === 'mall' || t === 'hotel') {
+    return 'modern';
+  }
+  if (h >= 16 || t === 'apartments' && (b.id % 3 !== 0)) {
+    return h >= 14 ? 'panelak' : 'historic';
+  }
+  return b.id % 5 === 0 && h > 10 ? 'modern' : 'historic';
+}
+
 function buildBuildingsMesh(
   chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
@@ -1035,15 +1116,21 @@ function buildBuildingsMesh(
   if (chunk.buildings.length === 0) {
     return;
   }
-  const wallPos: number[] = [];
-  const wallNorm: number[] = [];
-  const wallCol: number[] = [];
-  const wallUv: number[] = [];
 
-  const roofPos: number[] = [];
-  const roofNorm: number[] = [];
-  const roofCol: number[] = [];
-  const roofUv: number[] = [];
+  interface StyleBuffers {
+    pos: number[];
+    norm: number[];
+    col: number[];
+    uv: number[];
+  }
+  const makeBuf = (): StyleBuffers => ({ pos: [], norm: [], col: [], uv: [] });
+  const wallBuffers: Record<BuildingStyle, StyleBuffers> = {
+    historic: makeBuf(),
+    panelak: makeBuf(),
+    modern: makeBuf(),
+    industrial: makeBuf(),
+  };
+  const roofBuf = makeBuf();
 
   for (const b of chunk.buildings) {
     if (b.points.length < 3) {
@@ -1085,7 +1172,8 @@ function buildBuildingsMesh(
     }
     shape.closePath();
 
-    const buildingHeight = Math.max(3, b.heightMeters);
+    const style = classifyBuildingStyle(b);
+    const buildingHeight = Math.max(3.4, b.heightMeters);
     const extrudeDepth = buildingHeight + 0.6;
     const geom = new THREE.ExtrudeGeometry(shape, {
       depth: extrudeDepth,
@@ -1099,8 +1187,13 @@ function buildBuildingsMesh(
     const posAttr = nonIdx.getAttribute('position');
     const normAttr = nonIdx.getAttribute('normal');
     if (posAttr && normAttr) {
-      const baseCol = pickBuildingColor(b);
-      const roofColVal = baseCol.clone().multiplyScalar(0.72);
+      const baseCol = style === 'modern' || style === 'industrial' ? new THREE.Color(0xffffff) : pickBuildingColor(b);
+      const roofColVal =
+        style === 'historic'
+          ? new THREE.Color(0x9a4c3a)
+          : baseCol.clone().multiplyScalar(0.68);
+      const targetWall = wallBuffers[style];
+
       for (let i = 0; i < posAttr.count; i++) {
         const px = posAttr.getX(i);
         const py = posAttr.getY(i);
@@ -1110,23 +1203,23 @@ function buildBuildingsMesh(
         const nz = normAttr.getZ(i);
 
         if (ny > 0.7) {
-          roofPos.push(px, py, pz);
-          roofNorm.push(nx, ny, nz);
-          roofCol.push(roofColVal.r, roofColVal.g, roofColVal.b);
-          roofUv.push(px * 0.12, pz * 0.12);
+          roofBuf.pos.push(px, py, pz);
+          roofBuf.norm.push(nx, ny, nz);
+          roofBuf.col.push(roofColVal.r, roofColVal.g, roofColVal.b);
+          roofBuf.uv.push(px * 0.12, pz * 0.12);
         } else {
-          wallPos.push(px, py, pz);
-          wallNorm.push(nx, ny, nz);
-          // Metric facade projection: 1 tile = 10m wide x 12m tall (4x4 windows = ~3m floor height)
+          targetWall.pos.push(px, py, pz);
+          targetWall.norm.push(nx, ny, nz);
+          // True metric facade UVs: 1 tile = 12 m wide x 12.8 m tall (3.2 m per floor, never stretched)
           const horiz = Math.abs(nx) > Math.abs(nz) ? pz : px;
-          wallUv.push(horiz / 10.0, (py + 0.6) / 12.0);
+          targetWall.uv.push(horiz / 12.0, Math.max(0, py) / 12.8);
 
           const hFactor = Math.max(0, Math.min(1, py / buildingHeight));
           const plinthAo = py < 1.3 ? 0.64 + 0.36 * Math.max(0, py / 1.3) : 1.0;
           const ao = (0.86 + 0.18 * hFactor) * plinthAo;
           const dirShade = 0.95 + 0.05 * (nx * 0.6 + nz * 0.8);
           const shade = ao * dirShade;
-          wallCol.push(
+          targetWall.col.push(
             Math.min(1, baseCol.r * shade),
             Math.min(1, baseCol.g * shade),
             Math.min(1, baseCol.b * shade)
@@ -1140,27 +1233,36 @@ function buildBuildingsMesh(
     }
   }
 
-  if (wallPos.length > 0) {
+  const styleMaterialMap: Record<BuildingStyle, THREE.Material> = {
+    historic: sharedMaterials.buildingWalls,
+    panelak: sharedMaterials.buildingPanelak,
+    modern: sharedMaterials.buildingModern,
+    industrial: sharedMaterials.buildingIndustrial,
+  };
+
+  for (const style of ['historic', 'panelak', 'modern', 'industrial'] as const) {
+    const buf = wallBuffers[style];
+    if (buf.pos.length === 0) continue;
     const mergedWalls = new THREE.BufferGeometry();
-    mergedWalls.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-    mergedWalls.setAttribute('normal', new THREE.Float32BufferAttribute(wallNorm, 3));
-    mergedWalls.setAttribute('color', new THREE.Float32BufferAttribute(wallCol, 3));
-    mergedWalls.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
+    mergedWalls.setAttribute('position', new THREE.Float32BufferAttribute(buf.pos, 3));
+    mergedWalls.setAttribute('normal', new THREE.Float32BufferAttribute(buf.norm, 3));
+    mergedWalls.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
+    mergedWalls.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
     mergedWalls.computeBoundingSphere();
 
-    const mesh = new THREE.Mesh(mergedWalls, sharedMaterials.buildingWalls);
+    const mesh = new THREE.Mesh(mergedWalls, styleMaterialMap[style]);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    mesh.name = 'chunk-buildings-walls';
+    mesh.name = `chunk-buildings-${style}`;
     group.add(mesh);
   }
 
-  if (roofPos.length > 0) {
+  if (roofBuf.pos.length > 0) {
     const mergedRoofs = new THREE.BufferGeometry();
-    mergedRoofs.setAttribute('position', new THREE.Float32BufferAttribute(roofPos, 3));
-    mergedRoofs.setAttribute('normal', new THREE.Float32BufferAttribute(roofNorm, 3));
-    mergedRoofs.setAttribute('color', new THREE.Float32BufferAttribute(roofCol, 3));
-    mergedRoofs.setAttribute('uv', new THREE.Float32BufferAttribute(roofUv, 2));
+    mergedRoofs.setAttribute('position', new THREE.Float32BufferAttribute(roofBuf.pos, 3));
+    mergedRoofs.setAttribute('normal', new THREE.Float32BufferAttribute(roofBuf.norm, 3));
+    mergedRoofs.setAttribute('color', new THREE.Float32BufferAttribute(roofBuf.col, 3));
+    mergedRoofs.setAttribute('uv', new THREE.Float32BufferAttribute(roofBuf.uv, 2));
     mergedRoofs.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(mergedRoofs, sharedMaterials.buildingRoofs);
@@ -1230,18 +1332,55 @@ function buildStopMeshes(
 
   const totemSignInst = new THREE.InstancedMesh(
     new THREE.BoxGeometry(0.14, 0.62, 0.52),
-    sharedMaterials.shelterAccent,
+    sharedMaterials.totemSign,
     n
   );
   totemSignInst.name = 'chunk-stop-totem-signs';
 
   const totemTimetableInst = new THREE.InstancedMesh(
     new THREE.BoxGeometry(0.15, 0.48, 0.34),
-    sharedMaterials.platformEdge,
+    sharedMaterials.totemTimetable,
     n
   );
   totemTimetableInst.name = 'chunk-stop-totem-timetables';
   totemTimetableInst.userData.nearDetail = true;
+
+  // Urban furniture anchored cleanly at Y_PLATFORM_TOP: rear safety railings, benches, trash bins
+  const railBar = new THREE.BoxGeometry(0.05, 0.06, 1);
+  railBar.translate(0, 0.92, 0);
+  const railPostA = new THREE.BoxGeometry(0.05, 0.95, 0.05);
+  railPostA.translate(0, 0.475, -0.45);
+  const railPostB = new THREE.BoxGeometry(0.05, 0.95, 0.05);
+  railPostB.translate(0, 0.475, 0.45);
+  const railingGeom = mergeGeometries([railBar, railPostA, railPostB], false) ?? railBar;
+  railBar.dispose();
+  railPostA.dispose();
+  railPostB.dispose();
+  const railingInst = new THREE.InstancedMesh(railingGeom, sharedMaterials.furnitureMetal, n);
+  railingInst.name = 'chunk-stop-railings';
+  railingInst.userData.nearDetail = true;
+
+  const benchSeat = new THREE.BoxGeometry(0.42, 0.07, 1.55);
+  benchSeat.translate(0, 0.44, 0);
+  const benchLegA = new THREE.BoxGeometry(0.38, 0.44, 0.08);
+  benchLegA.translate(0, 0.22, -0.62);
+  const benchLegB = new THREE.BoxGeometry(0.38, 0.44, 0.08);
+  benchLegB.translate(0, 0.22, 0.62);
+  const benchGeom = mergeGeometries([benchSeat, benchLegA, benchLegB], false) ?? benchSeat;
+  benchSeat.dispose();
+  benchLegA.dispose();
+  benchLegB.dispose();
+  const benchInst = new THREE.InstancedMesh(benchGeom, sharedMaterials.furnitureWood, n);
+  benchInst.name = 'chunk-stop-benches';
+  benchInst.userData.nearDetail = true;
+
+  const binInst = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.18, 0.16, 0.68, 8),
+    sharedMaterials.furnitureMetal,
+    n
+  );
+  binInst.name = 'chunk-stop-bins';
+  binInst.userData.nearDetail = true;
 
   const parentMat = new THREE.Matrix4();
   const localMat = new THREE.Matrix4();
@@ -1299,6 +1438,24 @@ function buildStopMeshes(
 
     localMat.compose(new THREE.Vector3(0.45, 1.45, totemZ), new THREE.Quaternion(), scale);
     totemTimetableInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
+
+    // 9-11. Platform rear safety railing, bench inside shelter, and trash bin anchored on Y_PLATFORM_TOP
+    localMat.compose(
+      new THREE.Vector3(p.width * 0.5 - 0.1, Y_PLATFORM_TOP, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(1, 1, Math.max(3, p.length - 1.4))
+    );
+    railingInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
+
+    localMat.compose(new THREE.Vector3(0.42, Y_PLATFORM_TOP, 0), new THREE.Quaternion(), scale);
+    benchInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
+
+    localMat.compose(
+      new THREE.Vector3(0.48, Y_PLATFORM_TOP + 0.34, Math.max(1.8, totemZ - 0.8)),
+      new THREE.Quaternion(),
+      scale
+    );
+    binInst.setMatrixAt(i, parentMat.clone().multiply(localMat));
   }
 
   for (const inst of [
@@ -1310,6 +1467,9 @@ function buildStopMeshes(
     totemPostInst,
     totemSignInst,
     totemTimetableInst,
+    railingInst,
+    benchInst,
+    binInst,
   ]) {
     inst.instanceMatrix.needsUpdate = true;
     group.add(inst);
@@ -1629,7 +1789,7 @@ function buildStreetDetailsMeshes(
 
     const col = new THREE.Color();
     parkedCars.forEach((c, idx) => {
-      dummy.position.set(c.x, 0.52, c.z);
+      dummy.position.set(c.x, 0.41, c.z);
       dummy.rotation.set(0, c.yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -1637,7 +1797,7 @@ function buildStreetDetailsMeshes(
       col.setHex(c.color);
       bodyInst.setColorAt(idx, col);
 
-      dummy.position.set(c.x, 1.08, c.z);
+      dummy.position.set(c.x, 0.96, c.z);
       dummy.updateMatrix();
       cabinInst.setMatrixAt(idx, dummy.matrix);
     });

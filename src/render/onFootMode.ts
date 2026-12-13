@@ -207,7 +207,7 @@ export class OnFootModeController {
       return true;
     }
 
-    // Allow doors, HUD, mute, weather, lights, minimap, F3, Esc to pass through to sceneManager
+    // Allow doors, HUD, mute, weather, lights, minimap, F3, F9, Esc to pass through to sceneManager
     if (
       ev.code === kb.toggleDoors ||
       ev.code === kb.toggleHud ||
@@ -216,6 +216,7 @@ export class OnFootModeController {
       ev.code === kb.cycleHeadlights ||
       ev.code === kb.toggleMute ||
       ev.code === 'F3' ||
+      ev.code === 'F9' ||
       ev.code === 'Escape'
     ) {
       return false;

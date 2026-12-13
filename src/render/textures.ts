@@ -469,7 +469,10 @@ function generatePlatformYellowSet(aniso: number): PbrTextureSet {
   };
 }
 
-function generateBuildingFacadeSet(aniso: number): PbrTextureSet {
+function generateStyledFacadeSet(
+  aniso: number,
+  style: 'historic' | 'panelak' | 'modern' | 'industrial'
+): PbrTextureSet {
   const size = 512;
   const albedo = makeCanvas(size);
   const height = makeCanvas(size);
@@ -481,36 +484,134 @@ function generateBuildingFacadeSet(aniso: number): PbrTextureSet {
   const actx = albedo.getContext('2d')!;
   const hctx = height.getContext('2d')!;
   const ectx = emissive.getContext('2d')!;
-  const rand = mulberry32(707);
+  const seed = style === 'historic' ? 707 : style === 'panelak' ? 717 : style === 'modern' ? 727 : 737;
+  const rand = mulberry32(seed);
 
-  // Neutral wall plaster/panel base (tinted per building via vertexColors!)
-  actx.fillStyle = '#dedbd5';
-  actx.fillRect(0, 0, size, size);
-  hctx.fillStyle = '#c8c8c8';
-  hctx.fillRect(0, 0, size, size);
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
 
-  // Subtle horizontal panel / brick courses
-  const rows = 32;
+  if (style === 'modern') {
+    // Sleek glass curtain wall with anodized aluminum mullions
+    actx.fillStyle = '#334155';
+    actx.fillRect(0, 0, size, size);
+    hctx.fillStyle = '#909090';
+    hctx.fillRect(0, 0, size, size);
+
+    const cols = 4;
+    const rows = 4;
+    const cw = size / cols;
+    const ch = size / rows;
+    for (let r = 0; r < rows; r++) {
+      // Spandrel aluminum floor band
+      actx.fillStyle = '#64748b';
+      actx.fillRect(0, r * ch, size, 26);
+      hctx.fillStyle = '#d4d4d4';
+      hctx.fillRect(0, r * ch, size, 26);
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cw + 6;
+        const wy = r * ch + 28;
+        const ww = cw - 12;
+        const wh = ch - 32;
+        const grad = actx.createLinearGradient(wx, wy, wx + ww, wy + wh);
+        grad.addColorStop(0, '#1e3a5f');
+        grad.addColorStop(0.5, '#0f2942');
+        grad.addColorStop(1, '#1e293b');
+        actx.fillStyle = grad;
+        actx.fillRect(wx, wy, ww, wh);
+        hctx.fillStyle = '#505050';
+        hctx.fillRect(wx, wy, ww, wh);
+
+        if (rand() < 0.5) {
+          ectx.fillStyle = rand() < 0.45 ? '#bae6fd' : '#fde68a';
+          ectx.fillRect(wx + 4, wy + 4, ww - 8, wh - 8);
+        }
+      }
+    }
+    const normal = buildNormalCanvasFromHeight(height, 1.8);
+    const rough = buildRoughnessCanvasFromHeight(height, 0.24, 0.16);
+    return {
+      map: wrapTexture(albedo, 1, 1, true, aniso),
+      roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
+      normalMap: wrapTexture(normal, 1, 1, false, aniso),
+      emissiveMap: wrapTexture(emissive, 1, 1, true, aniso),
+    };
+  }
+
+  if (style === 'industrial') {
+    // Ostrava brick / steel-clad industrial hall with high clerestory windows
+    actx.fillStyle = '#b4533c';
+    actx.fillRect(0, 0, size, size);
+    hctx.fillStyle = '#b4b4b4';
+    hctx.fillRect(0, 0, size, size);
+
+    for (let y = 0; y < size; y += 16) {
+      actx.fillStyle = 'rgba(20,14,12,0.12)';
+      actx.fillRect(0, y, size, 2);
+      hctx.fillStyle = '#888888';
+      hctx.fillRect(0, y, size, 2);
+    }
+    for (let x = 0; x < size; x += 128) {
+      actx.fillStyle = 'rgba(15,23,42,0.22)';
+      actx.fillRect(x, 0, 5, size);
+      hctx.fillStyle = '#dadada';
+      hctx.fillRect(x, 0, 5, size);
+    }
+
+    // High factory clerestory window bands (upper two rows)
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 4; c++) {
+        const wx = c * 128 + 16;
+        const wy = r * 128 + 26;
+        const ww = 96;
+        const wh = 72;
+        actx.fillStyle = '#334155';
+        actx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+        actx.fillStyle = '#1e293b';
+        actx.fillRect(wx, wy, ww, wh);
+        hctx.fillStyle = '#555555';
+        hctx.fillRect(wx, wy, ww, wh);
+        if (rand() < 0.4) {
+          ectx.fillStyle = '#fef08a';
+          ectx.fillRect(wx + 4, wy + 4, ww - 8, wh - 8);
+        }
+      }
+    }
+    const normal = buildNormalCanvasFromHeight(height, 2.2);
+    const rough = buildRoughnessCanvasFromHeight(height, 0.86, 0.16);
+    return {
+      map: wrapTexture(albedo, 1, 1, true, aniso),
+      roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
+      normalMap: wrapTexture(normal, 1, 1, false, aniso),
+      emissiveMap: wrapTexture(emissive, 1, 1, true, aniso),
+    };
+  }
+
+  // 'historic' or 'panelak'
+  const isPanelak = style === 'panelak';
+  actx.fillStyle = isPanelak ? '#d6d8dc' : '#e2d7c5';
+  actx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#c8c8c8';
+  hctx.fillRect(0, 0, size, size);
+
+  // Panel joints or historic cornice courses
+  const rows = isPanelak ? 16 : 32;
   for (let r = 0; r < rows; r++) {
     const y = (r / rows) * size;
-    actx.fillStyle = r % 8 === 0 ? 'rgba(0,0,0,0.12)' : 'rgba(0,0,0,0.04)';
-    actx.fillRect(0, y, size, 2);
-    hctx.fillStyle = r % 8 === 0 ? '#909090' : '#b2b2b2';
+    actx.fillStyle = r % 4 === 0 ? 'rgba(0,0,0,0.16)' : 'rgba(0,0,0,0.04)';
+    actx.fillRect(0, y, size, isPanelak ? 3 : 2);
+    hctx.fillStyle = r % 4 === 0 ? '#787878' : '#b2b2b2';
     hctx.fillRect(0, y, size, 2);
   }
-
-  // Vertical panel joints
-  for (let c = 0; c < 4; c++) {
-    const x = (c / 4) * size;
-    actx.fillStyle = 'rgba(0,0,0,0.08)';
-    actx.fillRect(x, 0, 2, size);
-    hctx.fillStyle = '#9a9a9a';
-    hctx.fillRect(x, 0, 2, size);
+  if (isPanelak) {
+    for (let c = 0; c < 4; c++) {
+      const x = (c / 4) * size;
+      actx.fillStyle = 'rgba(0,0,0,0.12)';
+      actx.fillRect(x, 0, 3, size);
+      hctx.fillStyle = '#888888';
+      hctx.fillRect(x, 0, 3, size);
+    }
   }
 
-  // 4x4 grid of Ostrava apartment/commercial windows with recessed sills and night emissive lights
   const winCols = 4;
   const winRows = 4;
   const cellW = size / winCols;
@@ -521,15 +622,21 @@ function generateBuildingFacadeSet(aniso: number): PbrTextureSet {
       const wx = wc * cellW + 24;
       const wy = wr * cellH + 22;
       const ww = cellW - 48;
-      const wh = cellH - 46;
+      const wh = cellH - 48;
 
-      // Window frame & recessed depth
-      actx.fillStyle = '#475569';
-      actx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
+      if (isPanelak && wc % 2 === 1) {
+        // Recessed Ostrava panelák loggia / balcony balustrade
+        actx.fillStyle = '#94a3b8';
+        actx.fillRect(wx - 8, wy + wh * 0.56, ww + 16, wh * 0.44 + 8);
+        hctx.fillStyle = '#e5e5e5';
+        hctx.fillRect(wx - 8, wy + wh * 0.56, ww + 16, wh * 0.44 + 8);
+      }
+
+      actx.fillStyle = isPanelak ? '#64748b' : '#f1ebe0';
+      actx.fillRect(wx - 5, wy - 5, ww + 10, wh + 10);
       hctx.fillStyle = '#555555';
       hctx.fillRect(wx, wy, ww, wh);
 
-      // Dark reflective glass during day
       const glassGrad = actx.createLinearGradient(wx, wy, wx, wy + wh);
       glassGrad.addColorStop(0, '#1e293b');
       glassGrad.addColorStop(0.55, '#334155');
@@ -537,23 +644,19 @@ function generateBuildingFacadeSet(aniso: number): PbrTextureSet {
       actx.fillStyle = glassGrad;
       actx.fillRect(wx, wy, ww, wh);
 
-      // Mullion crossbars
       actx.fillStyle = '#94a3b8';
       actx.fillRect(wx + ww * 0.5 - 2, wy, 4, wh);
       actx.fillRect(wx, wy + wh * 0.42, ww, 3);
 
-      // Stone window sill
       actx.fillStyle = '#cbd5e1';
       actx.fillRect(wx - 6, wy + wh + 2, ww + 12, 7);
       hctx.fillStyle = '#f2f2f2';
       hctx.fillRect(wx - 6, wy + wh + 2, ww + 12, 7);
 
-      // ~45% of windows lit at night with warm tungsten or cool office glow
-      if (rand() < 0.46) {
-        const warm = rand() < 0.78;
+      if (rand() < 0.45) {
+        const warm = rand() < 0.8;
         ectx.fillStyle = warm ? '#ffd88a' : '#bae6fd';
         ectx.fillRect(wx + 2, wy + 2, ww - 4, wh - 4);
-        // Subtle curtain / mullion shadow in lit window
         ectx.fillStyle = 'rgba(20,16,12,0.55)';
         ectx.fillRect(wx + ww * 0.5 - 2, wy + 2, 4, wh - 4);
         ectx.fillRect(wx + 2, wy + wh * 0.42, ww - 4, 3);
@@ -561,14 +664,64 @@ function generateBuildingFacadeSet(aniso: number): PbrTextureSet {
     }
   }
 
-  const normal = buildNormalCanvasFromHeight(height, 2.4);
-  const rough = buildRoughnessCanvasFromHeight(height, 0.8, 0.25);
+  const normal = buildNormalCanvasFromHeight(height, 2.3);
+  const rough = buildRoughnessCanvasFromHeight(height, 0.82, 0.22);
   return {
     map: wrapTexture(albedo, 1, 1, true, aniso),
     roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
     normalMap: wrapTexture(normal, 1, 1, false, aniso),
     emissiveMap: wrapTexture(emissive, 1, 1, true, aniso),
   };
+}
+
+function generateDpoTotemSignTexture(): THREE.CanvasTexture | null {
+  const c = makeCanvas(128);
+  if (!c) return null;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0099b8';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(6, 6, 116, 116);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(42, 22, 44, 48);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(48, 28, 32, 20);
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(22, 82, 84, 28);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '900 20px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('DPO', 64, 103);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function generateDpoTimetableTexture(): THREE.CanvasTexture | null {
+  const c = makeCanvas(128);
+  if (!c) return null;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, 122, 122);
+  ctx.fillStyle = '#0099b8';
+  ctx.fillRect(10, 10, 108, 20);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('JÍZDNÍ ŘÁD', 64, 24);
+  ctx.fillStyle = '#1e293b';
+  for (let y = 38; y < 116; y += 10) {
+    ctx.fillRect(14, y, 100, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function generateRoofSet(aniso: number, snow: boolean): PbrTextureSet {
@@ -697,9 +850,15 @@ export class ProceduralTextureLibrary {
   readonly platformTile: PbrTextureSet;
   readonly platformYellow: PbrTextureSet;
   readonly buildingFacade: PbrTextureSet;
+  readonly facadeHistoric: PbrTextureSet;
+  readonly facadePanelak: PbrTextureSet;
+  readonly facadeModern: PbrTextureSet;
+  readonly facadeIndustrial: PbrTextureSet;
   readonly buildingRoof: PbrTextureSet;
   readonly snowRoof: PbrTextureSet;
   readonly contactShadow: THREE.CanvasTexture | null;
+  readonly dpoTotemSign: THREE.CanvasTexture | null;
+  readonly dpoTimetable: THREE.CanvasTexture | null;
   private readonly allTextures: THREE.CanvasTexture[] = [];
 
   constructor(maxAnisotropy = 8) {
@@ -712,10 +871,16 @@ export class ProceduralTextureLibrary {
     this.sidewalk = generateTileSet(maxAnisotropy, 505, '#949aa3', '#6b7280', 8, 8, 0.88);
     this.platformTile = generateTileSet(maxAnisotropy, 606, '#a8b0ba', '#6b7280', 10, 10, 0.82);
     this.platformYellow = generatePlatformYellowSet(maxAnisotropy);
-    this.buildingFacade = generateBuildingFacadeSet(maxAnisotropy);
+    this.facadeHistoric = generateStyledFacadeSet(maxAnisotropy, 'historic');
+    this.facadePanelak = generateStyledFacadeSet(maxAnisotropy, 'panelak');
+    this.facadeModern = generateStyledFacadeSet(maxAnisotropy, 'modern');
+    this.facadeIndustrial = generateStyledFacadeSet(maxAnisotropy, 'industrial');
+    this.buildingFacade = this.facadeHistoric;
     this.buildingRoof = generateRoofSet(maxAnisotropy, false);
     this.snowRoof = generateRoofSet(maxAnisotropy, true);
     this.contactShadow = generateContactShadowTexture();
+    this.dpoTotemSign = generateDpoTotemSignTexture();
+    this.dpoTimetable = generateDpoTimetableTexture();
 
     const sets = [
       this.asphalt,
@@ -727,7 +892,10 @@ export class ProceduralTextureLibrary {
       this.sidewalk,
       this.platformTile,
       this.platformYellow,
-      this.buildingFacade,
+      this.facadeHistoric,
+      this.facadePanelak,
+      this.facadeModern,
+      this.facadeIndustrial,
       this.buildingRoof,
       this.snowRoof,
     ];
@@ -737,8 +905,8 @@ export class ProceduralTextureLibrary {
       if (s.normalMap) this.allTextures.push(s.normalMap);
       if (s.emissiveMap) this.allTextures.push(s.emissiveMap);
     }
-    if (this.contactShadow) {
-      this.allTextures.push(this.contactShadow);
+    for (const extra of [this.contactShadow, this.dpoTotemSign, this.dpoTimetable]) {
+      if (extra) this.allTextures.push(extra);
     }
   }
 
