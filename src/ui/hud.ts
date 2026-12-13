@@ -918,6 +918,8 @@ export class TramHud {
   private readonly touchNeutralBtn: HTMLButtonElement;
   private readonly touchStepDownBtn: HTMLButtonElement;
   private readonly touchStopBtn: HTMLButtonElement;
+  private readonly oisCardEl: HTMLElement;
+  private readonly driverCardEl: HTMLElement;
   private readonly touchDoorsBtn: HTMLButtonElement;
   private readonly touchSwitchBtn: HTMLButtonElement;
   private readonly touchBellBtn: HTMLButtonElement;
@@ -1207,6 +1209,8 @@ export class TramHud {
     this.destSelectEl = this.root.querySelector('[data-role="dest-select"]')!;
     this.touchToggleBtn = this.root.querySelector('[data-role="touch-toggle-btn"]')!;
 
+    this.oisCardEl = this.root.querySelector('[data-role="ois-card"]')!;
+    this.driverCardEl = this.root.querySelector('[data-role="driver-card"]')!;
     this.warnOverspeedEl = this.root.querySelector('[data-role="warn-overspeed"]')!;
     this.warnSignalEl = this.root.querySelector('[data-role="warn-signal"]')!;
     this.warnSlowZoneEl = this.root.querySelector('[data-role="warn-slowzone"]')!;
@@ -1732,6 +1736,20 @@ export class TramHud {
       }
       const camSub = this.touchCamBtn.querySelector('[data-role="touch-cam-sub"]');
       if (camSub) camSub.textContent = camShort;
+    }
+  }
+
+  getOisCardElement(): HTMLElement {
+    return this.oisCardEl;
+  }
+
+  setOnFootMode(on: boolean): void {
+    this.driverCardEl.style.display = on ? 'none' : '';
+    if (on) {
+      this.touchDrivePadEl.style.display = 'none';
+      this.touchActionPadEl.style.display = 'none';
+    } else {
+      this.setTouchMode(this.touchMode);
     }
   }
 

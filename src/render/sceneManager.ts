@@ -9,6 +9,7 @@ import {
   TramAudioEngine,
   buildTramSectionObbs,
   calculateTakeoverRewardCzk,
+  canLeaveCab,
   computeDriverReport,
   createInitialNetworkTramState,
   createIzsTrackerState,
@@ -81,8 +82,10 @@ import {
 import { ElpBoardManager } from './elpBoards.ts';
 import { DerailmentController } from './derailmentController.ts';
 import { ProceduralEnvironmentManager } from './environment.ts';
+import { OnFootModeController } from './onFootMode.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
+import { PlayerModel } from './playerModel.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
 import { SandParticleSystem } from './sandParticles.ts';
 import { SideMirrorRenderer } from './sideMirror.ts';
@@ -97,6 +100,7 @@ import { DriverReportModal } from '../ui/driverReportModal.ts';
 import { IncidentModal } from '../ui/incidentModal.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { TramMinimap } from '../ui/minimap.ts';
+import { OnFootHud } from '../ui/onFootHud.ts';
 
 declare global {
   interface Window {
@@ -197,6 +201,10 @@ export class OstravaSceneManager {
   private activeDerailCause = '';
   private readonly wiperState: WiperState = createWiperState('off');
   private dropsCoverage = 0;
+  private cabDoorOpen01 = 0;
+  private readonly playerModel: PlayerModel;
+  private readonly onFootHud: OnFootHud;
+  private readonly onFoot: OnFootModeController;
   private readonly sideMirror: SideMirrorRenderer;
   private slowZoneActive = false;
   private hazardWarningActive = false;
@@ -374,6 +382,14 @@ export class OstravaSceneManager {
       window.innerWidth / Math.max(1, window.innerHeight)
     );
     this.tram.interior.setDetailVisible(this.cameraController.getMode() === 'cab');
+    this.playerModel = new PlayerModel(this.scene);
+    this.onFootHud = new OnFootHud(container);
+    this.onFoot = new OnFootModeController(
+      this.cameraController,
+      this.playerModel,
+      this.onFootHud,
+      this.renderer.domElement
+    );
     this.derailCtl = new DerailmentController(this.scene, this.tram, this.cameraController);
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
@@ -814,6 +830,7 @@ export class OstravaSceneManager {
     this.activeIncidentCollision = null;
     this.collisionImmunityUntilMs = performance.now() + 2000;
     this.tram.setDerailmentOffset(0, 0);
+    this.exitOnFoot(false);
     this.derailCtl.reset();
     this.derailStartPosition = null;
     this.sandParticles.clear();
@@ -1100,6 +1117,7 @@ export class OstravaSceneManager {
     }
     const nextOpen = !this.mainMenu.isVisible();
     if (nextOpen) {
+      this.exitOnFoot(true);
       this.persistSave();
     }
     this.mainMenu.setVisible(nextOpen);
@@ -1353,9 +1371,44 @@ export class OstravaSceneManager {
     this.setTemporaryHint(`Stěrače: ${formatWiperModeLabel(this.wiperState.mode)}`, 1400);
   }
 
+  private enterOnFoot(): void {
+    if (!this.lastPose || this.onFoot.isActive()) return;
+    this.tram.setStandingPassengersHidden(true);
+    this.tram.interior.setDetailVisible(true);
+    this.tram.setCabViewVisibility(true);
+    this.onFoot.enter(this.lastPose);
+    this.hud.setOnFootMode(true);
+    this.sideMirror.setSuppressed(true);
+  }
+
+  private exitOnFoot(switchToCabCamera = true): void {
+    if (!this.onFoot.isActive()) return;
+    this.onFoot.exit();
+    this.hud.setOnFootMode(false);
+    this.tram.setStandingPassengersHidden(false);
+    this.cabDoorOpen01 = 0;
+    if (switchToCabCamera) {
+      while (this.cameraController.getMode() !== 'cab') {
+        this.cameraController.toggleMode();
+      }
+    }
+    const camMode = this.cameraController.getMode();
+    this.tram.setCabViewVisibility(camMode === 'cab');
+    this.tram.interior.setDetailVisible(camMode === 'cab');
+  }
+
   private handleInteractKey(): void {
     this.audio.unlock();
-    this.setTemporaryHint('Pěší režim bude aktivní od Fáze 3', 1400);
+    if (this.onFoot.isActive()) return;
+    const check = canLeaveCab(this.tramState.speed, {
+      derailmentActive: this.derailCtl.isActive(),
+      modalOpen: this.incidentModal.isVisible() || this.driverReportModal.isVisible(),
+    });
+    if (!check.ok) {
+      this.setTemporaryHint(check.reason, 2000);
+      return;
+    }
+    this.enterOnFoot();
   }
 
   private ringBell(): void {
@@ -1643,6 +1696,10 @@ export class OstravaSceneManager {
       return;
     }
 
+    if (this.onFoot.isActive() && this.onFoot.handleKeyDown(ev, this.keyBindings)) {
+      return;
+    }
+
     const kb = this.keyBindings;
     const isUp = ev.code === kb.controllerUp || (ev.code === 'ArrowUp' && this.isFallbackCodeUnbound('ArrowUp'));
     const isDown =
@@ -1747,6 +1804,9 @@ export class OstravaSceneManager {
   };
 
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
+    if (this.onFoot.isActive()) {
+      this.onFoot.handleKeyUp(ev, this.keyBindings);
+    }
     if (
       ev.code === this.keyBindings.emergencyBrake ||
       (ev.code === 'ShiftLeft' && this.isFallbackCodeUnbound('ShiftLeft'))
@@ -1834,12 +1894,16 @@ export class OstravaSceneManager {
         ? this.hasImminentObstacleWithin25m(this.lastPose)
         : false;
 
+    if (this.onFoot.isActive()) {
+      this.controllerNotchIndex = 0;
+      this.reverseArmed = false;
+    }
     const notchSpec = getControllerNotchSpec(this.controllerNotchIndex);
     const currentControls: TramControls = {
       accelerate: false,
       brakeOrReverse: false,
       emergencyBrake: this.controls.emergencyBrake,
-      targetController: notchSpec.value,
+      targetController: this.onFoot.isActive() ? Math.min(0, notchSpec.value) : notchSpec.value,
       cruiseControlTargetMs: effectiveCruiseTargetMs,
       allowReverse: this.reverseArmed,
       doorsOpen: doorsOpenNow,
@@ -1908,6 +1972,26 @@ export class OstravaSceneManager {
       accelMs2: this.tramState.acceleration,
       inSwitchZone: this.tramState.inSwitchOrCurveZone,
     });
+    if (this.onFoot.isActive() && !dtPaused) {
+      const footObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
+      const footRes = this.onFoot.update(dt, {
+        pose,
+        doorsOpen: doorsOpenNow,
+        tramObbs: footObbs,
+        interactables: [],
+        keyBindings: this.keyBindings,
+      });
+      this.cabDoorOpen01 = footRes.cabDoorOpen01;
+      if (footRes.requestReturnToCab) {
+        this.exitOnFoot(true);
+      }
+    } else if (!this.onFoot.isActive()) {
+      const seat = OnFootModeController.computeCabSeatTransform(pose);
+      this.playerModel.setSeated(true);
+      this.playerModel.setOutdoorVest(false);
+      this.playerModel.setTransform(seat.x, seat.y, seat.z, seat.yaw);
+      this.playerModel.setVisible(this.cameraController.getMode() !== 'cab');
+    }
 
     if (dt > 0) {
       if (this.shiftStats.lastPos) {
@@ -2043,6 +2127,7 @@ export class OstravaSceneManager {
               this.realismMode
             );
             if (derailEval.derailed) {
+              this.exitOnFoot(true);
               this.shiftStats.derailmentsCount++;
               this.blinkerState = 'hazard';
               this.controllerNotchIndex = 0;
@@ -2255,7 +2340,7 @@ export class OstravaSceneManager {
     const nearStopForMirror = (nearest?.distanceMeters ?? 999) <= 28;
     this.sideMirror.updateAutoState(speedKmh, nearStopForMirror, tt.doorPhase !== 'closed');
     this.sideMirror.updateCameraFromPose(pose, this.activeTramProfile.frontNoseOffsetMeters);
-    const suppressMirror = menuOpen || this.hud.isCleanCabMode();
+    const suppressMirror = menuOpen || this.hud.isCleanCabMode() || this.onFoot.isActive();
     this.sideMirror.setSuppressed(suppressMirror);
     const announcement = this.trackNetwork.computeStopAnnouncement(
       this.tramState.position,
@@ -2312,7 +2397,7 @@ export class OstravaSceneManager {
       destination: this.activeBuseDestination,
       nextStop: tt.nextScheduledStopName ?? stopName,
       dropsCoverage01: this.dropsCoverage,
-      cabDoorOpen01: 0,
+      cabDoorOpen01: this.cabDoorOpen01,
     });
 
     this.minimap.update({
@@ -2534,6 +2619,9 @@ export class OstravaSceneManager {
     this.pantographSparks.dispose();
     this.sandParticles.dispose();
     this.derailCtl.dispose();
+    this.onFoot.dispose();
+    this.onFootHud.dispose();
+    this.playerModel.dispose();
     this.tram.interior.dispose();
     this.weatherParticles.dispose();
     this.envManager.dispose();
