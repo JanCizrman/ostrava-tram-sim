@@ -342,7 +342,7 @@ function generateGrassSet(aniso: number, snow: boolean): PbrTextureSet {
 
   const normal = buildNormalCanvasFromHeight(height, snow ? 0.65 : 0.55);
   const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.74 : 0.93, 0.14);
-  const rep = snow ? 120 : 150;
+  const rep = 200;
   return {
     map: wrapTexture(albedo, rep, rep, true, aniso),
     roughnessMap: wrapTexture(rough, rep, rep, false, aniso),

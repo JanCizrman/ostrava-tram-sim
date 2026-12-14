@@ -20,6 +20,7 @@ import {
 } from '../world/stopPlacement.ts';
 import {
   computeLayerMicroOffset,
+  SURFACE_RENDER_ORDER,
   Y_PLATFORM_TOP,
   Y_RAIL_TOP,
   Y_ROAD_ASPHALT,
@@ -47,9 +48,10 @@ const sharedMaterials = {
     roughnessMap: texLib.ballast.roughnessMap,
     roughness: 0.94,
     metalness: 0.04,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   crossingPanel: new THREE.MeshStandardMaterial({
     color: 0x6b7280,
@@ -59,9 +61,10 @@ const sharedMaterials = {
     roughnessMap: texLib.crossingPanel.roughnessMap,
     roughness: 0.9,
     metalness: 0.04,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   rail: new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
@@ -83,9 +86,10 @@ const sharedMaterials = {
     roughnessMap: texLib.asphalt.roughnessMap,
     roughness: 0.88,
     metalness: 0.05,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   roadSidewalk: new THREE.MeshStandardMaterial({
     color: 0xe5e7eb,
@@ -95,9 +99,10 @@ const sharedMaterials = {
     roughnessMap: texLib.sidewalk.roughnessMap,
     roughness: 0.9,
     metalness: 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   roadPedestrian: new THREE.MeshStandardMaterial({
     color: 0xcbd5e1,
@@ -107,17 +112,19 @@ const sharedMaterials = {
     roughnessMap: texLib.sidewalk.roughnessMap,
     roughness: 0.88,
     metalness: 0.03,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   laneMarking: new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.78,
     metalness: 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    side: THREE.DoubleSide,
   }),
   buildingWalls: new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -329,6 +336,7 @@ export interface RibbonSpec {
   readonly topY: number;
   readonly offsetLateral?: number;
   readonly includeBottom?: boolean;
+  readonly includeSides?: boolean;
   readonly uvScaleU?: number;
   readonly uvScaleV?: number;
 }
@@ -346,6 +354,7 @@ export function appendBoxRibbon(
     topY,
     offsetLateral = 0,
     includeBottom = false,
+    includeSides = true,
     uvScaleU = 1 / (Math.max(0.1, halfWidth * 2)),
     uvScaleV = 0.25,
   } = spec;
@@ -422,13 +431,15 @@ export function appendBoxRibbon(
       pushTri(alx, bottomY, alz, brx, bottomY, brz, arx, bottomY, arz, 0, -1, 0, uL, v0, uR, v1, uR, v0);
     }
 
-    // Left side (-N)
-    pushTri(alx, bottomY, alz, blx, topY, blz, blx, bottomY, blz, -nx, 0, -nz, 0, v0, 0.15, v1, 0, v1);
-    pushTri(alx, bottomY, alz, alx, topY, alz, blx, topY, blz, -nx, 0, -nz, 0, v0, 0.15, v0, 0.15, v1);
+    if (includeSides) {
+      // Left side (-N)
+      pushTri(alx, bottomY, alz, blx, topY, blz, blx, bottomY, blz, -nx, 0, -nz, 0, v0, 0.15, v1, 0, v1);
+      pushTri(alx, bottomY, alz, alx, topY, alz, blx, topY, blz, -nx, 0, -nz, 0, v0, 0.15, v0, 0.15, v1);
 
-    // Right side (+N)
-    pushTri(arx, bottomY, arz, brx, bottomY, brz, brx, topY, brz, nx, 0, nz, 0, v0, 0, v1, 0.15, v1);
-    pushTri(arx, bottomY, arz, brx, topY, brz, arx, topY, arz, nx, 0, nz, 0, v0, 0.15, v1, 0.15, v0);
+      // Right side (+N)
+      pushTri(arx, bottomY, arz, brx, bottomY, brz, brx, topY, brz, nx, 0, nz, 0, v0, 0, v1, 0.15, v1);
+      pushTri(arx, bottomY, arz, brx, topY, brz, arx, topY, arz, nx, 0, nz, 0, v0, 0.15, v1, 0.15, v0);
+    }
   }
 }
 
@@ -650,11 +661,26 @@ function getMinDistanceToPrimaryTrack(
   return minD;
 }
 
-function deduplicateTracks(chunkTracks: readonly OsmTrack[], allTracks: readonly OsmTrack[]): OsmTrack[] {
-  const byId = new Map<number, OsmTrack>();
-  for (const t of chunkTracks) byId.set(t.id, t);
-  for (const t of allTracks) byId.set(t.id, t);
-  return Array.from(byId.values());
+export function buildTrackDeduplicationKey(track: OsmTrack): string {
+  const q = (v: number): number => Math.round(v * 4); // 0.25 m resolution distinguishes parallel tracks (~3.2 m apart)
+  const pts = track.points;
+  if (pts.length === 0) {
+    return `${track.id}:empty`;
+  }
+  const start = pts[0];
+  const mid = pts[Math.floor(pts.length * 0.5)];
+  const end = pts[pts.length - 1];
+  return `${track.id}:${q(start[0])},${q(start[1])}:${q(mid[0])},${q(mid[1])}:${q(end[0])},${q(end[1])}`;
+}
+
+export function deduplicateTracks(
+  chunkTracks: readonly OsmTrack[],
+  allTracks: readonly OsmTrack[]
+): OsmTrack[] {
+  const byKey = new Map<string, OsmTrack>();
+  for (const t of chunkTracks) byKey.set(buildTrackDeduplicationKey(t), t);
+  for (const t of allTracks) byKey.set(buildTrackDeduplicationKey(t), t);
+  return Array.from(byKey.values());
 }
 
 function computeSignedBallastOffset(trackId: number): number {
@@ -727,7 +753,7 @@ function buildTrackMeshes(
         const dx = bx - ax;
         const dz = bz - az;
         const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.15) continue;
+        if (segLen < 0.05) continue;
 
         const subSteps = Math.max(1, Math.ceil(segLen / 1.5));
         const angle = Math.atan2(dx, dz);
@@ -756,6 +782,7 @@ function buildTrackMeshes(
                 halfWidth: 1.05,
                 bottomY: Y_ROAD_ASPHALT,
                 topY: Y_TRACK_CROSSING_PANEL,
+                includeSides: false,
                 uvScaleU: 0.45,
                 uvScaleV: 0.45,
               },
@@ -763,26 +790,26 @@ function buildTrackMeshes(
             );
           } else {
             const otherDist = getMinDistanceToPrimaryTrack(mx, mz, track.id, tracks, 1.7);
-            const skipBallastAndSleeper = otherDist < 0.85;
-            if (!skipBallastAndSleeper) {
-              const ballastHalfW = otherDist < 1.65 ? 0.62 : 1.25;
-              appendBoxRibbon(
-                ballastPos,
-                ballastNorm,
-                {
-                  points: [
-                    [sx0, sz0],
-                    [sx1, sz1],
-                  ],
-                  halfWidth: ballastHalfW,
-                  bottomY: 0.0,
-                  topY: ballastTopY,
-                  uvScaleU: 0.38,
-                  uvScaleV: 0.35,
-                },
-                ballastUv
-              );
+            const ballastHalfW = otherDist < 1.65 ? Math.max(0.85, otherDist * 0.55) : 1.25;
+            appendBoxRibbon(
+              ballastPos,
+              ballastNorm,
+              {
+                points: [
+                  [sx0, sz0],
+                  [sx1, sz1],
+                ],
+                halfWidth: ballastHalfW,
+                bottomY: 0.0,
+                topY: ballastTopY,
+                includeSides: false,
+                uvScaleU: 0.38,
+                uvScaleV: 0.35,
+              },
+              ballastUv
+            );
 
+            if (otherDist >= 0.45) {
               const sleeperCount = Math.max(1, Math.floor(subLen / SLEEPER_SPACING));
               for (let s = 0; s < sleeperCount; s++) {
                 const st = (s + 0.5) / sleeperCount;
@@ -802,6 +829,7 @@ function buildTrackMeshes(
   const ballastGeom = makeGeometryFromBuffers(ballastPos, ballastNorm, ballastUv);
   if (ballastGeom) {
     const mesh = new THREE.Mesh(ballastGeom, sharedMaterials.ballast);
+    mesh.renderOrder = SURFACE_RENDER_ORDER.TRACK_BALLAST;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.userData.isTrackOrRoad = true;
@@ -812,10 +840,10 @@ function buildTrackMeshes(
   const panelGeom = makeGeometryFromBuffers(panelPos, panelNorm, panelUv);
   if (panelGeom) {
     const mesh = new THREE.Mesh(panelGeom, sharedMaterials.crossingPanel);
+    mesh.renderOrder = SURFACE_RENDER_ORDER.CROSSING_PANEL;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.userData.isTrackOrRoad = true;
-    mesh.userData.midDetail = true;
     mesh.name = 'chunk-crossing-panels';
     group.add(mesh);
   }
@@ -839,7 +867,8 @@ function buildTrackMeshes(
     );
     instanced.receiveShadow = true;
     instanced.name = 'chunk-sleepers';
-    instanced.userData.nearDetail = true;
+    instanced.userData.trackDetail = true;
+    instanced.userData.isTrackOrRoad = true;
     const dummy = new THREE.Object3D();
     for (let i = 0; i < sleeperTransforms.length; i++) {
       const tr = sleeperTransforms[i];
@@ -848,7 +877,7 @@ function buildTrackMeshes(
       dummy.updateMatrix();
       instanced.setMatrixAt(i, dummy.matrix);
     }
-    finalizeInstancedMesh(instanced, true, 16);
+    finalizeInstancedMesh(instanced, false, 16);
     group.add(instanced);
   }
 }
@@ -1002,6 +1031,7 @@ function appendDashedCenterline(
             halfWidth: 0.08,
             bottomY: Y_ROAD_ASPHALT + 0.008,
             topY: Y_ROAD_MARKINGS,
+            includeSides: false,
           });
         }
         s = stepEnd + gapLen;
@@ -1111,6 +1141,7 @@ function buildRoadMesh(
             halfWidth,
             bottomY: 0.0,
             topY: Y_SIDEWALK,
+            includeSides: false,
             uvScaleU: 0.45,
             uvScaleV: 0.45,
           },
@@ -1128,6 +1159,7 @@ function buildRoadMesh(
             halfWidth,
             bottomY: 0.0,
             topY: asphaltTopY,
+            includeSides: false,
             uvScaleU: 1 / (halfWidth * 2),
             uvScaleV: 0.14,
           },
@@ -1184,6 +1216,7 @@ function buildRoadMesh(
                   offsetLateral: swOffset * side,
                   bottomY: 0.0,
                   topY: Y_SIDEWALK,
+                  includeSides: false,
                   uvScaleU: 0.45,
                   uvScaleV: 0.45,
                 },
@@ -1207,12 +1240,14 @@ function buildRoadMesh(
     norm: number[],
     mat: THREE.Material,
     name: string,
+    renderOrder: number,
     uvs?: number[],
     midDetail = false
   ): void => {
     const geom = makeGeometryFromBuffers(pos, norm, uvs);
     if (geom) {
       const mesh = new THREE.Mesh(geom, mat);
+      mesh.renderOrder = renderOrder;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.userData.isTrackOrRoad = true;
@@ -1224,10 +1259,10 @@ function buildRoadMesh(
     }
   };
 
-  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks', sidewalkUv, true);
-  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian', pedestrianUv, true);
-  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads', asphaltUv, false);
-  addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings', undefined, true);
+  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks', SURFACE_RENDER_ORDER.SIDEWALK, sidewalkUv, true);
+  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian', SURFACE_RENDER_ORDER.SIDEWALK, pedestrianUv, true);
+  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads', SURFACE_RENDER_ORDER.ROAD_ASPHALT, asphaltUv, false);
+  addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings', SURFACE_RENDER_ORDER.ROAD_MARKINGS, undefined, true);
 }
 
 function pickBuildingColor(building: OsmBuilding): THREE.Color {
@@ -2033,6 +2068,7 @@ export function buildChunkGroup(
   const centerX = (chunk.cx + 0.5) * chunk.chunkSize;
   const centerZ = (chunk.cz + 0.5) * chunk.chunkSize;
   group.userData.chunkCenter = { x: centerX, z: centerZ };
+  group.userData.chunkSize = chunk.chunkSize;
 
   const localPlatforms = buildStopMeshes(chunk, allTracks, group);
   const nearPlatforms =

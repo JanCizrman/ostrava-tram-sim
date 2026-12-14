@@ -7,6 +7,7 @@ import {
   type TramSignalAspect,
   type Vec2,
 } from '../core/index.ts';
+import { SURFACE_RENDER_ORDER, Y_ROAD_MARKINGS } from './surfaceLayers.ts';
 
 interface IntersectionVisual {
   readonly intersection: ControlledIntersection;
@@ -59,6 +60,10 @@ export class TrafficSignalVisualManager {
       color: 0xf8fafc,
       roughness: 0.85,
       metalness: 0.02,
+      depthTest: false,
+      depthWrite: false,
+      transparent: false,
+      side: THREE.DoubleSide,
     });
 
     this.dotOnMat = new THREE.MeshStandardMaterial({
@@ -113,7 +118,8 @@ export class TrafficSignalVisualManager {
     const tramHeadGeom = new THREE.BoxGeometry(0.76, 0.64, 0.22);
     const tramVisorGeom = new THREE.BoxGeometry(0.8, 0.05, 0.28);
     const dotGeom = new THREE.CircleGeometry(0.082, 14);
-    const stopLineGeom = new THREE.BoxGeometry(2.2, 0.02, 0.26);
+    const stopLineGeom = new THREE.PlaneGeometry(2.2, 0.26);
+    stopLineGeom.rotateX(-Math.PI / 2);
 
     const roadHeadGeom = new THREE.BoxGeometry(0.38, 0.98, 0.24);
     const roadLensGeom = new THREE.CircleGeometry(0.11, 14);
@@ -144,8 +150,9 @@ export class TrafficSignalVisualManager {
       // Tram signal poles ("čočky") + stop lines
       for (const app of ix.tramApproaches) {
         const stopLine = new THREE.Mesh(stopLineGeom, stopLineMat);
-        stopLine.position.set(app.x, 0.03, app.z);
+        stopLine.position.set(app.x, Y_ROAD_MARKINGS, app.z);
         stopLine.rotation.y = app.heading;
+        stopLine.renderOrder = SURFACE_RENDER_ORDER.ROAD_MARKINGS;
         ixGroup.add(stopLine);
 
         const pole = new THREE.Mesh(mastGeom, poleMat);

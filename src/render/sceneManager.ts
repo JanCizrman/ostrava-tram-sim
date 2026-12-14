@@ -106,7 +106,12 @@ import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PhotoModeController } from './photoMode.ts';
-import { Y_GROUND_BASE } from './surfaceLayers.ts';
+import {
+  GROUND_PLANE_SIZE,
+  SURFACE_RENDER_ORDER,
+  Y_GROUND_BASE,
+  snapGroundCoordinate,
+} from './surfaceLayers.ts';
 import { PlayerModel } from './playerModel.ts';
 import { PostProcessingPipeline } from './postProcessing.ts';
 import { SandParticleSystem } from './sandParticles.ts';
@@ -355,6 +360,7 @@ export class OstravaSceneManager {
   constructor(container: HTMLElement) {
     this.containerEl = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.renderer.sortObjects = true;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -401,14 +407,20 @@ export class OstravaSceneManager {
       roughnessMap: texLib.grass.roughnessMap,
       roughness: 0.94,
       metalness: 0.0,
+      depthTest: true,
+      depthWrite: true,
+      transparent: false,
     });
     this.groundMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(5000, 5000),
+      new THREE.PlaneGeometry(GROUND_PLANE_SIZE, GROUND_PLANE_SIZE),
       this.groundMat
     );
+    this.groundMesh.name = 'global-ground';
+    this.groundMesh.renderOrder = SURFACE_RENDER_ORDER.GROUND;
     this.groundMesh.rotation.x = -Math.PI / 2;
     this.groundMesh.position.y = Y_GROUND_BASE;
     this.groundMesh.receiveShadow = true;
+    this.groundMesh.frustumCulled = false;
     this.scene.add(this.groundMesh);
 
     this.scene.add(this.worldGroup);
@@ -895,6 +907,11 @@ export class OstravaSceneManager {
 
     this.tram.updateFromPose(initialPose);
     this.cameraController.update(initialPose);
+    this.groundMesh.position.set(
+      snapGroundCoordinate(initialPose.joint.x),
+      Y_GROUND_BASE,
+      snapGroundCoordinate(initialPose.joint.z)
+    );
     this.envManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
 
     await this.chunkManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
@@ -2589,8 +2606,12 @@ export class OstravaSceneManager {
       });
     }
 
-    // Keep ground, sky dome, weather particles, dynamic lights, and tight shadow frustum centered near tram
-    this.groundMesh.position.set(pose.joint.x, Y_GROUND_BASE, pose.joint.z);
+    // Keep ground (snapped to texture tile step), sky dome, weather particles, dynamic lights, and tight shadow frustum centered near tram
+    this.groundMesh.position.set(
+      snapGroundCoordinate(pose.joint.x),
+      Y_GROUND_BASE,
+      snapGroundCoordinate(pose.joint.z)
+    );
     this.envManager.updatePosition(pose.joint.x, pose.joint.z);
     this.weatherParticles.update(rawDt, pose.joint.x, pose.joint.z);
     this.sunLight.position.set(
@@ -2606,18 +2627,22 @@ export class OstravaSceneManager {
     for (const chunkGrp of this.chunkGroups.values()) {
       const center = chunkGrp.userData.chunkCenter as Vec2 | undefined;
       if (!center) continue;
-      const dx = center.x - pose.joint.x;
-      const dz = center.z - pose.joint.z;
-      const distSq = dx * dx + dz * dz;
-      const isVisibleChunk = distSq <= 950 * 950;
+      const halfSize = ((chunkGrp.userData.chunkSize as number | undefined) ?? 512) * 0.5;
+      const adx = Math.max(0, Math.abs(center.x - pose.joint.x) - halfSize);
+      const adz = Math.max(0, Math.abs(center.z - pose.joint.z) - halfSize);
+      const aabbDistSq = adx * adx + adz * adz;
+      const isVisibleChunk = aabbDistSq <= 700 * 700;
       chunkGrp.visible = isVisibleChunk;
       if (!isVisibleChunk) continue;
 
-      const isNear = distSq <= 360 * 360;
-      const isMid = distSq <= 580 * 580;
-      const isOuterTrackOrRoad = distSq > 380 * 380;
+      const isNear = aabbDistSq <= 260 * 260;
+      const isTrackNear = aabbDistSq <= 450 * 450;
+      const isMid = aabbDistSq <= 450 * 450;
+      const isOuterTrackOrRoad = aabbDistSq > 450 * 450;
       for (const child of chunkGrp.children) {
-        if (child.userData.nearDetail) {
+        if (child.userData.trackDetail) {
+          child.visible = isTrackNear;
+        } else if (child.userData.nearDetail) {
           child.visible = isNear;
         } else if (child.userData.midDetail) {
           child.visible = isMid;

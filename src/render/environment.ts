@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { AtmosphereId, AtmospherePreset } from '../core/lightingPresets.ts';
+import { SURFACE_RENDER_ORDER } from './surfaceLayers.ts';
 
 function hexToCss(hex: number): string {
   return `#${(hex & 0xffffff).toString(16).padStart(6, '0')}`;
@@ -29,6 +30,7 @@ export class ProceduralEnvironmentManager {
     this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(1850, 24, 14), this.skyMaterial);
     this.skyDome.name = 'sky-dome';
     this.skyDome.frustumCulled = false;
+    this.skyDome.renderOrder = SURFACE_RENDER_ORDER.SKY;
   }
 
   applyAtmosphere(scene: THREE.Scene, preset: AtmospherePreset, envMapEnabled: boolean): void {

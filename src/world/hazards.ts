@@ -16,7 +16,7 @@ import {
   type Vec2,
 } from '../core/index.ts';
 import { getSharedTextureLibrary } from '../render/textures.ts';
-import { Y_TRACK_BALLAST } from '../render/surfaceLayers.ts';
+import { SURFACE_RENDER_ORDER, Y_TRACK_BALLAST } from '../render/surfaceLayers.ts';
 import { getAiVehicleTextures, getHazardTextures } from '../render/vehicleTextures.ts';
 
 /**
@@ -112,12 +112,14 @@ export class WorldHazardManager {
       roughnessMap: worldTex.ballast.roughnessMap,
       roughness: 0.96,
       metalness: 0.04,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-      polygonOffsetUnits: -4,
+      depthTest: false,
+      depthWrite: false,
+      transparent: false,
+      side: THREE.DoubleSide,
     });
     this.slowBallastMesh = new THREE.Mesh(new THREE.BufferGeometry(), slowBallastMat);
     this.slowBallastMesh.name = 'slow-zone-ballast';
+    this.slowBallastMesh.renderOrder = SURFACE_RENDER_ORDER.WORKZONE_GRAVEL;
     this.slowBallastMesh.receiveShadow = true;
     this.slowBallastMesh.frustumCulled = false;
     this.group.add(this.slowBallastMesh);
