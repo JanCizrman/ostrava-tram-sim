@@ -2609,14 +2609,21 @@ export class OstravaSceneManager {
       const dx = center.x - pose.joint.x;
       const dz = center.z - pose.joint.z;
       const distSq = dx * dx + dz * dz;
-      const isNear = distSq <= 420 * 420;
-      const isFarTrackOrRoad = distSq > 800 * 800;
+      const isVisibleChunk = distSq <= 950 * 950;
+      chunkGrp.visible = isVisibleChunk;
+      if (!isVisibleChunk) continue;
+
+      const isNear = distSq <= 360 * 360;
+      const isMid = distSq <= 580 * 580;
+      const isOuterTrackOrRoad = distSq > 380 * 380;
       for (const child of chunkGrp.children) {
         if (child.userData.nearDetail) {
           child.visible = isNear;
+        } else if (child.userData.midDetail) {
+          child.visible = isMid;
         }
         if (child.userData.isTrackOrRoad) {
-          child.frustumCulled = isFarTrackOrRoad;
+          child.frustumCulled = isOuterTrackOrRoad;
         }
       }
     }

@@ -490,8 +490,8 @@ function makeGeometryFromBuffers(
 
 function finalizeInstancedMesh(
   inst: THREE.InstancedMesh,
-  frustumCulled = false,
-  expandSphereRadius = 12
+  frustumCulled = true,
+  expandSphereRadius = 16
 ): void {
   inst.instanceMatrix.needsUpdate = true;
   inst.computeBoundingBox();
@@ -815,6 +815,7 @@ function buildTrackMeshes(
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.userData.isTrackOrRoad = true;
+    mesh.userData.midDetail = true;
     mesh.name = 'chunk-crossing-panels';
     group.add(mesh);
   }
@@ -847,7 +848,7 @@ function buildTrackMeshes(
       dummy.updateMatrix();
       instanced.setMatrixAt(i, dummy.matrix);
     }
-    finalizeInstancedMesh(instanced, false);
+    finalizeInstancedMesh(instanced, true, 16);
     group.add(instanced);
   }
 }
@@ -908,6 +909,7 @@ function buildCatenaryMeshes(
   const mastGeom = new THREE.CylinderGeometry(0.085, 0.11, 5.7, 8);
   const mastInst = new THREE.InstancedMesh(mastGeom, sharedMaterials.catenaryPole, poles.length);
   mastInst.name = 'chunk-catenary-poles';
+  mastInst.userData.midDetail = true;
 
   const armGeom = new THREE.BoxGeometry(1, 0.06, 0.06);
   const armInst = new THREE.InstancedMesh(armGeom, sharedMaterials.catenaryPole, poles.length);
@@ -959,9 +961,9 @@ function buildCatenaryMeshes(
     strutInst.setMatrixAt(i, dummy.matrix);
   }
 
-  finalizeInstancedMesh(mastInst, false);
-  finalizeInstancedMesh(armInst, false);
-  finalizeInstancedMesh(strutInst, false);
+  finalizeInstancedMesh(mastInst, true, 16);
+  finalizeInstancedMesh(armInst, true, 16);
+  finalizeInstancedMesh(strutInst, true, 16);
 
   group.add(mastInst, armInst, strutInst);
 }
@@ -1044,7 +1046,7 @@ function appendSharpBendDiscs(
     const l2 = Math.hypot(v2x, v2z);
     if (l1 < 0.25 || l2 < 0.25) continue;
     const dot = (v1x * v2x + v1z * v2z) / (l1 * l2);
-    if (dot < 0.94) {
+    if (dot < 0.992) {
       appendFlatDisc(positions, normals, px, pz, radius, topY - 0.0005, segments, uvs, uvScale);
     }
   }
@@ -1205,7 +1207,8 @@ function buildRoadMesh(
     norm: number[],
     mat: THREE.Material,
     name: string,
-    uvs?: number[]
+    uvs?: number[],
+    midDetail = false
   ): void => {
     const geom = makeGeometryFromBuffers(pos, norm, uvs);
     if (geom) {
@@ -1213,15 +1216,18 @@ function buildRoadMesh(
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.userData.isTrackOrRoad = true;
+      if (midDetail) {
+        mesh.userData.midDetail = true;
+      }
       mesh.name = name;
       group.add(mesh);
     }
   };
 
-  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks', sidewalkUv);
-  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian', pedestrianUv);
-  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads', asphaltUv);
-  addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings');
+  addLayer(sidewalkPos, sidewalkNorm, sharedMaterials.roadSidewalk, 'chunk-sidewalks', sidewalkUv, true);
+  addLayer(pedestrianPos, pedestrianNorm, sharedMaterials.roadPedestrian, 'chunk-pedestrian', pedestrianUv, true);
+  addLayer(asphaltPos, asphaltNorm, sharedMaterials.roadAsphalt, 'chunk-roads', asphaltUv, false);
+  addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings', undefined, true);
 }
 
 function pickBuildingColor(building: OsmBuilding): THREE.Color {
@@ -1436,6 +1442,7 @@ function buildBuildingsMesh(
     const mesh = new THREE.Mesh(mergedRoofs, sharedMaterials.buildingRoofs);
     mesh.receiveShadow = true;
     mesh.name = 'chunk-buildings-roofs';
+    mesh.userData.midDetail = true;
     group.add(mesh);
   }
 }
@@ -1639,7 +1646,10 @@ function buildStopMeshes(
     benchInst,
     binInst,
   ]) {
-    finalizeInstancedMesh(inst, false);
+    if (!inst.userData.nearDetail) {
+      inst.userData.midDetail = true;
+    }
+    finalizeInstancedMesh(inst, true, 16);
     group.add(inst);
   }
 
@@ -1767,8 +1777,8 @@ function buildTreeMeshes(
   }
 
   if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-  finalizeInstancedMesh(trunks, false);
-  finalizeInstancedMesh(crowns, true, 14);
+  finalizeInstancedMesh(trunks, true, 16);
+  finalizeInstancedMesh(crowns, true, 16);
 
   group.add(trunks, crowns);
 }
@@ -1868,8 +1878,8 @@ function buildStreetLampMeshes(
     bulbs.setMatrixAt(i, dummy.matrix);
   });
 
-  finalizeInstancedMesh(polesAndArms, false);
-  finalizeInstancedMesh(bulbs, false);
+  finalizeInstancedMesh(polesAndArms, true, 16);
+  finalizeInstancedMesh(bulbs, true, 16);
   group.add(polesAndArms, bulbs);
 }
 
@@ -1970,8 +1980,8 @@ function buildStreetDetailsMeshes(
       cabinInst.setMatrixAt(idx, dummy.matrix);
     });
     if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
-    finalizeInstancedMesh(bodyInst, false);
-    finalizeInstancedMesh(cabinInst, false);
+    finalizeInstancedMesh(bodyInst, true, 16);
+    finalizeInstancedMesh(cabinInst, true, 16);
     group.add(bodyInst, cabinInst);
   }
 
@@ -2003,8 +2013,8 @@ function buildStreetDetailsMeshes(
       dummy.updateMatrix();
       lensInst.setMatrixAt(idx, dummy.matrix);
     });
-    finalizeInstancedMesh(sigInst, false);
-    finalizeInstancedMesh(lensInst, false);
+    finalizeInstancedMesh(sigInst, true, 16);
+    finalizeInstancedMesh(lensInst, true, 16);
     group.add(sigInst, lensInst);
   }
 }
