@@ -877,7 +877,7 @@ function buildTrackMeshes(
       dummy.updateMatrix();
       instanced.setMatrixAt(i, dummy.matrix);
     }
-    finalizeInstancedMesh(instanced, false, 16);
+    finalizeInstancedMesh(instanced, false, 32);
     group.add(instanced);
   }
 }
@@ -1076,7 +1076,7 @@ function appendSharpBendDiscs(
     const l2 = Math.hypot(v2x, v2z);
     if (l1 < 0.25 || l2 < 0.25) continue;
     const dot = (v1x * v2x + v1z * v2z) / (l1 * l2);
-    if (dot < 0.992) {
+    if (dot < 0.9995) {
       appendFlatDisc(positions, normals, px, pz, radius, topY - 0.0005, segments, uvs, uvScale);
     }
   }

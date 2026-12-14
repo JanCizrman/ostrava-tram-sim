@@ -2631,14 +2631,14 @@ export class OstravaSceneManager {
       const adx = Math.max(0, Math.abs(center.x - pose.joint.x) - halfSize);
       const adz = Math.max(0, Math.abs(center.z - pose.joint.z) - halfSize);
       const aabbDistSq = adx * adx + adz * adz;
-      const isVisibleChunk = aabbDistSq <= 700 * 700;
+      const isVisibleChunk = aabbDistSq <= 450 * 450;
       chunkGrp.visible = isVisibleChunk;
       if (!isVisibleChunk) continue;
 
-      const isNear = aabbDistSq <= 260 * 260;
+      const isNear = aabbDistSq <= 120 * 120;
       const isTrackNear = aabbDistSq <= 450 * 450;
-      const isMid = aabbDistSq <= 450 * 450;
-      const isOuterTrackOrRoad = aabbDistSq > 450 * 450;
+      const isMid = aabbDistSq <= 240 * 240;
+      const isOuterTrackOrRoad = aabbDistSq > 64 * 64;
       for (const child of chunkGrp.children) {
         if (child.userData.trackDetail) {
           child.visible = isTrackNear;
