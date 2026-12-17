@@ -26,4 +26,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 
+# Electron desktop builds & artifacts
+release/
+dist-electron/
+builder-debug.yml
+builder-effective-config.yaml
+
 # POZOR: Složky .agents/ a .agent/ jsou záměrně sledovány v Gitu (NIKDY je nepřidávej do .gitignore).

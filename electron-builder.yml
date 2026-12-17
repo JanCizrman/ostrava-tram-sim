@@ -1,0 +1,20 @@
+appId: cz.dpo.ostrava-tram-sim
+productName: Ostrava Tram Simulator (DPO)
+directories:
+  output: release
+asar: true
+npmRebuild: false
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  signAndEditExecutable: false
+  artifactName: Ostrava-Tram-Simulator-DPO-${version}-portable.${ext}
+portable:
+  requestExecutionLevel: user

@@ -68,8 +68,15 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Záporný Painter's Order (`SURFACE_RENDER_ORDER` v `surfaceLayers.ts`, `environment.ts`, `chunkMeshBuilder.ts`, `hazards.ts`, `trafficSignalVisuals.ts`):** striktní pořadí vykreslení plochých 2D vrstev před 3D objekty (`SKY -100 < GROUND -60 < SIDEWALK -50 < ROAD_ASPHALT -40 < ROAD_MARKINGS -30 < TRACK_BALLAST -20 < CROSSING_PANEL -15 < WORKZONE_GRAVEL -10 < 0`), horní stěny bez bočních hran (`includeSides: false`), `depthTest: false, depthWrite: false, transparent: false, DoubleSide`; veškeré 3D objekty (kolejnice, pražce, budovy, vozidla) zůstávají na `renderOrder = 0` s `depthTest/depthWrite = true` a `renderer.sortObjects = true`.
   - **Oprava dvoukolejných tratí a LOD (`chunkMeshBuilder.ts`, `sceneManager.ts`, `tests/groundAndDualTrack.test.ts`):** prostorová + ID deduplikace tratí (`buildTrackDeduplicationKey` s přesností `0,25 m`), garantované generování štěrku, pražců a BKP panelů pro obě paralelní koleje bez zahození u výhybek, spojité diskové spoje na mírných obloucích silnic (`dot < 0.9995`) a AABB chunk LOD (`isVisibleChunk <= 450 m`, `trackDetail <= 450 m`, frustum culling nad `64 m`, `Draw Calls < 270`).
 
+- **Milník 18A (Standalone Windows Desktop App — Electron portable `.exe`):**
+  - **Electron main process (`electron/main.cjs`):** okno `1440×900` (min. `1280×720`), skryté výchozí menu (`autoHideMenuBar: true` + `Menu.setApplicationMenu(null)`), tmavé pozadí `#0f172a`, titulek `Ostrava Tram Simulator (DPO)`, hardwarová akcelerace WebGL/ANGLE D3D11 pro Windows, vlastní zabezpečený protokol `app://ostrava-tram-sim/` čtoucí `dist/` (včetně `app.asar`) bez CORS/404 chyb pro OSM chunky, JSONy i MP3 hlášení, přepínání fullscreenu klávesou `F11` a čisté ukončení aplikace při zavření okna.
+  - **Portable build & dev spouštěč (`electron-builder.yml`, `scripts/electron-dev.mjs`):** offline Windows portable `.exe` (`release/Ostrava-Tram-Simulator-DPO-0.1.0-portable.exe`) bez vyžadování administrátorských práv a bez code-signingu, při zachování 100 % kompatibility s webovým dev/build/GitHub Pages (`npm run dev`, `npm run build`, `npm run deploy`) a ignorováním výstupů (`release/`) v `.gitignore`.
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
 - Jednotkové testy (34 souborů, 139 testů): `npx vitest run --bail 1`
+- Desktop Electron vývoj: `npm run electron:dev`
+- Desktop rozbalený testovací build: `npm run electron:pack`
+- Desktop Windows portable `.exe` build: `npm run electron:build`
