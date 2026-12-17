@@ -818,20 +818,27 @@ function generateContactShadowTexture(): THREE.CanvasTexture | null {
   const canvas = makeCanvas(size);
   if (!canvas) return null;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-  const grad = ctx.createRadialGradient(
-    size * 0.5,
-    size * 0.5,
-    size * 0.08,
-    size * 0.5,
-    size * 0.5,
-    size * 0.48
-  );
-  grad.addColorStop(0, 'rgba(8, 12, 22, 0.72)');
-  grad.addColorStop(0.55, 'rgba(8, 12, 22, 0.36)');
-  grad.addColorStop(1, 'rgba(8, 12, 22, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  for (let y = 0; y < size; y++) {
+    const ny = (y / (size - 1)) * 2 - 1;
+    for (let x = 0; x < size; x++) {
+      const nx = (x / (size - 1)) * 2 - 1;
+      // Superellipse footprint so contact shadow hugs chassis/bogies cleanly without hard quad edges
+      const d = Math.pow(
+        Math.pow(Math.abs(nx), 3.2) + Math.pow(Math.abs(ny), 3.2),
+        1 / 3.2
+      );
+      const t = Math.max(0, Math.min(1, (1 - d) / 0.56));
+      const smooth = t * t * (3 - 2 * t);
+      const idx = (y * size + x) * 4;
+      data[idx] = 6;
+      data[idx + 1] = 10;
+      data[idx + 2] = 18;
+      data[idx + 3] = Math.round(smooth * 210);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

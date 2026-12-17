@@ -14,7 +14,7 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - `pedestrians.ts` — deterministický stavový automat chodců (`waiting` → `walking_to_door` / `running_to_door` → `boarded` + `missed_stopped` + `alighting` → `leaving`).
   - `aiTraffic.ts` — IDM car-following (`computeIdmAcceleration`), blinkry, dávání přednosti tramvajím, vozidla IZS (`Sanitka` / `Policie ČR` + `evaluatePlayerIzsInteraction`), AI tramvaje DPO (`T3` / `VarioLF` / `Stadler`) zastavující na zastávkách a zdravící hráče do 35 m.
   - `audio.ts` — procedurální Web Audio API syntéza (trakce s laděním dle vozu, skřípání v oblouku, zvonek i odpověď AI tramvaje, dveře, DPO hlášení `cs-CZ`, náraz, kolejnicová brzda, syčení písku, skluz kol, cvakání blinkrů, jiskry pantografu, dvoutónová siréna IZS s Dopplerovým efektem, `playCleaningSwish` a `playSwitchClank`).
-  - `graphicsPresets.ts`, `lightingPresets.ts` — grafické presety (`Střední` | `Vysoké (GTX 1650)` | `Ultra`), 5 atmosfér (`Den`, `Podvečer`, `Noc`, `Déšť`, `Zima`) a plynulý dynamický čas dne (`interpolateAtmosphereByClock`).
+  - `graphicsPresets.ts`, `lightingPresets.ts` — grafické profily (`Low` | `Medium` výchozí pro RTX 3050 | `High`) s persistencí do `localStorage` (`ostrava_tram_graphics_v1`) a migrací starších uložených pozic, texel snapping stínů (`computeSnappedShadowTarget`), 5 atmosfér (`Den`, `Podvečer`, `Noc`, `Déšť`, `Zima`) a plynulý dynamický čas dne (`interpolateAtmosphereByClock`).
   - `trafficSignals.ts`, `minimapMath.ts`, `keybindings.ts` (`ostrava_tram_keybinds_v3` s migrací z `v2`), `tramProfiles.ts`, `saveManager.ts` (`ostrava_tram_sim_save_v1` včetně rekordů linek, nastavení vozu/realismu a volitelné sekce `career`).
   - `derailmentPhysics.ts` — kluzná 2D/3D rigid-body fyzika vykolejené soupravy se spojením článků, třením a nakolejením.
   - `wipers.ts` — stavový automat stěračů čelního skla (vypnuto / cyklovač / rychle).
@@ -79,11 +79,16 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **HDRI IBL & Tone Mapping (`src/render/environment.ts`, `src/render/sceneManager.ts`):** `RGBELoader` + `PMREMGenerator` s bezpečným fallbackem na procedurální oblohu, `THREE.ACESFilmicToneMapping` a plynulé dynamické škálování `scene.environmentIntensity` (`computeEnvironmentIntensity`: den `0.88`, noc `0.09`, podvečer `0.25`, déšť `0.46`, zima `0.52`).
   - **Centralizovaný cachovaný PBR loader (`src/render/pbrTextures.ts`, `src/render/chunkMeshBuilder.ts`):** sdílené `THREE.Texture` instance napříč všemi chunky bez duplikování, `SRGBColorSpace` pro albedo, lineární `nor_gl` a `rough.jpg`, `RepeatWrapping`, metrické UV měřítko, `anisotropy <= 8` a zvýrazněné kovové odlesky hlav kolejnic (`metalness: 0.92`, `roughness: 0.22`, `envMapIntensity: 1.35`). Ověřeno v prohlížeči (1920×1080, den/noc, kabina i exteriér): 0 chyb konzole, 0 404, F3 Draw Calls `183–255 / 260 (OK)`.
 
+- **Milník 18B-2 (Grafika 2.0 — 2K asfalt & štěrk, profily `Low / Medium / High`, stíny, opar a jemný bloom):**
+  - **Upgrade PBR textur na 2K (`scripts/fetch-pbr-assets.mjs`, `src/render/pbrTextures.ts`, celkem `27.52 MB`):** `asphalt` (`asphalt_pit_lane`, `2K`) a `ballast` (`rocks_ground_05`, `2K`) nahradily původní 1K verze bez duplikátů; `pavement`, `plaster` a `brick` zůstávají v `1K`. Loader podporuje až `16×` anizotropii.
+  - **Profily kvality (`src/core/graphicsPresets.ts`, `src/ui/mainMenu.ts`, `src/ui/hud.ts`):** `Low` (`DPR <= 1.0`, stíny vypnuté, přímý render bez `EffectComposer`, LOD `320 m`, `4×` aniso, slabší IBL), výchozí **`Medium` (RTX 3050, 1080p @ 60+ FPS)**: `DPR <= 1.5`, `2048×2048` `PCFSoftShadowMap`, jemný bloom, SMAA, LOD `460 m`, `8×` aniso, a `High` (`DPR <= 2.0`, `4096×4096` `PCFSoftShadowMap`, LOD `650 m`, `16×` aniso, vzdálenější mlha). Živé přepínání v menu i HUDu s persistencí do `localStorage` a zobrazením profilu v `F3` overlayi.
+  - **Stíny, opar a selektivní bloom (`src/render/sceneManager.ts`, `src/render/postProcessing.ts`, `src/render/textures.ts`, `src/render/tramModel.ts`, `src/render/aiTrafficVisuals.ts`, `src/core/lightingPresets.ts`):** texel snapping slunečního frustumu (`computeSnappedShadowTarget`) proti třepetání hran, měkké supereliptické kontaktní stíny pod tramvajemi i AI auty nad asfaltem/BKP bez Z-fightingu (viditelné ve dne i pod lampami), `FogExp2` opar sladěný s horizontem oblohy (`skyDome` v rozsahu `camera.far`) a opravené pořadí `RenderPass -> UnrealBloomPass -> SMAAPass -> OutputPass` (`threshold >= 1.05`) pro jednorázový `ACESFilmicToneMapping` bez přepalu.
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (35 souborů, 142 testů): `npx vitest run --bail 1`
+- Jednotkové testy (35 souborů, 144 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

@@ -164,4 +164,38 @@ describe('saveManager (localStorage autosave & fallback)', () => {
     ).toBe(false);
     expect(resetSaveData(throwingStorage)).toBe(false);
   });
+
+  it('migrates legacy ultra graphicsPreset to high and accepts low/medium/high', () => {
+    const legacy = parseSaveData(
+      JSON.stringify({
+        version: 1,
+        savedAtIso: '2026-12-11T12:00:00.000Z',
+        dispecer: null,
+        best3DScore: 50,
+        settings: {
+          touchMode: null,
+          timeOfDay: 'day',
+          masterVolume: 0.8,
+          graphicsPreset: 'ultra',
+        },
+      })
+    );
+    expect(legacy?.settings.graphicsPreset).toBe('high');
+
+    const low = parseSaveData(
+      JSON.stringify({
+        version: 1,
+        savedAtIso: '2026-12-11T12:00:00.000Z',
+        dispecer: null,
+        best3DScore: 50,
+        settings: {
+          touchMode: null,
+          timeOfDay: 'day',
+          masterVolume: 0.8,
+          graphicsPreset: 'low',
+        },
+      })
+    );
+    expect(low?.settings.graphicsPreset).toBe('low');
+  });
 });

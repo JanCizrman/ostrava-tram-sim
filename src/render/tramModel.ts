@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Y_TRACK_BALLAST } from './surfaceLayers.ts';
+import { Y_TRACK_CROSSING_PANEL } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { getTramLiveryTextures } from './vehicleTextures.ts';
 import {
@@ -929,18 +929,22 @@ export class StadlerTangoNF2 {
     });
     const sectionShadowGeom = new THREE.PlaneGeometry(2.85, 11.8);
     sectionShadowGeom.rotateX(-Math.PI * 0.5);
+    const contactY = Y_TRACK_CROSSING_PANEL + 0.008;
     const frontShadow = new THREE.Mesh(sectionShadowGeom, this.contactShadowMat);
-    frontShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
+    frontShadow.position.set(0, contactY, 0);
+    frontShadow.renderOrder = 1;
     this.frontSection.add(frontShadow);
 
     const rearShadow = new THREE.Mesh(sectionShadowGeom, this.contactShadowMat);
-    rearShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
+    rearShadow.position.set(0, contactY, 0);
+    rearShadow.renderOrder = 1;
     this.rearSection.add(rearShadow);
 
     const jointShadowGeom = new THREE.PlaneGeometry(2.5, 2.8);
     jointShadowGeom.rotateX(-Math.PI * 0.5);
     const jointShadow = new THREE.Mesh(jointShadowGeom, this.contactShadowMat);
-    jointShadow.position.set(0, Y_TRACK_BALLAST + 0.004, 0);
+    jointShadow.position.set(0, contactY, 0);
+    jointShadow.renderOrder = 1;
     this.jointSection.add(jointShadow);
 
     // Dynamic articulated accordion bellows (stretches cleanly across curve chord)
@@ -1330,7 +1334,7 @@ export class StadlerTangoNF2 {
       this.beamMat.opacity = 0.03 + n * 0.075;
     }
 
-    this.contactShadowMat.opacity = this.contactShadowBaseOpacity * (1 - 0.78 * n);
+    this.contactShadowMat.opacity = this.contactShadowBaseOpacity * (1 - 0.42 * n);
 
     for (const cone of this.beamCones) {
       cone.visible = mode !== 'off' && n > 0.1;

@@ -4,11 +4,15 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import type { GraphicsPresetConfig } from '../core/graphicsPresets.ts';
+import {
+  resolveBloomParameters,
+  type GraphicsPresetConfig,
+} from '../core/graphicsPresets.ts';
 
 /**
- * Selective HDR UnrealBloom + SMAA + OutputPass pipeline tuned for 1080p @ 60 FPS (GTX 1650).
- * Falls back cleanly to direct renderer.render when post-processing is disabled (Medium preset).
+ * Selective HDR UnrealBloom + SMAA + OutputPass pipeline tuned for RTX 3050 @ 1080p 60 FPS.
+ * Pass order: RenderPass -> UnrealBloomPass -> SMAAPass (linear-srgb) -> OutputPass (single ACESFilmic + sRGB).
+ * Bypasses EffectComposer completely on Low preset for direct renderer.render().
  */
 export class PostProcessingPipeline {
   private composer: EffectComposer | null = null;
@@ -17,6 +21,7 @@ export class PostProcessingPipeline {
   private bloomPass: UnrealBloomPass | null = null;
   private smaaPass: SMAAPass | null = null;
   private outputPass: OutputPass | null = null;
+  private activePreset: GraphicsPresetConfig | null = null;
   private enabled = false;
 
   constructor(
@@ -35,6 +40,7 @@ export class PostProcessingPipeline {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
 
+    this.activePreset = preset;
     this.enabled = preset.bloomEnabled || preset.smaaEnabled;
     if (!this.enabled) {
       return;
@@ -57,13 +63,13 @@ export class PostProcessingPipeline {
         preset.bloomRadius,
         preset.bloomThreshold
       );
-      this.outputPass = new OutputPass();
       this.smaaPass = new SMAAPass();
+      this.outputPass = new OutputPass();
 
       this.composer.addPass(this.renderPass);
       this.composer.addPass(this.bloomPass);
-      this.composer.addPass(this.outputPass);
       this.composer.addPass(this.smaaPass);
+      this.composer.addPass(this.outputPass);
     }
 
     if (this.bloomPass) {
@@ -81,11 +87,13 @@ export class PostProcessingPipeline {
   }
 
   setBloomAtmosphere(strength: number, threshold: number): void {
-    if (!this.bloomPass || !this.bloomPass.enabled) {
+    if (!this.bloomPass || !this.bloomPass.enabled || !this.activePreset) {
       return;
     }
-    this.bloomPass.strength = Math.max(0, Math.min(0.9, strength));
-    this.bloomPass.threshold = Math.max(0.85, Math.min(1.5, threshold));
+    const resolved = resolveBloomParameters(this.activePreset, strength, threshold);
+    this.bloomPass.strength = resolved.strength;
+    this.bloomPass.threshold = resolved.threshold;
+    this.bloomPass.radius = this.activePreset.bloomRadius;
   }
 
   resize(width: number, height: number, pixelRatio: number): void {

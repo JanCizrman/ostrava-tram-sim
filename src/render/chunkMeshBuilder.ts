@@ -412,14 +412,16 @@ export function setChunkAtmosphere(
   sharedMaterials.buildingIndustrial.emissiveIntensity = n * 1.25;
   sharedMaterials.pedSignalGreen.emissiveIntensity = 0.8 + n * 1.2;
 
-  // Wetness makes asphalt, sidewalks, and platforms strongly reflective
-  sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.72;
-  sharedMaterials.roadAsphalt.metalness = 0.05 + w * 0.20;
-  sharedMaterials.roadAsphalt.envMapIntensity = 1.0 + w * 1.3;
-  sharedMaterials.roadSidewalk.roughness = 0.9 - w * 0.65;
-  sharedMaterials.roadSidewalk.envMapIntensity = 1.0 + w * 0.9;
-  sharedMaterials.roadPedestrian.roughness = 0.88 - w * 0.64;
-  sharedMaterials.platform.roughness = 0.84 - w * 0.58;
+  // Wetness makes asphalt, sidewalks, and platforms reflect sky and street lights subtly
+  sharedMaterials.roadAsphalt.roughness = 0.88 - w * 0.66;
+  sharedMaterials.roadAsphalt.metalness = 0.04 + w * 0.1;
+  sharedMaterials.roadAsphalt.envMapIntensity = 1.0 + w * 0.95;
+  sharedMaterials.roadSidewalk.roughness = 0.9 - w * 0.58;
+  sharedMaterials.roadSidewalk.envMapIntensity = 1.0 + w * 0.75;
+  sharedMaterials.roadPedestrian.roughness = 0.88 - w * 0.56;
+  sharedMaterials.roadPedestrian.envMapIntensity = 1.0 + w * 0.7;
+  sharedMaterials.platform.roughness = 0.84 - w * 0.52;
+  sharedMaterials.platform.envMapIntensity = 1.0 + w * 0.65;
 
   // Winter snow cover on roofs, ballast, sidewalks, and tree crowns
   sharedMaterials.buildingRoofs.map = s > 0.5 ? texLib.snowRoof.map : texLib.buildingRoof.map;

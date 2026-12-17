@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import {
   ATMOSPHERE_PRESETS,
+  DEFAULT_GRAPHICS_PRESET_ID,
   GRAPHICS_PRESETS,
+  GRAPHICS_STORAGE_KEY,
   DEFAULT_TRAM_WALK_LAYOUT,
   FIRST_AID_STEP_LABELS,
   OnFootTaskManager,
@@ -16,6 +18,7 @@ import {
   calculateTakeoverRewardCzk,
   canLeaveCab,
   computeDriverReport,
+  computeSnappedShadowTarget,
   createDefaultCareerState,
   createInitialNetworkTramState,
   createIzsTrackerState,
@@ -43,6 +46,7 @@ import {
   isEmergencyBrakeKey,
   isNewLineRecord,
   isTramUnlocked,
+  loadGraphicsPresetPreference,
   loadKeyBindings,
   loadSaveData,
   nextAtmosphere,
@@ -52,6 +56,7 @@ import {
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
   saveGameData,
+  saveGraphicsPresetPreference,
   shouldShowCollisionAvertedHint,
   stepControllerNotch,
   stepGlassDrops,
@@ -272,7 +277,7 @@ export class OstravaSceneManager {
   private activeBuseDestination = 'Dubina';
   private timeOfDay: TimeOfDay = 'day';
   private atmosphere: AtmosphereId = 'day';
-  private graphicsPreset: GraphicsPresetId = 'high';
+  private graphicsPreset: GraphicsPresetId = DEFAULT_GRAPHICS_PRESET_ID;
   private christmasLights = false;
   private headlightMode: HeadlightMode = 'low';
   private lastAnnouncedDepartureStop = '';
@@ -382,11 +387,11 @@ export class OstravaSceneManager {
     this.sunLight.position.set(120, 185, 95);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.032;
     this.sunLight.shadow.camera.near = 15;
     this.sunLight.shadow.camera.far = 480;
-    const d = 45;
+    const d = 42;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -453,7 +458,6 @@ export class OstravaSceneManager {
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
     this.envManager.loadHdriEnvironment(this.scene);
-    void initRealPbrMaterials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
     this.postProcessing = new PostProcessingPipeline(
       this.renderer,
       this.scene,
@@ -463,11 +467,20 @@ export class OstravaSceneManager {
 
     const storage = this.getSafeLocalStorage();
     const savedProgress = loadSaveData(storage);
+    const hasDedicatedGfx = (() => {
+      try {
+        return Boolean(storage?.getItem(GRAPHICS_STORAGE_KEY));
+      } catch {
+        return false;
+      }
+    })();
     if (savedProgress) {
       this.best3DScore = savedProgress.best3DScore;
       this.timeOfDay = savedProgress.settings.timeOfDay;
       this.atmosphere = savedProgress.settings.atmosphere ?? savedProgress.settings.timeOfDay;
-      this.graphicsPreset = savedProgress.settings.graphicsPreset ?? 'high';
+      this.graphicsPreset = hasDedicatedGfx
+        ? loadGraphicsPresetPreference(storage)
+        : (savedProgress.settings.graphicsPreset ?? DEFAULT_GRAPHICS_PRESET_ID);
       this.selectedTramModel = savedProgress.settings.selectedTramModel ?? 'stadler_nova';
       this.realismMode = savedProgress.settings.realismMode ?? 'standard';
       this.dynamicTimeOfDay = savedProgress.settings.dynamicTimeOfDay ?? false;
@@ -477,7 +490,14 @@ export class OstravaSceneManager {
       if (savedProgress.career) {
         this.career = savedProgress.career;
       }
+    } else if (hasDedicatedGfx) {
+      this.graphicsPreset = loadGraphicsPresetPreference(storage);
     }
+
+    const initialGfx = getGraphicsPreset(this.graphicsPreset);
+    void initRealPbrMaterials(
+      Math.min(initialGfx.maxAnisotropy, this.renderer.capabilities.getMaxAnisotropy())
+    );
 
     this.keyBindings = loadKeyBindings(storage);
     this.hud = new TramHud(container, {
@@ -501,6 +521,7 @@ export class OstravaSceneManager {
       onSelectGraphicsPreset: (presetId) => {
         this.audio.unlock();
         this.applyGraphicsPreset(presetId);
+        saveGraphicsPresetPreference(this.getSafeLocalStorage(), presetId);
         this.persistSave();
         this.setTemporaryHint(`Grafika: ${GRAPHICS_PRESETS[presetId].label}`, 1600);
       },
@@ -694,6 +715,7 @@ export class OstravaSceneManager {
         },
         onSelectGraphicsPreset: (presetId) => {
           this.applyGraphicsPreset(presetId);
+          saveGraphicsPresetPreference(this.getSafeLocalStorage(), presetId);
           this.persistSave();
         },
         onKeyBindingsChange: (bindings) => {
@@ -1336,12 +1358,15 @@ export class OstravaSceneManager {
   }
 
   private applyResolvedAtmosphere(preset: AtmospherePreset, rebuildEnv: boolean): void {
+    const gfx = getGraphicsPreset(this.graphicsPreset);
+    const effectiveFogDensity = preset.fogDensity * gfx.fogDensityMultiplier;
+
     this.scene.background = new THREE.Color(preset.fogHex);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.setHex(preset.fogHex);
-      this.scene.fog.density = preset.fogDensity;
+      this.scene.fog.density = effectiveFogDensity;
     } else {
-      this.scene.fog = new THREE.FogExp2(preset.fogHex, preset.fogDensity);
+      this.scene.fog = new THREE.FogExp2(preset.fogHex, effectiveFogDensity);
     }
 
     this.hemiLight.color.setHex(preset.hemiSkyHex);
@@ -1349,14 +1374,23 @@ export class OstravaSceneManager {
     this.hemiLight.intensity = preset.hemiIntensity;
     this.sunLight.color.setHex(preset.sunHex);
     this.sunLight.intensity = preset.sunIntensity;
-    this.sunLight.castShadow = preset.nightFactor < 0.65;
+    this.sunLight.castShadow = gfx.shadowsEnabled && preset.nightFactor < 0.65;
     this.renderer.toneMappingExposure = preset.exposure;
 
-    const gfx = getGraphicsPreset(this.graphicsPreset);
     if (rebuildEnv) {
-      this.envManager.applyAtmosphere(this.scene, preset, gfx.envMapEnabled);
+      this.envManager.applyAtmosphere(
+        this.scene,
+        preset,
+        gfx.envMapEnabled,
+        gfx.envIntensityScale
+      );
     } else {
-      this.envManager.updateIntensity(this.scene, preset, gfx.envMapEnabled);
+      this.envManager.updateIntensity(
+        this.scene,
+        preset,
+        gfx.envMapEnabled,
+        gfx.envIntensityScale
+      );
     }
 
     const texLib = getSharedTextureLibrary();
@@ -1387,9 +1421,9 @@ export class OstravaSceneManager {
   }
 
   private applyGraphicsPreset(presetId: GraphicsPresetId): void {
-    this.graphicsPreset = presetId;
     const gfx = getGraphicsPreset(presetId);
-    this.mainMenu.setGraphicsPreset(presetId);
+    this.graphicsPreset = gfx.id;
+    this.mainMenu.setGraphicsPreset(gfx.id);
 
     const texLib = getSharedTextureLibrary();
     const effectiveAnisotropy = Math.min(
@@ -1399,17 +1433,33 @@ export class OstravaSceneManager {
     texLib.setMaxAnisotropy(effectiveAnisotropy);
     setPbrTexturesAnisotropy(effectiveAnisotropy);
 
-    if (this.sunLight.shadow.mapSize.x !== gfx.shadowMapSize) {
-      this.sunLight.shadow.mapSize.set(gfx.shadowMapSize, gfx.shadowMapSize);
+    this.renderer.shadowMap.enabled = gfx.shadowsEnabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (gfx.shadowsEnabled) {
+      if (this.sunLight.shadow.mapSize.x !== gfx.shadowMapSize) {
+        this.sunLight.shadow.mapSize.set(gfx.shadowMapSize, gfx.shadowMapSize);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      const half = gfx.shadowFrustumHalf;
+      this.sunLight.shadow.camera.left = -half;
+      this.sunLight.shadow.camera.right = half;
+      this.sunLight.shadow.camera.top = half;
+      this.sunLight.shadow.camera.bottom = -half;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+      this.sunLight.shadow.bias = gfx.shadowBias;
+      this.sunLight.shadow.normalBias = gfx.shadowNormalBias;
+    } else {
+      this.sunLight.castShadow = false;
       this.sunLight.shadow.map?.dispose();
       this.sunLight.shadow.map = null;
     }
-    const half = gfx.shadowFrustumHalf;
-    this.sunLight.shadow.camera.left = -half;
-    this.sunLight.shadow.camera.right = half;
-    this.sunLight.shadow.camera.top = half;
-    this.sunLight.shadow.camera.bottom = -half;
-    this.sunLight.shadow.camera.updateProjectionMatrix();
+    this.renderer.shadowMap.needsUpdate = true;
+
+    if (this.cameraController.camera.far !== gfx.cameraFar) {
+      this.cameraController.camera.far = gfx.cameraFar;
+      this.cameraController.camera.updateProjectionMatrix();
+    }
 
     this.postProcessing.applyPreset(
       gfx,
@@ -1419,9 +1469,7 @@ export class OstravaSceneManager {
     );
 
     const atmPreset = getAtmospherePreset(this.atmosphere);
-    this.postProcessing.setBloomAtmosphere(atmPreset.bloomStrength, atmPreset.bloomThreshold);
-    this.envManager.applyAtmosphere(this.scene, atmPreset, gfx.envMapEnabled);
-    this.weatherParticles.configure(atmPreset.precipitation, gfx.particleMultiplier);
+    this.applyResolvedAtmosphere(atmPreset, true);
   }
 
   private toggleChristmasLights(): void {
@@ -2341,12 +2389,15 @@ export class OstravaSceneManager {
       this.signalVisuals?.sync(this.signalManager, pose.joint);
     }
 
+    const activeGfx = getGraphicsPreset(this.graphicsPreset);
+
     if (this.aiTraffic && this.signalManager) {
       this.aiTraffic.step(dt, pose, this.signalManager);
       this.aiTrafficVisuals?.sync(
         this.aiTraffic.getCars(),
         this.aiTraffic.getTrams(),
-        pose.joint
+        pose.joint,
+        activeGfx.aiCullDistance
       );
       if (this.aiTrams && !dtPaused) {
         const replies = this.aiTrams.consumeBellReplies();
@@ -2616,22 +2667,42 @@ export class OstravaSceneManager {
       });
     }
 
-    // Keep ground (snapped to texture tile step), sky dome, weather particles, dynamic lights, and tight shadow frustum centered near tram
+    // Keep ground (snapped to texture tile step), weather particles, dynamic lights, and texel-snapped shadow frustum centered near tram
     this.groundMesh.position.set(
       snapGroundCoordinate(pose.joint.x),
       Y_GROUND_BASE,
       snapGroundCoordinate(pose.joint.z)
     );
-    this.envManager.updatePosition(pose.joint.x, pose.joint.z);
     this.weatherParticles.update(rawDt, pose.joint.x, pose.joint.z);
-    this.sunLight.position.set(
-      pose.joint.x + atmPreset.sunOffset[0],
-      atmPreset.sunOffset[1],
-      pose.joint.z + atmPreset.sunOffset[2]
-    );
-    this.sunLight.target.position.set(pose.joint.x, 0, pose.joint.z);
+    if (activeGfx.shadowsEnabled && this.sunLight.castShadow) {
+      const snappedTarget = computeSnappedShadowTarget(
+        pose.joint.x,
+        pose.joint.z,
+        atmPreset.sunOffset,
+        activeGfx.shadowFrustumHalf,
+        activeGfx.shadowMapSize
+      );
+      this.sunLight.target.position.set(snappedTarget.x, snappedTarget.y, snappedTarget.z);
+      this.sunLight.position.set(
+        snappedTarget.x + atmPreset.sunOffset[0],
+        snappedTarget.y + atmPreset.sunOffset[1],
+        snappedTarget.z + atmPreset.sunOffset[2]
+      );
+    } else {
+      this.sunLight.target.position.set(pose.joint.x, 0, pose.joint.z);
+      this.sunLight.position.set(
+        pose.joint.x + atmPreset.sunOffset[0],
+        atmPreset.sunOffset[1],
+        pose.joint.z + atmPreset.sunOffset[2]
+      );
+    }
     this.sunLight.target.updateMatrixWorld();
     this.updateStreetPointLights(pose.joint.x, pose.joint.z, atmPreset.nightFactor);
+
+    const visDistSq = activeGfx.chunkVisibilityDistance * activeGfx.chunkVisibilityDistance;
+    const nearDistSq = activeGfx.nearDetailDistance * activeGfx.nearDetailDistance;
+    const trackDistSq = activeGfx.trackDetailDistance * activeGfx.trackDetailDistance;
+    const midDistSq = activeGfx.midDetailDistance * activeGfx.midDetailDistance;
 
     void this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
     for (const chunkGrp of this.chunkGroups.values()) {
@@ -2641,13 +2712,13 @@ export class OstravaSceneManager {
       const adx = Math.max(0, Math.abs(center.x - pose.joint.x) - halfSize);
       const adz = Math.max(0, Math.abs(center.z - pose.joint.z) - halfSize);
       const aabbDistSq = adx * adx + adz * adz;
-      const isVisibleChunk = aabbDistSq <= 450 * 450;
+      const isVisibleChunk = aabbDistSq <= visDistSq;
       chunkGrp.visible = isVisibleChunk;
       if (!isVisibleChunk) continue;
 
-      const isNear = aabbDistSq <= 120 * 120;
-      const isTrackNear = aabbDistSq <= 450 * 450;
-      const isMid = aabbDistSq <= 240 * 240;
+      const isNear = aabbDistSq <= nearDistSq;
+      const isTrackNear = aabbDistSq <= trackDistSq;
+      const isMid = aabbDistSq <= midDistSq;
       const isOuterTrackOrRoad = aabbDistSq > 64 * 64;
       for (const child of chunkGrp.children) {
         if (child.userData.trackDetail) {
@@ -2684,7 +2755,7 @@ export class OstravaSceneManager {
       this.audio.playPantographSpark();
     }
 
-    this.landmarks?.updateVisibility(pose.joint);
+    this.landmarks?.updateVisibility(pose.joint, activeGfx.landmarkCullDistance);
     this.elpBoards.update({
       nowMs,
       playerPos: pose.joint,
@@ -2899,6 +2970,10 @@ export class OstravaSceneManager {
         : null,
     });
 
+    this.envManager.updatePosition(
+      this.cameraController.camera.position.x,
+      this.cameraController.camera.position.z
+    );
     if (!suppressMirror) {
       this.sideMirror.renderIfDue(this.renderer, this.scene, nowMs);
     }

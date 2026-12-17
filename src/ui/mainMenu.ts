@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GRAPHICS_PRESET_ID,
   DPO_LINES,
   GRAPHICS_PRESET_ORDER,
   GRAPHICS_PRESETS,
@@ -9,6 +10,8 @@ import {
   assignKeyBinding,
   formatCzkAmount,
   formatKeyCodeLabel,
+  getGraphicsPreset,
+  normalizeGraphicsPresetId,
   resetKeyBindings,
   saveKeyBindings,
   type DpoLineDirection,
@@ -151,7 +154,9 @@ export class MainMenu {
     this.callbacks = callbacks;
     this.keyBindings = { ...initial.keyBindings };
     this.selectedTime = initial.timeOfDay ?? 'day';
-    this.selectedGraphicsPreset = initial.graphicsPreset ?? 'high';
+    this.selectedGraphicsPreset = normalizeGraphicsPresetId(
+      initial.graphicsPreset ?? DEFAULT_GRAPHICS_PRESET_ID
+    );
     this.selectedTramModel = initial.selectedTramModel ?? 'stadler_nova';
     this.selectedRealismMode = initial.realismMode ?? 'standard';
     this.lineRecords = initial.lineRecords ? { ...initial.lineRecords } : {};
@@ -391,8 +396,8 @@ export class MainMenu {
 
               <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.35);">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                  <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;">Grafický preset (PC PBR + Bloom)</div>
-                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);color:#6ee7b7;">60 FPS Cíl</span>
+                  <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;">Grafický profil (PBR + Stíny + Bloom)</div>
+                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);color:#6ee7b7;">Výchozí: Medium (RTX 3050)</span>
                 </div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px;">
                   ${GRAPHICS_PRESET_ORDER.map(
@@ -401,17 +406,17 @@ export class MainMenu {
                   ).join('')}
                 </div>
                 <p data-role="menu-graphics-desc" style="margin:0 0 10px;font-size:0.74rem;line-height:1.4;color:#cbd5e1;">
-                  ${GRAPHICS_PRESETS[this.selectedGraphicsPreset].description}
+                  ${getGraphicsPreset(this.selectedGraphicsPreset).description}
                 </p>
                 <div style="display:flex;flex-direction:column;gap:5px;font-size:0.73rem;color:#94a3b8;">
                   <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
-                    <span>Tone Mapping</span><span>ACESFilmic • sRGB</span>
+                    <span>Tone Mapping</span><span>ACESFilmic • sRGB (bez dvojité konverze)</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
-                    <span>Stínová mapa</span><span>PCFSoft + pohyb s vozem</span>
+                    <span>Stínová mapa</span><span>PCFSoft + Texel Snapping + Kontaktní stíny</span>
                   </div>
                   <div style="display:flex;justify-content:space-between;padding:5px 9px;border-radius:7px;background:rgba(15,23,42,0.7);">
-                    <span>Streamování mapy</span><span>3×3 chunky (512 m)</span>
+                    <span>Textury &amp; Opar</span><span>2K asfalt/štěrk • FogExp2 dle dne a počasí</span>
                   </div>
                 </div>
               </div>
@@ -683,7 +688,7 @@ export class MainMenu {
   }
 
   setGraphicsPreset(preset: GraphicsPresetId): void {
-    this.selectedGraphicsPreset = preset;
+    this.selectedGraphicsPreset = normalizeGraphicsPresetId(preset);
     this.renderGraphicsSetting();
   }
 
@@ -694,7 +699,7 @@ export class MainMenu {
       btn.style.background = active ? 'rgba(14,116,144,0.45)' : 'rgba(15,23,42,0.8)';
       btn.style.color = active ? '#ffffff' : '#cbd5e1';
     }
-    this.graphicsDescEl.textContent = GRAPHICS_PRESETS[this.selectedGraphicsPreset].description;
+    this.graphicsDescEl.textContent = getGraphicsPreset(this.selectedGraphicsPreset).description;
   }
 
   markStarted(): void {

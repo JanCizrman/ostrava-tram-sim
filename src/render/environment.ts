@@ -10,14 +10,18 @@ function hexToCss(hex: number): string {
 }
 
 /**
- * Computes scene.environmentIntensity from time of day and weather so
- * daytime has crisp IBL reflections while night remains dark for headlights/lamps.
+ * Computes scene.environmentIntensity from time of day, weather, and graphics profile
+ * so daytime has crisp IBL reflections while night remains dark for headlights/lamps.
  */
-export function computeEnvironmentIntensity(preset: AtmospherePreset): number {
+export function computeEnvironmentIntensity(
+  preset: AtmospherePreset,
+  profileScale = 1.0
+): number {
   const n = Math.max(0, Math.min(1, preset.nightFactor));
   const dayToNight = 0.88 * Math.pow(1 - n, 1.35) + 0.09 * n;
   const weatherDamp = 1 - preset.wetness * 0.14 - preset.snowCover * 0.08;
-  return Math.max(0.06, Math.min(1.0, dayToNight * weatherDamp));
+  const scaled = dayToNight * weatherDamp * Math.max(0.25, Math.min(1.25, profileScale));
+  return Math.max(0.05, Math.min(1.05, scaled));
 }
 
 /**
@@ -35,6 +39,7 @@ export class ProceduralEnvironmentManager {
   private lastAppliedKey = '';
   private lastPreset: AtmospherePreset | null = null;
   private lastEnvMapEnabled = true;
+  private lastIntensityScale = 1.0;
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -42,11 +47,12 @@ export class ProceduralEnvironmentManager {
 
     this.skyMaterial = new THREE.MeshBasicMaterial({
       side: THREE.BackSide,
+      depthTest: false,
       depthWrite: false,
       fog: false,
       color: 0xffffff,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(1850, 24, 14), this.skyMaterial);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(520, 24, 14), this.skyMaterial);
     this.skyDome.name = 'sky-dome';
     this.skyDome.frustumCulled = false;
     this.skyDome.renderOrder = SURFACE_RENDER_ORDER.SKY;
@@ -80,7 +86,10 @@ export class ProceduralEnvironmentManager {
         if (this.lastEnvMapEnabled) {
           scene.environment = target.texture;
           if (this.lastPreset) {
-            scene.environmentIntensity = computeEnvironmentIntensity(this.lastPreset);
+            scene.environmentIntensity = computeEnvironmentIntensity(
+              this.lastPreset,
+              this.lastIntensityScale
+            );
           }
         }
       },
@@ -91,20 +100,26 @@ export class ProceduralEnvironmentManager {
     );
   }
 
-  applyAtmosphere(scene: THREE.Scene, preset: AtmospherePreset, envMapEnabled: boolean): void {
+  applyAtmosphere(
+    scene: THREE.Scene,
+    preset: AtmospherePreset,
+    envMapEnabled: boolean,
+    intensityScale = 1.0
+  ): void {
     this.lastPreset = preset;
     this.lastEnvMapEnabled = envMapEnabled;
+    this.lastIntensityScale = intensityScale;
 
     const key = `${preset.id}:${envMapEnabled ? 1 : 0}`;
     if (key === this.lastAppliedKey) {
-      this.updateIntensity(scene, preset, envMapEnabled);
+      this.updateIntensity(scene, preset, envMapEnabled, intensityScale);
       return;
     }
     this.lastAppliedKey = key;
 
     const canvas = this.drawSkyCanvas(preset);
     if (!canvas) {
-      scene.background = new THREE.Color(preset.skyHorizonHex);
+      scene.background = new THREE.Color(preset.fogHex);
       return;
     }
 
@@ -128,7 +143,7 @@ export class ProceduralEnvironmentManager {
         this.currentEnvTarget = nextTarget;
         scene.environment = nextTarget.texture;
       }
-      scene.environmentIntensity = computeEnvironmentIntensity(preset);
+      scene.environmentIntensity = computeEnvironmentIntensity(preset, intensityScale);
     } else {
       this.currentEnvTarget?.dispose();
       this.currentEnvTarget = null;
@@ -136,9 +151,15 @@ export class ProceduralEnvironmentManager {
     }
   }
 
-  updateIntensity(scene: THREE.Scene, preset: AtmospherePreset, envMapEnabled: boolean): void {
+  updateIntensity(
+    scene: THREE.Scene,
+    preset: AtmospherePreset,
+    envMapEnabled: boolean,
+    intensityScale = 1.0
+  ): void {
     this.lastPreset = preset;
     this.lastEnvMapEnabled = envMapEnabled;
+    this.lastIntensityScale = intensityScale;
     if (!envMapEnabled) {
       scene.environment = null;
       return;
@@ -146,7 +167,7 @@ export class ProceduralEnvironmentManager {
     if (this.hdriEnvTarget && scene.environment !== this.hdriEnvTarget.texture) {
       scene.environment = this.hdriEnvTarget.texture;
     }
-    scene.environmentIntensity = computeEnvironmentIntensity(preset);
+    scene.environmentIntensity = computeEnvironmentIntensity(preset, intensityScale);
   }
 
   updatePosition(x: number, z: number): void {
@@ -165,8 +186,8 @@ export class ProceduralEnvironmentManager {
 
     const grad = ctx.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0.0, hexToCss(preset.skyZenithHex));
-    grad.addColorStop(0.46, hexToCss(preset.skyHorizonHex));
-    grad.addColorStop(0.54, hexToCss(preset.fogHex));
+    grad.addColorStop(0.44, hexToCss(preset.skyHorizonHex));
+    grad.addColorStop(0.51, hexToCss(preset.fogHex));
     grad.addColorStop(1.0, hexToCss(preset.hemiGroundHex));
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);

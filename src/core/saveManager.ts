@@ -8,7 +8,7 @@ import type {
   GameSpeed,
   TramModelId,
 } from './dispecer/types.ts';
-import type { GraphicsPresetId } from './graphicsPresets.ts';
+import { normalizeGraphicsPresetId, type GraphicsPresetId } from './graphicsPresets.ts';
 import type { AtmosphereId, TimeOfDay } from './lightingPresets.ts';
 import type { DriverReportGrade, SavedLineRecord } from './driverReport.ts';
 import { sanitizeCareerState, type CareerState } from './career.ts';
@@ -53,7 +53,7 @@ export interface SavedProgressSummary {
 const VALID_MODELS = new Set<TramModelId>(['t3_solo', 't3_pair', 'vario_lf', 'stadler_nova']);
 const VALID_SPEEDS = new Set<GameSpeed>([0, 1, 2, 5]);
 const VALID_TIMES_OF_DAY = new Set<TimeOfDay>(['day', 'dusk', 'night']);
-const VALID_GRAPHICS_PRESETS = new Set<GraphicsPresetId>(['medium', 'high', 'ultra']);
+const VALID_GRAPHICS_PRESETS = new Set<string>(['low', 'medium', 'high', 'ultra']);
 const VALID_ATMOSPHERES = new Set<AtmosphereId>(['day', 'dusk', 'night', 'rain', 'winter']);
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {
@@ -328,9 +328,10 @@ export function parseSaveData(raw: string | null): OstravaSaveData | null {
   }
 
   const rawGraphics = parsed.settings.graphicsPreset;
-  const graphicsPreset = VALID_GRAPHICS_PRESETS.has(rawGraphics as GraphicsPresetId)
-    ? (rawGraphics as GraphicsPresetId)
-    : undefined;
+  const graphicsPreset =
+    typeof rawGraphics === 'string' && VALID_GRAPHICS_PRESETS.has(rawGraphics)
+      ? normalizeGraphicsPresetId(rawGraphics)
+      : undefined;
 
   const rawAtmosphere = parsed.settings.atmosphere;
   const atmosphere = VALID_ATMOSPHERES.has(rawAtmosphere as AtmosphereId)

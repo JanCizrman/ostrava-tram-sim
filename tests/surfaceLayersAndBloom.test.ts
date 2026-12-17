@@ -46,8 +46,10 @@ describe('Milestone 17 — Surface Y-hierarchy, Bloom calibration & Photo Mode s
     expect(ATMOSPHERE_PRESETS.night.bloomStrength).toBeGreaterThanOrEqual(0.45);
     expect(ATMOSPHERE_PRESETS.night.bloomStrength).toBeLessThanOrEqual(0.65);
 
-    expect(GRAPHICS_PRESETS.high.bloomThreshold).toBeGreaterThanOrEqual(0.95);
-    expect(GRAPHICS_PRESETS.high.bloomStrength).toBeLessThanOrEqual(0.26);
+    expect(GRAPHICS_PRESETS.medium.bloomThreshold).toBeGreaterThanOrEqual(1.05);
+    expect(GRAPHICS_PRESETS.medium.bloomStrength).toBeLessThanOrEqual(0.3);
+    expect(GRAPHICS_PRESETS.high.bloomThreshold).toBeGreaterThanOrEqual(1.05);
+    expect(GRAPHICS_PRESETS.high.bloomStrength).toBeLessThanOrEqual(0.3);
 
     const noon = interpolateAtmosphereByClock(0.1, 'clear');
     const midnight = interpolateAtmosphereByClock(0.65, 'clear');

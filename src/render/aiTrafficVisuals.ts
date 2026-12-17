@@ -6,7 +6,7 @@ import {
   type Vec2,
 } from '../core/index.ts';
 import { DPO_BUS_LIVERY } from '../world/traffic.ts';
-import { Y_ROAD_ASPHALT, Y_TRACK_BALLAST } from './surfaceLayers.ts';
+import { Y_ROAD_MARKINGS, Y_TRACK_CROSSING_PANEL } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { getAiVehicleTextures, getTramLiveryTextures } from './vehicleTextures.ts';
 
@@ -21,7 +21,6 @@ interface AiTramVisualEntry {
 }
 
 const MAX_AI_CARS = 64;
-const CULL_RADIUS_SQ = 180 * 180;
 
 function createAiBuseTexture(lineNumber: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -91,6 +90,8 @@ export class AiTrafficVisualManager {
   private readonly izsPointLight: THREE.PointLight;
   private readonly blinkerMat: THREE.MeshStandardMaterial;
   private readonly izsBeaconMat: THREE.MeshStandardMaterial;
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowBaseOpacity: number;
 
   private readonly tramBodyGeom: THREE.BoxGeometry;
   private readonly tramWindowGeom: THREE.BoxGeometry;
@@ -277,11 +278,12 @@ export class AiTrafficVisualManager {
     this.izsBeaconInst = makeInst(beaconGeom, this.izsBeaconMat, 8, false, 'ai-izs-beacons');
 
     const contactShadowTex = getSharedTextureLibrary().contactShadow;
-    const contactShadowMat = new THREE.MeshBasicMaterial({
+    this.contactShadowBaseOpacity = contactShadowTex ? 0.65 : 0.28;
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
       color: 0x090d16,
       map: contactShadowTex,
       transparent: true,
-      opacity: contactShadowTex ? 0.65 : 0.28,
+      opacity: this.contactShadowBaseOpacity,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -4,
@@ -289,8 +291,22 @@ export class AiTrafficVisualManager {
     });
     const shadowUnitGeom = new THREE.PlaneGeometry(1, 1);
     shadowUnitGeom.rotateX(-Math.PI * 0.5);
-    this.carShadowInst = makeInst(shadowUnitGeom, contactShadowMat, MAX_AI_CARS, false, 'ai-car-shadows');
-    this.tramShadowInst = makeInst(shadowUnitGeom, contactShadowMat, 48, false, 'ai-tram-shadows');
+    this.carShadowInst = makeInst(
+      shadowUnitGeom,
+      this.contactShadowMat,
+      MAX_AI_CARS,
+      false,
+      'ai-car-shadows'
+    );
+    this.carShadowInst.renderOrder = 1;
+    this.tramShadowInst = makeInst(
+      shadowUnitGeom,
+      this.contactShadowMat,
+      48,
+      false,
+      'ai-tram-shadows'
+    );
+    this.tramShadowInst.renderOrder = 1;
 
     this.izsPointLight = new THREE.PointLight(0x3b82f6, 0, 26, 1.6);
     this.group.add(this.izsPointLight);
@@ -318,7 +334,7 @@ export class AiTrafficVisualManager {
       this.roofMat,
       this.blinkerMat,
       this.izsBeaconMat,
-      contactShadowMat
+      this.contactShadowMat
     );
     this.geometries.push(
       beaconGeom,
@@ -358,6 +374,7 @@ export class AiTrafficVisualManager {
     this.dpoBusWhiteMat.envMapIntensity = 1.1 + n * 0.55;
     this.cabinGlassMat.emissive.setHex(0x3b3528);
     this.cabinGlassMat.emissiveIntensity = n * 0.38;
+    this.contactShadowMat.opacity = this.contactShadowBaseOpacity * (1 - 0.42 * n);
   }
 
   private getOrCreateBuseTexture(lineNumber: string): THREE.CanvasTexture {
@@ -524,7 +541,13 @@ export class AiTrafficVisualManager {
     }
   }
 
-  sync(cars: readonly AiCarState[], trams: readonly AiTramState[], playerCenter?: Vec2): void {
+  sync(
+    cars: readonly AiCarState[],
+    trams: readonly AiTramState[],
+    playerCenter?: Vec2,
+    cullRadius = 185
+  ): void {
+    const cullRadiusSq = cullRadius * cullRadius;
     const brakeColorOn = new THREE.Color(2.4, 0.25, 0.25);
     const brakeColorDim = new THREE.Color(0x551111);
     const nowPhase = typeof performance !== 'undefined' ? performance.now() * 0.001 : 0;
@@ -546,7 +569,7 @@ export class AiTrafficVisualManager {
 
     for (const car of cars) {
       const visible = playerCenter
-        ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2 <= CULL_RADIUS_SQ
+        ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2 <= cullRadiusSq
         : true;
       if (!visible) continue;
 
@@ -560,7 +583,7 @@ export class AiTrafficVisualManager {
       const width = spec.width;
 
       if (carShadowCount < MAX_AI_CARS) {
-        this.partDummy.position.set(0, Y_ROAD_ASPHALT + 0.012, 0);
+        this.partDummy.position.set(0, Y_ROAD_MARKINGS + 0.006, 0);
         this.partDummy.rotation.set(0, 0, 0);
         this.partDummy.scale.set(width * 1.45, 1, spec.length * 1.18);
         this.partDummy.updateMatrix();
@@ -698,7 +721,7 @@ export class AiTrafficVisualManager {
     let tramShadowCount = 0;
     const pushTramShadow = (x: number, z: number, heading: number, len: number): void => {
       if (tramShadowCount >= 48) return;
-      this.dummy.position.set(x, Y_TRACK_BALLAST + 0.015, z);
+      this.dummy.position.set(x, Y_TRACK_CROSSING_PANEL + 0.008, z);
       this.dummy.rotation.set(0, heading, 0);
       this.dummy.scale.set(2.85, 1, len);
       this.dummy.updateMatrix();
@@ -713,7 +736,7 @@ export class AiTrafficVisualManager {
       }
       const visible = playerCenter
         ? (tram.pose.joint.x - playerCenter.x) ** 2 + (tram.pose.joint.z - playerCenter.z) ** 2 <=
-          CULL_RADIUS_SQ * 1.4
+          cullRadiusSq * 1.4
         : true;
       entry.root.visible = visible;
       if (!visible) continue;

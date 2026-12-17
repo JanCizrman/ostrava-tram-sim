@@ -37,9 +37,9 @@ function validateHdr(buf, filePath) {
   }
 }
 
-function validateJpg(buf, filePath) {
-  if (buf.length < 10_000 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
-    throw new Error(`Invalid JPEG magic bytes in ${filePath} (size=${buf.length})`);
+function validateJpg(buf, filePath, minBytes = 10_000) {
+  if (buf.length < minBytes || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
+    throw new Error(`Invalid JPEG in ${filePath} (size=${buf.length}, min=${minBytes})`);
   }
 }
 
@@ -92,9 +92,9 @@ function makeTextureScorer({ includeCats = [], includeTags = [], includeWords = 
   };
 }
 
-function extract1kJpgMap(files, keys) {
+function extractJpgMap(files, keys, resolution = '1k') {
   for (const key of keys) {
-    const entry = files[key]?.['1k']?.jpg;
+    const entry = files[key]?.[resolution]?.jpg;
     if (entry?.url) return { key, url: entry.url };
   }
   return null;
@@ -111,6 +111,8 @@ async function main() {
   const textureTargets = [
     {
       slot: 'asphalt',
+      pinnedId: 'asphalt_pit_lane',
+      resolution: '2k',
       scorer: makeTextureScorer({
         includeCats: ['asphalt', 'roads'],
         includeTags: ['asphalt', 'road', 'tarmac'],
@@ -120,6 +122,8 @@ async function main() {
     },
     {
       slot: 'ballast',
+      pinnedId: 'rocks_ground_05',
+      resolution: '2k',
       scorer: makeTextureScorer({
         includeCats: ['ground', 'rock', 'gravel'],
         includeTags: ['gravel', 'ballast', 'pebbles', 'crushed'],
@@ -129,6 +133,8 @@ async function main() {
     },
     {
       slot: 'pavement',
+      pinnedId: 'square_concrete_pavers',
+      resolution: '1k',
       scorer: makeTextureScorer({
         includeCats: ['pavement', 'stone', 'concrete', 'floor'],
         includeTags: ['pavement', 'cobble', 'sidewalk', 'tiles', 'concrete'],
@@ -138,6 +144,8 @@ async function main() {
     },
     {
       slot: 'plaster',
+      pinnedId: 'white_stucco',
+      resolution: '1k',
       scorer: makeTextureScorer({
         includeCats: ['plaster', 'wall'],
         includeTags: ['plaster', 'stucco', 'wall', 'facade'],
@@ -147,6 +155,8 @@ async function main() {
     },
     {
       slot: 'brick',
+      pinnedId: 'brick_wall_006',
+      resolution: '1k',
       scorer: makeTextureScorer({
         includeCats: ['brick', 'wall'],
         includeTags: ['brick', 'red', 'masonry'],
@@ -174,34 +184,39 @@ async function main() {
   totalBytes += hdriBuf.length;
   console.log(`HDRI ${selectedHdri.id} -> ostrava_day_1k.hdr (${(hdriBuf.length / 1024).toFixed(1)} KB)`);
 
-  // Download 5 PBR texture sets (1K jpg: Diffuse, nor_gl, Rough or arm)
+  // Download 5 PBR texture sets (2K for asphalt & ballast, 1K for pavement/plaster/brick)
   for (const target of textureTargets) {
-    const picked = pickBestAsset(textures, target.scorer);
+    const picked =
+      target.pinnedId && textures[target.pinnedId]
+        ? { id: target.pinnedId, meta: textures[target.pinnedId] }
+        : pickBestAsset(textures, target.scorer);
+    const res = target.resolution ?? '1k';
+    const minBytes = res === '2k' ? 50_000 : 10_000;
     const files = await fetchJson(`https://api.polyhaven.com/files/${picked.id}`);
-    const diff = extract1kJpgMap(files, ['Diffuse', 'diff', 'col']);
-    const nor = extract1kJpgMap(files, ['nor_gl']);
-    const rough = extract1kJpgMap(files, ['Rough', 'rough']);
-    const arm = extract1kJpgMap(files, ['arm']);
+    const diff = extractJpgMap(files, ['Diffuse', 'diff', 'col'], res);
+    const nor = extractJpgMap(files, ['nor_gl'], res);
+    const rough = extractJpgMap(files, ['Rough', 'rough'], res);
+    const arm = extractJpgMap(files, ['arm'], res);
 
     if (!diff || !nor || (!rough && !arm)) {
-      throw new Error(`Missing required 1k jpg maps for ${picked.id} (${target.slot})`);
+      throw new Error(`Missing required ${res} jpg maps for ${picked.id} (${target.slot})`);
     }
 
     const dir = path.join(ROOT, 'public/assets/textures', target.slot);
     const diffBuf = await downloadFile(diff.url, path.join(dir, 'diffuse.jpg'));
-    validateJpg(diffBuf, path.join(dir, 'diffuse.jpg'));
+    validateJpg(diffBuf, path.join(dir, 'diffuse.jpg'), minBytes);
     const norBuf = await downloadFile(nor.url, path.join(dir, 'nor_gl.jpg'));
-    validateJpg(norBuf, path.join(dir, 'nor_gl.jpg'));
+    validateJpg(norBuf, path.join(dir, 'nor_gl.jpg'), minBytes);
 
     let roughFileName = 'rough.jpg';
     let roughBuf;
     if (rough) {
       roughBuf = await downloadFile(rough.url, path.join(dir, 'rough.jpg'));
-      validateJpg(roughBuf, path.join(dir, 'rough.jpg'));
+      validateJpg(roughBuf, path.join(dir, 'rough.jpg'), minBytes);
     } else {
       roughFileName = 'arm.jpg';
       roughBuf = await downloadFile(arm.url, path.join(dir, 'arm.jpg'));
-      validateJpg(roughBuf, path.join(dir, 'arm.jpg'));
+      validateJpg(roughBuf, path.join(dir, 'arm.jpg'), minBytes);
     }
 
     const setBytes = diffBuf.length + norBuf.length + roughBuf.length;
@@ -209,19 +224,20 @@ async function main() {
     manifest.textures[target.slot] = {
       id: picked.id,
       name: picked.meta.name,
+      resolution: res,
       roughnessMode: rough ? 'rough' : 'arm',
       files: ['diffuse.jpg', 'nor_gl.jpg', roughFileName],
       sizeKB: Number((setBytes / 1024).toFixed(1)),
     };
     console.log(
-      `Texture [${target.slot}] ${picked.id} (${rough ? 'Rough' : 'ARM'}) -> ${(setBytes / 1024).toFixed(1)} KB`,
+      `Texture [${target.slot}] ${picked.id} (${res}, ${rough ? 'Rough' : 'ARM'}) -> ${(setBytes / 1024).toFixed(1)} KB`,
     );
   }
 
   const totalMB = totalBytes / (1024 * 1024);
   console.log(`Total downloaded size: ${totalMB.toFixed(2)} MB`);
-  if (totalMB > 15) {
-    throw new Error(`Total downloaded size ${totalMB.toFixed(2)} MB exceeds 15 MB budget`);
+  if (totalMB > 40) {
+    throw new Error(`Total downloaded size ${totalMB.toFixed(2)} MB exceeds 40 MB budget`);
   }
   console.log('MANIFEST_JSON=' + JSON.stringify(manifest));
 }

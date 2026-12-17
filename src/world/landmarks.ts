@@ -599,8 +599,8 @@ export class OstravaLandmarksManager {
     this.boltGlowMat.emissiveIntensity = 0.2 + n * 2.3;
   }
 
-  updateVisibility(playerPos: Vec2): void {
-    const maxSq = 720 * 720;
+  updateVisibility(playerPos: Vec2, cullDistance = 720): void {
+    const maxSq = cullDistance * cullDistance;
     for (const g of this.landmarkGroups) {
       const dx = g.position.x - playerPos.x;
       const dz = g.position.z - playerPos.z;

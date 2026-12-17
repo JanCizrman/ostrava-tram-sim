@@ -58,21 +58,49 @@ function loadTextureSafe(
   });
 }
 
+async function loadTextureWithFallback(
+  loader: THREE.TextureLoader,
+  urls: readonly string[],
+  colorSpace: THREE.ColorSpace
+): Promise<THREE.Texture | null> {
+  for (const url of urls) {
+    const tex = await loadTextureSafe(loader, url, colorSpace);
+    if (tex) return tex;
+  }
+  return null;
+}
+
 async function loadSlotInternal(slot: PbrTextureSlot): Promise<LoadedPbrTextureSet | null> {
   const loader = getLoader();
   if (!loader) return null;
 
   const base = `${SLOT_BASE_URL}/${slot}`;
   const [map, normalMap, rough] = await Promise.all([
-    loadTextureSafe(loader, `${base}/diffuse.jpg`, THREE.SRGBColorSpace),
-    loadTextureSafe(loader, `${base}/nor_gl.jpg`, THREE.NoColorSpace),
-    loadTextureSafe(loader, `${base}/rough.jpg`, THREE.NoColorSpace),
+    loadTextureWithFallback(
+      loader,
+      [`${base}/diffuse.jpg`, `${base}/diffuse_2k.jpg`, `${base}/diffuse_1k.jpg`],
+      THREE.SRGBColorSpace
+    ),
+    loadTextureWithFallback(
+      loader,
+      [`${base}/nor_gl.jpg`, `${base}/nor_gl_2k.jpg`, `${base}/nor_gl_1k.jpg`],
+      THREE.NoColorSpace
+    ),
+    loadTextureWithFallback(
+      loader,
+      [`${base}/rough.jpg`, `${base}/rough_2k.jpg`, `${base}/rough_1k.jpg`],
+      THREE.NoColorSpace
+    ),
   ]);
 
   let roughnessMap = rough;
   if (!roughnessMap) {
     // Poly Haven ARM fallback: Green channel holds roughness
-    roughnessMap = await loadTextureSafe(loader, `${base}/arm.jpg`, THREE.NoColorSpace);
+    roughnessMap = await loadTextureWithFallback(
+      loader,
+      [`${base}/arm.jpg`, `${base}/arm_2k.jpg`, `${base}/arm_1k.jpg`],
+      THREE.NoColorSpace
+    );
   }
 
   if (!map || !normalMap || !roughnessMap) {
@@ -91,7 +119,7 @@ async function loadSlotInternal(slot: PbrTextureSlot): Promise<LoadedPbrTextureS
 }
 
 /**
- * Loads and caches a 1K CC0 PBR texture set once across all chunks.
+ * Loads and caches a 1K/2K CC0 PBR texture set once across all chunks.
  * Returns null safely in headless/Node environments or on load failure.
  */
 export function loadCachedPbrTextureSet(
@@ -132,7 +160,7 @@ export function cloneTextureWithRepeat(
 }
 
 export function setPbrTexturesAnisotropy(maxAnisotropy: number): void {
-  const clamped = Math.max(1, Math.min(8, Math.round(maxAnisotropy)));
+  const clamped = Math.max(1, Math.min(16, Math.round(maxAnisotropy)));
   currentAnisotropy = clamped;
   for (const tex of trackedTextures) {
     tex.anisotropy = clamped;

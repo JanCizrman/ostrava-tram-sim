@@ -11,6 +11,7 @@ import {
   formatSwitchDirectionArrow,
   formatTramSignalLabel,
   getControllerNotchSpec,
+  getGraphicsPreset,
   type AtmosphereId,
   type DoorPhase,
   type GraphicsPresetId,
@@ -1050,7 +1051,7 @@ export class TramHud {
             </div>
 
             <div>
-              <div class="tsw-pop-title">Výkon a ladění (GTX 1650)</div>
+              <div class="tsw-pop-title">Grafický profil (výchozí Medium)</div>
               <div class="tsw-pop-row">
                 ${graphicsButtonsHtml}
                 <button type="button" class="tsw-chip-btn" data-role="f3-toggle-btn">F3 FPS/Draw</button>
@@ -1528,14 +1529,18 @@ export class TramHud {
     // F3 dev overlay
     if (this.devOverlayVisible) {
       const trisK = (snapshot.triangles / 1000).toFixed(1);
-      const dcColor = snapshot.drawCalls < 260 ? 'OK' : 'HIGH';
+      const g = getGraphicsPreset(snapshot.graphicsPreset);
+      const dcBudget = g.id === 'low' ? 260 : g.id === 'medium' ? 400 : 550;
+      const dcColor = snapshot.drawCalls <= dcBudget ? 'OK' : 'HIGH';
+      const shadowTag = g.shadowsEnabled ? `${g.shadowMapSize}px PCF` : 'stíny VYP';
+      const bloomTag = g.bloomEnabled ? 'Bloom' : 'přímý';
       this.devOverlayEl.textContent =
         `FPS:        ${Math.round(snapshot.fps)}\n` +
-        `Draw Calls: ${snapshot.drawCalls} / 260 (${dcColor})\n` +
+        `Draw Calls: ${snapshot.drawCalls} / ${dcBudget} (${dcColor})\n` +
         `Triangles:  ${trisK}k\n` +
-        `Preset:     ${GRAPHICS_PRESETS[snapshot.graphicsPreset].label}\n` +
+        `Profil:     ${g.label} [${shadowTag}, ${bloomTag}, ${g.maxAnisotropy}x]\n` +
         `Počasí:     ${ATMOSPHERE_PRESETS[snapshot.atmosphere].label}\n` +
-        `Chunky:     ${snapshot.loadedChunks}`;
+        `Chunky:     ${snapshot.loadedChunks} (LOD ${g.chunkVisibilityDistance}m)`;
     }
 
     // 2. Contextual warnings above bottom-left speedometer (zero center clutter)
