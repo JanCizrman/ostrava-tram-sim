@@ -72,11 +72,18 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Electron main process (`electron/main.cjs`):** okno `1440×900` (min. `1280×720`), skryté výchozí menu (`autoHideMenuBar: true` + `Menu.setApplicationMenu(null)`), tmavé pozadí `#0f172a`, titulek `Ostrava Tram Simulator (DPO)`, hardwarová akcelerace WebGL/ANGLE D3D11 pro Windows, vlastní zabezpečený protokol `app://ostrava-tram-sim/` čtoucí `dist/` (včetně `app.asar`) bez CORS/404 chyb pro OSM chunky, JSONy i MP3 hlášení, přepínání fullscreenu klávesou `F11` a čisté ukončení aplikace při zavření okna.
   - **Portable build & dev spouštěč (`electron-builder.yml`, `scripts/electron-dev.mjs`):** offline Windows portable `.exe` (`release/Ostrava-Tram-Simulator-DPO-0.1.0-portable.exe`) bez vyžadování administrátorských práv a bez code-signingu, při zachování 100 % kompatibility s webovým dev/build/GitHub Pages (`npm run dev`, `npm run build`, `npm run deploy`) a ignorováním výstupů (`release/`) v `.gitignore`.
 
+- **Milník 18B (CC0 PBR assety z Poly Haven + HDRI IBL osvětlení a PBR materiály):**
+  - **Automatické stažení 1K CC0 assetů (`scripts/fetch-pbr-assets.mjs`, celkem `12.94 MB`):**
+    - Denní HDRI obloha (`public/assets/env/ostrava_day_1k.hdr`): Poly Haven `clarens_midday` (CC0).
+    - 5 PBR sad (`public/assets/textures/<slot>/` — `diffuse.jpg`, `nor_gl.jpg`, `rough.jpg`, CC0): `asphalt` (`asphalt_pit_lane`), `ballast` (`rocks_ground_05`), `pavement` (`square_concrete_pavers`), `plaster` (`white_stucco`), `brick` (`brick_wall_006`).
+  - **HDRI IBL & Tone Mapping (`src/render/environment.ts`, `src/render/sceneManager.ts`):** `RGBELoader` + `PMREMGenerator` s bezpečným fallbackem na procedurální oblohu, `THREE.ACESFilmicToneMapping` a plynulé dynamické škálování `scene.environmentIntensity` (`computeEnvironmentIntensity`: den `0.88`, noc `0.09`, podvečer `0.25`, déšť `0.46`, zima `0.52`).
+  - **Centralizovaný cachovaný PBR loader (`src/render/pbrTextures.ts`, `src/render/chunkMeshBuilder.ts`):** sdílené `THREE.Texture` instance napříč všemi chunky bez duplikování, `SRGBColorSpace` pro albedo, lineární `nor_gl` a `rough.jpg`, `RepeatWrapping`, metrické UV měřítko, `anisotropy <= 8` a zvýrazněné kovové odlesky hlav kolejnic (`metalness: 0.92`, `roughness: 0.22`, `envMapIntensity: 1.35`). Ověřeno v prohlížeči (1920×1080, den/noc, kabina i exteriér): 0 chyb konzole, 0 404, F3 Draw Calls `183–255 / 260 (OK)`.
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (34 souborů, 139 testů): `npx vitest run --bail 1`
+- Jednotkové testy (35 souborů, 142 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

@@ -30,6 +30,11 @@ import {
   Y_TRACK_BALLAST,
   Y_TRACK_CROSSING_PANEL,
 } from './surfaceLayers.ts';
+import {
+  cloneTextureWithRepeat,
+  loadCachedPbrTextureSet,
+  setPbrTexturesAnisotropy,
+} from './pbrTextures.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 
 const TRACK_GAUGE = 1.435;
@@ -70,8 +75,9 @@ const sharedMaterials = {
     color: 0xe2e8f0,
     map: texLib.rail.map,
     roughnessMap: texLib.rail.roughnessMap,
-    roughness: 0.3,
-    metalness: 0.9,
+    roughness: 0.22,
+    metalness: 0.92,
+    envMapIntensity: 1.35,
   }),
   sleeper: new THREE.MeshStandardMaterial({
     color: 0x7c7870,
@@ -290,6 +296,103 @@ const sharedMaterials = {
 
 export function setChunkNightFactor(factor: number): void {
   setChunkAtmosphere(factor, 0, 0);
+}
+
+let realPbrInitialized = false;
+
+/**
+ * Loads shared 1K CC0 PBR texture sets once and applies them to shared chunk materials.
+ * Falls back silently to procedural CanvasTextures if unavailable.
+ */
+export async function initRealPbrMaterials(maxAnisotropy = 8): Promise<void> {
+  setPbrTexturesAnisotropy(maxAnisotropy);
+  if (realPbrInitialized) {
+    return;
+  }
+  realPbrInitialized = true;
+
+  const [asphalt, ballast, pavement, plaster, brick] = await Promise.all([
+    loadCachedPbrTextureSet('asphalt'),
+    loadCachedPbrTextureSet('ballast'),
+    loadCachedPbrTextureSet('pavement'),
+    loadCachedPbrTextureSet('plaster'),
+    loadCachedPbrTextureSet('brick'),
+  ]);
+
+  if (asphalt) {
+    asphalt.map.repeat.set(1.5, 1.0);
+    asphalt.normalMap.repeat.set(1.5, 1.0);
+    asphalt.roughnessMap.repeat.set(1.5, 1.0);
+    sharedMaterials.roadAsphalt.map = asphalt.map;
+    sharedMaterials.roadAsphalt.normalMap = asphalt.normalMap;
+    sharedMaterials.roadAsphalt.normalScale.set(0.85, 0.85);
+    sharedMaterials.roadAsphalt.roughnessMap = asphalt.roughnessMap;
+    sharedMaterials.roadAsphalt.color.setHex(0xe2e6ec);
+    sharedMaterials.roadAsphalt.needsUpdate = true;
+  }
+
+  if (ballast) {
+    ballast.map.repeat.set(1.2, 1.2);
+    ballast.normalMap.repeat.set(1.2, 1.2);
+    ballast.roughnessMap.repeat.set(1.2, 1.2);
+    sharedMaterials.ballast.map = ballast.map;
+    sharedMaterials.ballast.normalMap = ballast.normalMap;
+    sharedMaterials.ballast.normalScale.set(0.75, 0.75);
+    sharedMaterials.ballast.roughnessMap = ballast.roughnessMap;
+    sharedMaterials.ballast.needsUpdate = true;
+  }
+
+  if (pavement) {
+    pavement.map.repeat.set(1.6, 1.6);
+    pavement.normalMap.repeat.set(1.6, 1.6);
+    pavement.roughnessMap.repeat.set(1.6, 1.6);
+    sharedMaterials.roadSidewalk.map = pavement.map;
+    sharedMaterials.roadSidewalk.normalMap = pavement.normalMap;
+    sharedMaterials.roadSidewalk.normalScale.set(0.7, 0.7);
+    sharedMaterials.roadSidewalk.roughnessMap = pavement.roughnessMap;
+    sharedMaterials.roadSidewalk.needsUpdate = true;
+
+    sharedMaterials.roadPedestrian.map = pavement.map;
+    sharedMaterials.roadPedestrian.normalMap = pavement.normalMap;
+    sharedMaterials.roadPedestrian.normalScale.set(0.7, 0.7);
+    sharedMaterials.roadPedestrian.roughnessMap = pavement.roughnessMap;
+    sharedMaterials.roadPedestrian.needsUpdate = true;
+
+    sharedMaterials.platform.map = cloneTextureWithRepeat(pavement.map, 1.2, 10.0);
+    sharedMaterials.platform.normalMap = cloneTextureWithRepeat(pavement.normalMap, 1.2, 10.0);
+    sharedMaterials.platform.normalScale.set(0.7, 0.7);
+    sharedMaterials.platform.roughnessMap = cloneTextureWithRepeat(pavement.roughnessMap, 1.2, 10.0);
+    sharedMaterials.platform.needsUpdate = true;
+  }
+
+  if (plaster) {
+    plaster.map.repeat.set(2.0, 2.0);
+    plaster.normalMap.repeat.set(2.0, 2.0);
+    plaster.roughnessMap.repeat.set(2.0, 2.0);
+    sharedMaterials.buildingWalls.map = plaster.map;
+    sharedMaterials.buildingWalls.normalMap = plaster.normalMap;
+    sharedMaterials.buildingWalls.normalScale.set(0.7, 0.7);
+    sharedMaterials.buildingWalls.roughnessMap = plaster.roughnessMap;
+    sharedMaterials.buildingWalls.needsUpdate = true;
+
+    sharedMaterials.buildingPanelak.map = plaster.map;
+    sharedMaterials.buildingPanelak.normalMap = plaster.normalMap;
+    sharedMaterials.buildingPanelak.normalScale.set(0.55, 0.55);
+    sharedMaterials.buildingPanelak.roughnessMap = plaster.roughnessMap;
+    sharedMaterials.buildingPanelak.needsUpdate = true;
+  }
+
+  if (brick) {
+    brick.map.repeat.set(3.0, 3.0);
+    brick.normalMap.repeat.set(3.0, 3.0);
+    brick.roughnessMap.repeat.set(3.0, 3.0);
+    sharedMaterials.buildingIndustrial.map = brick.map;
+    sharedMaterials.buildingIndustrial.normalMap = brick.normalMap;
+    sharedMaterials.buildingIndustrial.normalScale.set(0.95, 0.95);
+    sharedMaterials.buildingIndustrial.roughnessMap = brick.roughnessMap;
+    sharedMaterials.buildingIndustrial.color.setHex(0xf4ebe6);
+    sharedMaterials.buildingIndustrial.needsUpdate = true;
+  }
 }
 
 export function setChunkAtmosphere(

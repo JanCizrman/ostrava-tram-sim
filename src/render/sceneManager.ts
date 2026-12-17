@@ -95,6 +95,7 @@ import { TramCameraController } from './cameraController.ts';
 import {
   buildChunkGroup,
   disposeChunkGroup,
+  initRealPbrMaterials,
   setChunkAtmosphere,
 } from './chunkMeshBuilder.ts';
 import { ElpBoardManager } from './elpBoards.ts';
@@ -118,6 +119,7 @@ import { SandParticleSystem } from './sandParticles.ts';
 import { SideMirrorRenderer } from './sideMirror.ts';
 import { SwitchVisualManager } from './switchVisuals.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import { setPbrTexturesAnisotropy } from './pbrTextures.ts';
 import { TrafficSignalVisualManager } from './trafficSignalVisuals.ts';
 import { StadlerTangoNF2 } from './tramModel.ts';
 import { WeatherParticleSystem } from './weatherParticles.ts';
@@ -450,6 +452,8 @@ export class OstravaSceneManager {
     this.derailCtl = new DerailmentController(this.scene, this.tram, this.cameraController);
     this.envManager = new ProceduralEnvironmentManager(this.renderer);
     this.scene.add(this.envManager.skyDome);
+    this.envManager.loadHdriEnvironment(this.scene);
+    void initRealPbrMaterials(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
     this.postProcessing = new PostProcessingPipeline(
       this.renderer,
       this.scene,
@@ -1348,9 +1352,11 @@ export class OstravaSceneManager {
     this.sunLight.castShadow = preset.nightFactor < 0.65;
     this.renderer.toneMappingExposure = preset.exposure;
 
+    const gfx = getGraphicsPreset(this.graphicsPreset);
     if (rebuildEnv) {
-      const gfx = getGraphicsPreset(this.graphicsPreset);
       this.envManager.applyAtmosphere(this.scene, preset, gfx.envMapEnabled);
+    } else {
+      this.envManager.updateIntensity(this.scene, preset, gfx.envMapEnabled);
     }
 
     const texLib = getSharedTextureLibrary();
@@ -1372,7 +1378,6 @@ export class OstravaSceneManager {
     }
     this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
     this.landmarks?.setNightFactor(preset.nightFactor);
-    const gfx = getGraphicsPreset(this.graphicsPreset);
     this.weatherParticles.configure(preset.precipitation, gfx.particleMultiplier);
 
     if (preset.nightFactor >= 0.65 && this.headlightMode === 'off') {
@@ -1387,7 +1392,12 @@ export class OstravaSceneManager {
     this.mainMenu.setGraphicsPreset(presetId);
 
     const texLib = getSharedTextureLibrary();
-    texLib.setMaxAnisotropy(gfx.maxAnisotropy);
+    const effectiveAnisotropy = Math.min(
+      gfx.maxAnisotropy,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
+    texLib.setMaxAnisotropy(effectiveAnisotropy);
+    setPbrTexturesAnisotropy(effectiveAnisotropy);
 
     if (this.sunLight.shadow.mapSize.x !== gfx.shadowMapSize) {
       this.sunLight.shadow.mapSize.set(gfx.shadowMapSize, gfx.shadowMapSize);

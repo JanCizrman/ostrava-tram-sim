@@ -1,13 +1,27 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import type { AtmosphereId, AtmospherePreset } from '../core/lightingPresets.ts';
 import { SURFACE_RENDER_ORDER } from './surfaceLayers.ts';
+
+const OSTRAVA_DAY_HDRI_URL = './assets/env/ostrava_day_1k.hdr';
 
 function hexToCss(hex: number): string {
   return `#${(hex & 0xffffff).toString(16).padStart(6, '0')}`;
 }
 
 /**
- * Generates a procedural sky dome + PMREM environment map for metallic/clearcoat tram reflections.
+ * Computes scene.environmentIntensity from time of day and weather so
+ * daytime has crisp IBL reflections while night remains dark for headlights/lamps.
+ */
+export function computeEnvironmentIntensity(preset: AtmospherePreset): number {
+  const n = Math.max(0, Math.min(1, preset.nightFactor));
+  const dayToNight = 0.88 * Math.pow(1 - n, 1.35) + 0.09 * n;
+  const weatherDamp = 1 - preset.wetness * 0.14 - preset.snowCover * 0.08;
+  return Math.max(0.06, Math.min(1.0, dayToNight * weatherDamp));
+}
+
+/**
+ * Generates a procedural sky dome + HDRI PMREM environment map for metallic/clearcoat reflections.
  */
 export class ProceduralEnvironmentManager {
   readonly skyDome: THREE.Mesh;
@@ -15,7 +29,12 @@ export class ProceduralEnvironmentManager {
   private skyTexture: THREE.CanvasTexture | null = null;
   private pmremGenerator: THREE.PMREMGenerator;
   private currentEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private hdriEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private hdriLoadingStarted = false;
+  private disposed = false;
   private lastAppliedKey = '';
+  private lastPreset: AtmospherePreset | null = null;
+  private lastEnvMapEnabled = true;
 
   constructor(renderer: THREE.WebGLRenderer) {
     this.pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -33,9 +52,52 @@ export class ProceduralEnvironmentManager {
     this.skyDome.renderOrder = SURFACE_RENDER_ORDER.SKY;
   }
 
+  /**
+   * Asynchronously loads the 1K CC0 daytime HDRI and prefilters it via PMREMGenerator.
+   * Falls back silently to the procedural sky PMREM if unavailable.
+   */
+  loadHdriEnvironment(scene: THREE.Scene): void {
+    if (this.hdriLoadingStarted || this.disposed || typeof window === 'undefined') {
+      return;
+    }
+    this.hdriLoadingStarted = true;
+
+    const loader = new RGBELoader();
+    loader.load(
+      OSTRAVA_DAY_HDRI_URL,
+      (hdrTexture) => {
+        if (this.disposed) {
+          hdrTexture.dispose();
+          return;
+        }
+        hdrTexture.mapping = THREE.EquirectangularReflectionMapping;
+        const target = this.pmremGenerator.fromEquirectangular(hdrTexture);
+        hdrTexture.dispose();
+
+        this.hdriEnvTarget?.dispose();
+        this.hdriEnvTarget = target;
+
+        if (this.lastEnvMapEnabled) {
+          scene.environment = target.texture;
+          if (this.lastPreset) {
+            scene.environmentIntensity = computeEnvironmentIntensity(this.lastPreset);
+          }
+        }
+      },
+      undefined,
+      () => {
+        // Silent fallback to procedural sky PMREM
+      }
+    );
+  }
+
   applyAtmosphere(scene: THREE.Scene, preset: AtmospherePreset, envMapEnabled: boolean): void {
+    this.lastPreset = preset;
+    this.lastEnvMapEnabled = envMapEnabled;
+
     const key = `${preset.id}:${envMapEnabled ? 1 : 0}`;
     if (key === this.lastAppliedKey) {
+      this.updateIntensity(scene, preset, envMapEnabled);
       return;
     }
     this.lastAppliedKey = key;
@@ -58,16 +120,33 @@ export class ProceduralEnvironmentManager {
     scene.background = new THREE.Color(preset.fogHex);
 
     if (envMapEnabled) {
-      const nextTarget = this.pmremGenerator.fromEquirectangular(nextTex);
-      this.currentEnvTarget?.dispose();
-      this.currentEnvTarget = nextTarget;
-      scene.environment = nextTarget.texture;
-      scene.environmentIntensity = preset.id === 'night' ? 0.68 : 0.92;
+      if (this.hdriEnvTarget) {
+        scene.environment = this.hdriEnvTarget.texture;
+      } else {
+        const nextTarget = this.pmremGenerator.fromEquirectangular(nextTex);
+        this.currentEnvTarget?.dispose();
+        this.currentEnvTarget = nextTarget;
+        scene.environment = nextTarget.texture;
+      }
+      scene.environmentIntensity = computeEnvironmentIntensity(preset);
     } else {
       this.currentEnvTarget?.dispose();
       this.currentEnvTarget = null;
       scene.environment = null;
     }
+  }
+
+  updateIntensity(scene: THREE.Scene, preset: AtmospherePreset, envMapEnabled: boolean): void {
+    this.lastPreset = preset;
+    this.lastEnvMapEnabled = envMapEnabled;
+    if (!envMapEnabled) {
+      scene.environment = null;
+      return;
+    }
+    if (this.hdriEnvTarget && scene.environment !== this.hdriEnvTarget.texture) {
+      scene.environment = this.hdriEnvTarget.texture;
+    }
+    scene.environmentIntensity = computeEnvironmentIntensity(preset);
   }
 
   updatePosition(x: number, z: number): void {
@@ -138,8 +217,10 @@ export class ProceduralEnvironmentManager {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.skyTexture?.dispose();
     this.currentEnvTarget?.dispose();
+    this.hdriEnvTarget?.dispose();
     this.skyMaterial.dispose();
     this.skyDome.geometry.dispose();
     this.pmremGenerator.dispose();
