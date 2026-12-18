@@ -396,8 +396,8 @@ export class MainMenu {
 
               <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.35);">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                  <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;">Grafický profil (PBR + Stíny + Bloom)</div>
-                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);color:#6ee7b7;">Výchozí: Medium (RTX 3050)</span>
+                  <div style="font-size:0.86rem;font-weight:800;color:#7dd3fc;">VÝKON A LADĚNÍ (PBR + Stíny + Bloom)</div>
+                  <span style="padding:2px 8px;border-radius:999px;font-size:0.68rem;font-weight:700;background:rgba(16,185,129,0.2);color:#6ee7b7;">Výchozí: Střední (RTX 3050)</span>
                 </div>
                 <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:10px;">
                   ${GRAPHICS_PRESET_ORDER.map(

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Y_TRACK_CROSSING_PANEL } from './surfaceLayers.ts';
+import { Y_SLEEPERS } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { getTramLiveryTextures } from './vehicleTextures.ts';
 import {
@@ -570,7 +570,7 @@ export class StadlerTangoNF2 {
       }
 
       pushStatic(roofWhite, makeTransformedBox(width - 0.12, 0.18, length - 0.1, 0, 3.12, 0), true);
-      pushStatic(roofWhite, makeTransformedBox(1.5, 0.28, 2.6, 0, 3.32, isFront ? -1.2 : 1.2));
+      pushStatic(roofWhite, makeTransformedBox(1.5, 0.28, 2.6, 0, 3.32, isFront ? -1.2 : 1.2), true);
 
       const intLight = new THREE.PointLight(0xfef3c7, 0, 15, 1.55);
       intLight.position.set(0, 2.65, 0);
@@ -578,7 +578,7 @@ export class StadlerTangoNF2 {
       this.interiorLights.push(intLight);
 
       for (const bz of [-3.1, 3.1]) {
-        pushStatic(bogieMat, makeTransformedBox(1.9, 0.42, 2.1, 0, 0.43, bz));
+        pushStatic(bogieMat, makeTransformedBox(1.9, 0.42, 2.1, 0, 0.43, bz), true);
       }
 
       pushStatic(
@@ -781,9 +781,9 @@ export class StadlerTangoNF2 {
       this.doorBatches.push({ frameInst, glassInst, leaves: doorLeaves });
 
       if (isFront) {
-        pushStatic(bogieMat, makeTransformedBox(1.1, 0.12, 1.2, 0, 3.28, 2.4));
-        pushStatic(bogieMat, makeTransformedBox(0.1, 0.95, 1.4, 0, 3.78, 2.4, 0.22));
-        pushStatic(bogieMat, makeTransformedBox(1.45, 0.06, 0.18, 0, 4.25, 2.4));
+        pushStatic(bogieMat, makeTransformedBox(1.1, 0.12, 1.2, 0, 3.28, 2.4), true);
+        pushStatic(bogieMat, makeTransformedBox(0.1, 0.95, 1.4, 0, 3.78, 2.4, 0.22), true);
+        pushStatic(bogieMat, makeTransformedBox(1.45, 0.06, 0.18, 0, 4.25, 2.4), true);
       }
 
       // 3D Passenger Interior: seats, stainless/yellow grab poles, and warm ceiling light strips
@@ -929,7 +929,7 @@ export class StadlerTangoNF2 {
     });
     const sectionShadowGeom = new THREE.PlaneGeometry(2.85, 11.8);
     sectionShadowGeom.rotateX(-Math.PI * 0.5);
-    const contactY = Y_TRACK_CROSSING_PANEL + 0.008;
+    const contactY = Y_SLEEPERS + 0.008;
     const frontShadow = new THREE.Mesh(sectionShadowGeom, this.contactShadowMat);
     frontShadow.position.set(0, contactY, 0);
     frontShadow.renderOrder = 1;
@@ -939,6 +939,18 @@ export class StadlerTangoNF2 {
     rearShadow.position.set(0, contactY, 0);
     rearShadow.renderOrder = 1;
     this.rearSection.add(rearShadow);
+
+    // Focused bogie contact decals directly beneath front/rear bogies for crisp grounding
+    const bogieShadowGeom = new THREE.PlaneGeometry(2.35, 3.15);
+    bogieShadowGeom.rotateX(-Math.PI * 0.5);
+    for (const sec of [this.frontSection, this.rearSection]) {
+      for (const bz of [-3.1, 3.1]) {
+        const bogieShadow = new THREE.Mesh(bogieShadowGeom, this.contactShadowMat);
+        bogieShadow.position.set(0, contactY + 0.002, bz);
+        bogieShadow.renderOrder = 1;
+        sec.add(bogieShadow);
+      }
+    }
 
     const jointShadowGeom = new THREE.PlaneGeometry(2.5, 2.8);
     jointShadowGeom.rotateX(-Math.PI * 0.5);

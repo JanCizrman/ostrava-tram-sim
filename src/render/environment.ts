@@ -24,8 +24,39 @@ export function computeEnvironmentIntensity(
   return Math.max(0.05, Math.min(1.05, scaled));
 }
 
+export interface SkyBackgroundSettings {
+  readonly useHdri: boolean;
+  readonly intensity: number;
+  readonly blurriness: number;
+}
+
 /**
- * Generates a procedural sky dome + HDRI PMREM environment map for metallic/clearcoat reflections.
+ * Computes visible scene.background parameters from atmosphere state:
+ * uses the loaded daytime HDRI with clouds for day/dusk/rain/winter and
+ * switches cleanly to dark starry night sky once nightFactor >= 0.85.
+ */
+export function computeSkyBackgroundSettings(preset: AtmospherePreset): SkyBackgroundSettings {
+  const n = Math.max(0, Math.min(1, preset.nightFactor));
+  if (n >= 0.85) {
+    return {
+      useHdri: false,
+      intensity: 1.0,
+      blurriness: 0.0,
+    };
+  }
+  const dayFactor = Math.max(0, 1 - n / 0.85);
+  const weatherDim = Math.max(0.28, 1 - preset.wetness * 0.44 - preset.snowCover * 0.08);
+  const intensity = Math.max(0.14, Math.min(0.95, 0.86 * Math.pow(dayFactor, 1.15) * weatherDim));
+  return {
+    useHdri: true,
+    intensity,
+    blurriness: 0.03,
+  };
+}
+
+/**
+ * Generates a procedural sky dome + HDRI PMREM environment map for metallic/clearcoat reflections
+ * and drives the visible equirectangular HDRI cloud sky / night sky background.
  */
 export class ProceduralEnvironmentManager {
   readonly skyDome: THREE.Mesh;
@@ -34,6 +65,7 @@ export class ProceduralEnvironmentManager {
   private pmremGenerator: THREE.PMREMGenerator;
   private currentEnvTarget: THREE.WebGLRenderTarget | null = null;
   private hdriEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private hdriBackgroundTex: THREE.DataTexture | null = null;
   private hdriLoadingStarted = false;
   private disposed = false;
   private lastAppliedKey = '';
@@ -55,12 +87,13 @@ export class ProceduralEnvironmentManager {
     this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(520, 24, 14), this.skyMaterial);
     this.skyDome.name = 'sky-dome';
     this.skyDome.frustumCulled = false;
+    this.skyDome.visible = false;
     this.skyDome.renderOrder = SURFACE_RENDER_ORDER.SKY;
   }
 
   /**
-   * Asynchronously loads the 1K CC0 daytime HDRI and prefilters it via PMREMGenerator.
-   * Falls back silently to the procedural sky PMREM if unavailable.
+   * Asynchronously loads the 1K CC0 daytime HDRI and prefilters it via PMREMGenerator,
+   * keeping the equirectangular texture for visible daytime cloud sky background.
    */
   loadHdriEnvironment(scene: THREE.Scene): void {
     if (this.hdriLoadingStarted || this.disposed || typeof window === 'undefined') {
@@ -78,8 +111,9 @@ export class ProceduralEnvironmentManager {
         }
         hdrTexture.mapping = THREE.EquirectangularReflectionMapping;
         const target = this.pmremGenerator.fromEquirectangular(hdrTexture);
-        hdrTexture.dispose();
 
+        this.hdriBackgroundTex?.dispose();
+        this.hdriBackgroundTex = hdrTexture;
         this.hdriEnvTarget?.dispose();
         this.hdriEnvTarget = target;
 
@@ -92,12 +126,35 @@ export class ProceduralEnvironmentManager {
             );
           }
         }
+        if (this.lastPreset) {
+          this.applyBackground(scene, this.lastPreset);
+        }
       },
       undefined,
       () => {
         // Silent fallback to procedural sky PMREM
       }
     );
+  }
+
+  private applyBackground(scene: THREE.Scene, preset: AtmospherePreset): void {
+    const bg = computeSkyBackgroundSettings(preset);
+    this.skyDome.visible = false;
+    if (bg.useHdri && this.hdriBackgroundTex) {
+      scene.background = this.hdriBackgroundTex;
+      scene.backgroundBlurriness = bg.blurriness;
+      scene.backgroundIntensity = bg.intensity;
+      return;
+    }
+    if (this.skyTexture) {
+      scene.background = this.skyTexture;
+      scene.backgroundBlurriness = 0.0;
+      scene.backgroundIntensity = 1.0;
+      return;
+    }
+    scene.background = new THREE.Color(preset.fogHex);
+    scene.backgroundBlurriness = 0.0;
+    scene.backgroundIntensity = 1.0;
   }
 
   applyAtmosphere(
@@ -119,7 +176,7 @@ export class ProceduralEnvironmentManager {
 
     const canvas = this.drawSkyCanvas(preset);
     if (!canvas) {
-      scene.background = new THREE.Color(preset.fogHex);
+      this.applyBackground(scene, preset);
       return;
     }
 
@@ -132,7 +189,7 @@ export class ProceduralEnvironmentManager {
     this.skyTexture = nextTex;
     this.skyMaterial.map = nextTex;
     this.skyMaterial.needsUpdate = true;
-    scene.background = new THREE.Color(preset.fogHex);
+    this.applyBackground(scene, preset);
 
     if (envMapEnabled) {
       if (this.hdriEnvTarget) {
@@ -160,6 +217,7 @@ export class ProceduralEnvironmentManager {
     this.lastPreset = preset;
     this.lastEnvMapEnabled = envMapEnabled;
     this.lastIntensityScale = intensityScale;
+    this.applyBackground(scene, preset);
     if (!envMapEnabled) {
       scene.environment = null;
       return;
@@ -242,6 +300,7 @@ export class ProceduralEnvironmentManager {
     this.skyTexture?.dispose();
     this.currentEnvTarget?.dispose();
     this.hdriEnvTarget?.dispose();
+    this.hdriBackgroundTex?.dispose();
     this.skyMaterial.dispose();
     this.skyDome.geometry.dispose();
     this.pmremGenerator.dispose();

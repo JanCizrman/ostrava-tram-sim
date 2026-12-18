@@ -311,13 +311,21 @@ export async function initRealPbrMaterials(maxAnisotropy = 8): Promise<void> {
   }
   realPbrInitialized = true;
 
-  const [asphalt, ballast, pavement, plaster, brick] = await Promise.all([
+  const [asphalt, ballast, pavement, plaster, brick, grass] = await Promise.all([
     loadCachedPbrTextureSet('asphalt'),
     loadCachedPbrTextureSet('ballast'),
     loadCachedPbrTextureSet('pavement'),
     loadCachedPbrTextureSet('plaster'),
     loadCachedPbrTextureSet('brick'),
+    loadCachedPbrTextureSet('grass'),
   ]);
+
+  if (grass) {
+    // 3200m ground plane / 800 = 4m tile, exact divisor of 16m ground snap step
+    grass.map.repeat.set(800, 800);
+    grass.normalMap.repeat.set(800, 800);
+    grass.roughnessMap.repeat.set(800, 800);
+  }
 
   if (asphalt) {
     asphalt.map.repeat.set(1.5, 1.0);
@@ -1042,6 +1050,7 @@ function buildCatenaryMeshes(
 
   const mastGeom = new THREE.CylinderGeometry(0.085, 0.11, 5.7, 8);
   const mastInst = new THREE.InstancedMesh(mastGeom, sharedMaterials.catenaryPole, poles.length);
+  mastInst.castShadow = true;
   mastInst.name = 'chunk-catenary-poles';
   mastInst.userData.midDetail = true;
 
@@ -1580,6 +1589,7 @@ function buildBuildingsMesh(
     mergedRoofs.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(mergedRoofs, sharedMaterials.buildingRoofs);
+    mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.name = 'chunk-buildings-roofs';
     mesh.userData.midDetail = true;
@@ -1613,6 +1623,7 @@ function buildStopMeshes(
     sharedMaterials.platformEdge,
     n
   );
+  edgeInst.receiveShadow = true;
   edgeInst.name = 'chunk-stop-edges';
 
   const roofInst = new THREE.InstancedMesh(
@@ -1621,6 +1632,7 @@ function buildStopMeshes(
     n
   );
   roofInst.castShadow = true;
+  roofInst.receiveShadow = true;
   roofInst.name = 'chunk-stop-shelter-roofs';
 
   const glassInst = new THREE.InstancedMesh(
@@ -1635,6 +1647,7 @@ function buildStopMeshes(
     sharedMaterials.catenaryPole,
     n * 2
   );
+  shelterPostInst.castShadow = true;
   shelterPostInst.name = 'chunk-stop-shelter-posts';
   shelterPostInst.userData.nearDetail = true;
 
@@ -1643,6 +1656,7 @@ function buildStopMeshes(
     sharedMaterials.shelterAccent,
     n
   );
+  totemPostInst.castShadow = true;
   totemPostInst.name = 'chunk-stop-totem-posts';
 
   const totemSignInst = new THREE.InstancedMesh(
@@ -1650,6 +1664,7 @@ function buildStopMeshes(
     sharedMaterials.totemSign,
     n
   );
+  totemSignInst.castShadow = true;
   totemSignInst.name = 'chunk-stop-totem-signs';
 
   const totemTimetableInst = new THREE.InstancedMesh(
@@ -1672,6 +1687,7 @@ function buildStopMeshes(
   railPostA.dispose();
   railPostB.dispose();
   const railingInst = new THREE.InstancedMesh(railingGeom, sharedMaterials.furnitureMetal, n);
+  railingInst.castShadow = true;
   railingInst.name = 'chunk-stop-railings';
   railingInst.userData.nearDetail = true;
 
@@ -1686,6 +1702,7 @@ function buildStopMeshes(
   benchLegA.dispose();
   benchLegB.dispose();
   const benchInst = new THREE.InstancedMesh(benchGeom, sharedMaterials.furnitureWood, n);
+  benchInst.castShadow = true;
   benchInst.name = 'chunk-stop-benches';
   benchInst.userData.nearDetail = true;
 
@@ -1694,6 +1711,7 @@ function buildStopMeshes(
     sharedMaterials.furnitureMetal,
     n
   );
+  binInst.castShadow = true;
   binInst.name = 'chunk-stop-bins';
   binInst.userData.nearDetail = true;
 
@@ -1891,6 +1909,8 @@ function buildTreeMeshes(
 
   const trunks = new THREE.InstancedMesh(trunkGeom, sharedMaterials.treeTrunk, trees.length);
   const crowns = new THREE.InstancedMesh(crownGeom, sharedMaterials.treeCrown, trees.length);
+  trunks.castShadow = true;
+  trunks.receiveShadow = true;
   crowns.castShadow = true;
   crowns.receiveShadow = true;
   trunks.name = 'chunk-tree-trunks';
@@ -1998,6 +2018,7 @@ function buildStreetLampMeshes(
     lamps.length
   );
   const bulbs = new THREE.InstancedMesh(bulbGeom, sharedMaterials.streetLampBulb, lamps.length);
+  polesAndArms.castShadow = true;
   polesAndArms.name = 'chunk-streetlamp-masts';
   polesAndArms.userData.nearDetail = true;
   bulbs.name = 'chunk-streetlamp-bulbs';
@@ -2100,6 +2121,8 @@ function buildStreetDetailsMeshes(
     const cabinGeom = new THREE.BoxGeometry(1.5, 0.56, 2.05);
     const bodyInst = new THREE.InstancedMesh(bodyGeom, sharedMaterials.parkedCarBody, parkedCars.length);
     const cabinInst = new THREE.InstancedMesh(cabinGeom, sharedMaterials.parkedCarGlass, parkedCars.length);
+    bodyInst.castShadow = true;
+    cabinInst.castShadow = true;
     bodyInst.name = 'chunk-parked-car-bodies';
     cabinInst.name = 'chunk-parked-car-cabins';
     bodyInst.userData.nearDetail = true;
@@ -2137,6 +2160,7 @@ function buildStreetDetailsMeshes(
     const sigInst = new THREE.InstancedMesh(mergedSig, sharedMaterials.catenaryPole, pedSignals.length);
     const lensGeom = new THREE.BoxGeometry(0.14, 0.14, 0.18);
     const lensInst = new THREE.InstancedMesh(lensGeom, sharedMaterials.pedSignalGreen, pedSignals.length);
+    sigInst.castShadow = true;
     sigInst.name = 'chunk-ped-signal-posts';
     lensInst.name = 'chunk-ped-signal-lenses';
     sigInst.userData.nearDetail = true;

@@ -45,8 +45,8 @@ export const GRAPHICS_PRESET_ORDER: readonly GraphicsPresetId[] = ['low', 'mediu
 export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = {
   low: {
     id: 'low',
-    label: 'Low',
-    shortLabel: 'Low',
+    label: 'Nízká',
+    shortLabel: 'Nízká',
     description: 'DPR max 1.0, bez stínů a bloomu, kratší dohlednost — plynulé na slabších PC a webu',
     pixelRatioCap: 1.0,
     shadowsEnabled: false,
@@ -76,20 +76,20 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
   },
   medium: {
     id: 'medium',
-    label: 'Medium (RTX 3050)',
-    shortLabel: 'Medium',
+    label: 'Střední (RTX 3050)',
+    shortLabel: 'Střední',
     description: 'DPR max 1.5, 2048px PCFSoft stíny s texel snappingem, jemný bloom, SMAA (cíl 60 FPS)',
     pixelRatioCap: 1.5,
     shadowsEnabled: true,
     shadowMapSize: 2048,
-    shadowFrustumHalf: 42,
+    shadowFrustumHalf: 48,
     shadowBias: -0.00035,
     shadowNormalBias: 0.032,
     bloomEnabled: true,
     bloomStrength: 0.2,
     bloomRadius: 0.36,
     bloomThreshold: 1.12,
-    bloomIntensityScale: 0.72,
+    bloomIntensityScale: 0.82,
     smaaEnabled: true,
     envMapEnabled: true,
     envIntensityScale: 1.0,
@@ -107,13 +107,13 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
   },
   high: {
     id: 'high',
-    label: 'High',
-    shortLabel: 'High',
+    label: 'Vysoká',
+    shortLabel: 'Vysoká',
     description: 'DPR max 2.0, 4096px PCFSoft stíny s širším dosahem, 16× aniso, delší LOD a vzdálenější mlha',
     pixelRatioCap: 2.0,
     shadowsEnabled: true,
     shadowMapSize: 4096,
-    shadowFrustumHalf: 72,
+    shadowFrustumHalf: 76,
     shadowBias: -0.0003,
     shadowNormalBias: 0.028,
     bloomEnabled: true,
@@ -199,8 +199,8 @@ export function resolveBloomParameters(
     return { strength: 0, threshold: 1.5 };
   }
   const strength = Math.max(
-    0.1,
-    Math.min(0.45, atmosphereBloomStrength * preset.bloomIntensityScale)
+    0.15,
+    Math.min(0.32, atmosphereBloomStrength * preset.bloomIntensityScale)
   );
   const threshold = Math.max(
     1.05,

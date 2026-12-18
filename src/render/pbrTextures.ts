@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export type PbrTextureSlot = 'asphalt' | 'ballast' | 'pavement' | 'plaster' | 'brick';
+export type PbrTextureSlot = 'asphalt' | 'ballast' | 'pavement' | 'plaster' | 'brick' | 'grass';
 
 export interface LoadedPbrTextureSet {
   readonly slot: PbrTextureSlot;

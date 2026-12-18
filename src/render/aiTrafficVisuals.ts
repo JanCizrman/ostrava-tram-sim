@@ -6,7 +6,7 @@ import {
   type Vec2,
 } from '../core/index.ts';
 import { DPO_BUS_LIVERY } from '../world/traffic.ts';
-import { Y_ROAD_MARKINGS, Y_TRACK_CROSSING_PANEL } from './surfaceLayers.ts';
+import { Y_ROAD_MARKINGS, Y_SLEEPERS } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { getAiVehicleTextures, getTramLiveryTextures } from './vehicleTextures.ts';
 
@@ -249,9 +249,9 @@ export class AiTrafficVisualManager {
 
     this.sedanBodyInst = makeInst(sedanBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-sedan-bodies');
     this.hatchBodyInst = makeInst(hatchBodyGeom, this.carColorBodyMat, MAX_AI_CARS, true, 'ai-hatch-bodies');
-    this.sedanCabinInst = makeInst(sedanCabinGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-sedan-cabins');
+    this.sedanCabinInst = makeInst(sedanCabinGeom, this.cabinGlassMat, MAX_AI_CARS, true, 'ai-sedan-cabins');
     this.vanBodyInst = makeInst(vanBodyGeom, this.vanColorBodyMat, MAX_AI_CARS, true, 'ai-van-bodies');
-    this.vanGlassInst = makeInst(vanGlassGeom, this.cabinGlassMat, MAX_AI_CARS, false, 'ai-van-glass');
+    this.vanGlassInst = makeInst(vanGlassGeom, this.cabinGlassMat, MAX_AI_CARS, true, 'ai-van-glass');
     this.ambulanceBodyInst = makeInst(vanBodyGeom, this.ambulanceMat, 6, true, 'ai-izs-ambulances');
     this.policeBodyInst = makeInst(sedanBodyGeom, this.policeMat, 6, true, 'ai-izs-police');
     this.busLowerInst = makeInst(busLowerGeom, this.dpoBlueMat, 24, true, 'ai-bus-lower');
@@ -721,7 +721,7 @@ export class AiTrafficVisualManager {
     let tramShadowCount = 0;
     const pushTramShadow = (x: number, z: number, heading: number, len: number): void => {
       if (tramShadowCount >= 48) return;
-      this.dummy.position.set(x, Y_TRACK_CROSSING_PANEL + 0.008, z);
+      this.dummy.position.set(x, Y_SLEEPERS + 0.008, z);
       this.dummy.rotation.set(0, heading, 0);
       this.dummy.scale.set(2.85, 1, len);
       this.dummy.updateMatrix();

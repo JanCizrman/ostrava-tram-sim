@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getAtmospherePreset } from '../src/core/lightingPresets.ts';
 import { initRealPbrMaterials } from '../src/render/chunkMeshBuilder.ts';
-import { computeEnvironmentIntensity } from '../src/render/environment.ts';
+import { computeEnvironmentIntensity, computeSkyBackgroundSettings } from '../src/render/environment.ts';
 import {
   clearPbrTextureCacheForTests,
   loadCachedPbrTextureSet,
@@ -60,7 +60,22 @@ describe('Milník 18B / 18B-2: HDRI IBL & CC0 PBR Assets (2K asphalt & ballast)'
     await expect(initRealPbrMaterials(16)).resolves.toBeUndefined();
   });
 
-  it('has valid 1K HDRI, 2K asphalt/ballast and 1K pavement/plaster/brick PBR sets without duplicates', () => {
+  it('switches visible HDRI sky background in daytime/dusk/rain/winter and dark sky at night', () => {
+    const daySky = computeSkyBackgroundSettings(getAtmospherePreset('day'));
+    expect(daySky.useHdri).toBe(true);
+    expect(daySky.blurriness).toBeGreaterThanOrEqual(0.02);
+    expect(daySky.blurriness).toBeLessThanOrEqual(0.05);
+    expect(daySky.intensity).toBeGreaterThan(0.75);
+
+    const rainSky = computeSkyBackgroundSettings(getAtmospherePreset('rain'));
+    expect(rainSky.useHdri).toBe(true);
+    expect(rainSky.intensity).toBeLessThan(daySky.intensity);
+
+    const nightSky = computeSkyBackgroundSettings(getAtmospherePreset('night'));
+    expect(nightSky.useHdri).toBe(false);
+  });
+
+  it('has valid 1K HDRI, 2K asphalt/ballast and 1K pavement/plaster/brick/grass PBR sets without duplicates', () => {
     const root = process.cwd();
     const hdrPath = path.join(root, 'public/assets/env/ostrava_day_1k.hdr');
     expect(fs.existsSync(hdrPath)).toBe(true);
@@ -69,15 +84,19 @@ describe('Milník 18B / 18B-2: HDRI IBL & CC0 PBR Assets (2K asphalt & ballast)'
     expect(hdrHead.startsWith('#?RADIANCE') || hdrHead.startsWith('#?RGBE')).toBe(true);
 
     let totalBytes = hdrBuf.length;
-    const expectedResolution: Record<'asphalt' | 'ballast' | 'pavement' | 'plaster' | 'brick', number> = {
+    const expectedResolution: Record<
+      'asphalt' | 'ballast' | 'pavement' | 'plaster' | 'brick' | 'grass',
+      number
+    > = {
       asphalt: 2048,
       ballast: 2048,
       pavement: 1024,
       plaster: 1024,
       brick: 1024,
+      grass: 1024,
     };
 
-    for (const slot of ['asphalt', 'ballast', 'pavement', 'plaster', 'brick'] as const) {
+    for (const slot of ['asphalt', 'ballast', 'pavement', 'plaster', 'brick', 'grass'] as const) {
       const dir = path.join(root, 'public/assets/textures', slot);
       const files = fs.readdirSync(dir);
       // Ensure no duplicate 1K/2K files exist alongside canonical files

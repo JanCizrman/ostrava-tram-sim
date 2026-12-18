@@ -164,7 +164,21 @@ async function main() {
         excludeWords: ['white', 'painted', 'grey', 'gray', 'yellow', 'moss', 'snow'],
       }),
     },
+    {
+      slot: 'grass',
+      pinnedId: 'leafy_grass',
+      resolution: '1k',
+      scorer: makeTextureScorer({
+        includeCats: ['floor', 'terrain', 'natural', 'outdoor'],
+        includeTags: ['grass', 'green', 'nature', 'ground'],
+        includeWords: ['leafy_grass', 'grass'],
+        excludeWords: ['snow', 'dead', 'withered', 'burned', 'dry', 'rock', 'cliff'],
+      }),
+    },
   ];
+
+  const onlyArg = process.argv.find((arg) => arg.startsWith('--only='));
+  const onlySlot = onlyArg ? onlyArg.slice('--only='.length).trim() : '';
 
   let totalBytes = 0;
   const manifest = {
@@ -172,20 +186,25 @@ async function main() {
     textures: {},
   };
 
-  // Download 1K HDRI
-  const hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${selectedHdri.id}`);
-  const hdri1kUrl = hdriFiles.hdri?.['1k']?.hdr?.url;
-  if (!hdri1kUrl) {
-    throw new Error(`No 1k .hdr URL for ${selectedHdri.id}`);
+  if (!onlySlot || onlySlot === 'hdri') {
+    // Download 1K HDRI
+    const hdriFiles = await fetchJson(`https://api.polyhaven.com/files/${selectedHdri.id}`);
+    const hdri1kUrl = hdriFiles.hdri?.['1k']?.hdr?.url;
+    if (!hdri1kUrl) {
+      throw new Error(`No 1k .hdr URL for ${selectedHdri.id}`);
+    }
+    const hdriDest = path.join(ROOT, 'public/assets/env/ostrava_day_1k.hdr');
+    const hdriBuf = await downloadFile(hdri1kUrl, hdriDest);
+    validateHdr(hdriBuf, hdriDest);
+    totalBytes += hdriBuf.length;
+    console.log(`HDRI ${selectedHdri.id} -> ostrava_day_1k.hdr (${(hdriBuf.length / 1024).toFixed(1)} KB)`);
   }
-  const hdriDest = path.join(ROOT, 'public/assets/env/ostrava_day_1k.hdr');
-  const hdriBuf = await downloadFile(hdri1kUrl, hdriDest);
-  validateHdr(hdriBuf, hdriDest);
-  totalBytes += hdriBuf.length;
-  console.log(`HDRI ${selectedHdri.id} -> ostrava_day_1k.hdr (${(hdriBuf.length / 1024).toFixed(1)} KB)`);
 
-  // Download 5 PBR texture sets (2K for asphalt & ballast, 1K for pavement/plaster/brick)
-  for (const target of textureTargets) {
+  // Download PBR texture sets (2K for asphalt & ballast, 1K for pavement/plaster/brick/grass)
+  const filteredTargets = onlySlot
+    ? textureTargets.filter((t) => t.slot === onlySlot)
+    : textureTargets;
+  for (const target of filteredTargets) {
     const picked =
       target.pinnedId && textures[target.pinnedId]
         ? { id: target.pinnedId, meta: textures[target.pinnedId] }

@@ -1051,7 +1051,7 @@ export class TramHud {
             </div>
 
             <div>
-              <div class="tsw-pop-title">Grafický profil (výchozí Medium)</div>
+              <div class="tsw-pop-title">VÝKON A LADĚNÍ</div>
               <div class="tsw-pop-row">
                 ${graphicsButtonsHtml}
                 <button type="button" class="tsw-chip-btn" data-role="f3-toggle-btn">F3 FPS/Draw</button>

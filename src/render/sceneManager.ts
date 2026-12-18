@@ -110,6 +110,7 @@ import { GameplaySession } from './gameplaySession.ts';
 import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
 import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
+import { getCachedPbrTextureSet } from './pbrTextures.ts';
 import { PedestrianVisualManager } from './pedestrians.ts';
 import { PhotoModeController } from './photoMode.ts';
 import {
@@ -209,6 +210,7 @@ export class OstravaSceneManager {
   private readonly chunkGroups = new Map<string, THREE.Group>();
   private readonly groundMesh: THREE.Mesh;
   private readonly groundMat: THREE.MeshStandardMaterial;
+  private readonly groundVariationUniform = { value: 1.0 };
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly streetPointLights: THREE.PointLight[] = [];
@@ -407,10 +409,10 @@ export class OstravaSceneManager {
 
     const texLib = getSharedTextureLibrary();
     this.groundMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0x8eb870,
       map: texLib.grass.map,
       normalMap: texLib.grass.normalMap,
-      normalScale: new THREE.Vector2(0.22, 0.22),
+      normalScale: new THREE.Vector2(0.55, 0.55),
       roughnessMap: texLib.grass.roughnessMap,
       roughness: 0.94,
       metalness: 0.0,
@@ -418,6 +420,38 @@ export class OstravaSceneManager {
       depthWrite: true,
       transparent: false,
     });
+    this.groundMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGrassVarStrength = this.groundVariationUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vGroundWorldPos;')
+        .replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\nvGroundWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          '#include <common>\nvarying vec3 vGroundWorldPos;\nuniform float uGrassVarStrength;'
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+#ifdef USE_MAP
+  if (uGrassVarStrength > 0.01) {
+    vec2 macroUv = vec2(
+      vGroundWorldPos.x * 0.051 - vGroundWorldPos.z * 0.038,
+      vGroundWorldPos.x * 0.038 + vGroundWorldPos.z * 0.051
+    );
+    vec3 macroSample = texture2D( map, macroUv ).rgb;
+    diffuseColor.rgb = mix(diffuseColor.rgb, macroSample, 0.30 * uGrassVarStrength);
+    float w1 = sin(vGroundWorldPos.x * 0.075 + vGroundWorldPos.z * 0.043) * cos(vGroundWorldPos.z * 0.068 - vGroundWorldPos.x * 0.029);
+    float w2 = sin(vGroundWorldPos.x * 0.021 - vGroundWorldPos.z * 0.017);
+    vec3 meadowTint = vec3(1.0 + w1 * 0.08 + w2 * 0.04, 1.0 + w1 * 0.05 - w2 * 0.04, 1.0 - w1 * 0.07 + w2 * 0.03);
+    diffuseColor.rgb *= mix(vec3(1.0), meadowTint, uGrassVarStrength);
+  }
+#endif`
+        );
+    };
     this.groundMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(GROUND_PLANE_SIZE, GROUND_PLANE_SIZE),
       this.groundMat
@@ -497,7 +531,11 @@ export class OstravaSceneManager {
     const initialGfx = getGraphicsPreset(this.graphicsPreset);
     void initRealPbrMaterials(
       Math.min(initialGfx.maxAnisotropy, this.renderer.capabilities.getMaxAnisotropy())
-    );
+    ).then(() => {
+      if (!this.disposed) {
+        this.applyGroundMaterial(getAtmospherePreset(this.atmosphere));
+      }
+    });
 
     this.keyBindings = loadKeyBindings(storage);
     this.hud = new TramHud(container, {
@@ -1357,11 +1395,41 @@ export class OstravaSceneManager {
     }
   }
 
+  private applyGroundMaterial(preset: AtmospherePreset): void {
+    const texLib = getSharedTextureLibrary();
+    const isSnow = preset.snowCover > 0.5;
+    const pbrGrass = isSnow ? null : getCachedPbrTextureSet('grass');
+    const targetMap = isSnow ? texLib.snowGround.map : (pbrGrass?.map ?? texLib.grass.map);
+    const targetNormal = isSnow
+      ? texLib.snowGround.normalMap
+      : (pbrGrass?.normalMap ?? texLib.grass.normalMap);
+    const targetRough = isSnow
+      ? texLib.snowGround.roughnessMap
+      : (pbrGrass?.roughnessMap ?? texLib.grass.roughnessMap);
+
+    if (this.groundMat.map !== targetMap) {
+      this.groundMat.map = targetMap;
+      this.groundMat.normalMap = targetNormal;
+      this.groundMat.roughnessMap = targetRough;
+      this.groundMat.needsUpdate = true;
+    }
+    if (isSnow) {
+      this.groundMat.color.setHex(0xffffff);
+      this.groundMat.normalScale.set(0.22, 0.22);
+      this.groundMat.roughness = 0.72;
+      this.groundVariationUniform.value = 0.0;
+    } else {
+      this.groundMat.color.setHex(pbrGrass ? 0x8eb870 : 0xffffff);
+      this.groundMat.normalScale.set(pbrGrass ? 0.55 : 0.24, pbrGrass ? 0.55 : 0.24);
+      this.groundMat.roughness = 0.94 - preset.wetness * 0.45;
+      this.groundVariationUniform.value = pbrGrass ? 1.0 : 0.35;
+    }
+  }
+
   private applyResolvedAtmosphere(preset: AtmospherePreset, rebuildEnv: boolean): void {
     const gfx = getGraphicsPreset(this.graphicsPreset);
     const effectiveFogDensity = preset.fogDensity * gfx.fogDensityMultiplier;
 
-    this.scene.background = new THREE.Color(preset.fogHex);
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.setHex(preset.fogHex);
       this.scene.fog.density = effectiveFogDensity;
@@ -1393,15 +1461,7 @@ export class OstravaSceneManager {
       );
     }
 
-    const texLib = getSharedTextureLibrary();
-    const groundSet = preset.snowCover > 0.5 ? texLib.snowGround : texLib.grass;
-    if (this.groundMat.map !== groundSet.map) {
-      this.groundMat.map = groundSet.map;
-      this.groundMat.normalMap = groundSet.normalMap;
-      this.groundMat.roughnessMap = groundSet.roughnessMap;
-      this.groundMat.needsUpdate = true;
-    }
-    this.groundMat.roughness = preset.snowCover > 0.5 ? 0.72 : 0.94 - preset.wetness * 0.45;
+    this.applyGroundMaterial(preset);
 
     setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
     this.postProcessing.setBloomAtmosphere(preset.bloomStrength, preset.bloomThreshold);

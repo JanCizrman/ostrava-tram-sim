@@ -91,6 +91,7 @@ describe('Milestone 12 — Weather adhesion physics & PC graphics presets', () =
     expect(nextGraphicsPreset('high')).toBe('low');
 
     const low = getGraphicsPreset('low');
+    expect(low.shortLabel).toBe('Nízká');
     expect(low.pixelRatioCap).toBe(1.0);
     expect(low.shadowsEnabled).toBe(false);
     expect(low.bloomEnabled).toBe(false);
@@ -98,6 +99,8 @@ describe('Milestone 12 — Weather adhesion physics & PC graphics presets', () =
     expect(low.chunkVisibilityDistance).toBeLessThan(GRAPHICS_PRESETS.medium.chunkVisibilityDistance);
 
     const med = getGraphicsPreset('medium');
+    expect(med.shortLabel).toBe('Střední');
+    expect(med.label).toContain('Střední');
     expect(med.pixelRatioCap).toBe(1.5);
     expect(med.shadowsEnabled).toBe(true);
     expect(med.shadowMapSize).toBe(2048);
@@ -105,6 +108,7 @@ describe('Milestone 12 — Weather adhesion physics & PC graphics presets', () =
     expect(med.maxAnisotropy).toBe(8);
 
     const high = getGraphicsPreset('high');
+    expect(high.shortLabel).toBe('Vysoká');
     expect(high.pixelRatioCap).toBe(2.0);
     expect(high.shadowsEnabled).toBe(true);
     expect(high.shadowMapSize).toBe(4096);
