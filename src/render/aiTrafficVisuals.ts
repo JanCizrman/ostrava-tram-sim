@@ -557,6 +557,7 @@ export class AiTrafficVisualManager {
     let hatchCount = 0;
     let cabinCount = 0;
     let vanCount = 0;
+    let vanGlassCount = 0;
     let ambulanceCount = 0;
     let policeCount = 0;
     let busCount = 0;
@@ -595,8 +596,8 @@ export class AiTrafficVisualManager {
         if (car.kind === 'van' && ambulanceCount < 6) {
           const a = ambulanceCount++;
           this.setCarPart(this.ambulanceBodyInst, a, 0, 1.12, 0);
-          if (vanCount < MAX_AI_CARS) {
-            this.setCarPart(this.vanGlassInst, vanCount++, 0, 1.48, halfL + 0.01);
+          if (vanGlassCount < MAX_AI_CARS) {
+            this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
           }
         } else if (policeCount < 6) {
           // Compact ambulance car fallback on narrow lanes
@@ -624,7 +625,9 @@ export class AiTrafficVisualManager {
         if (vanCount < MAX_AI_CARS) {
           const v = vanCount++;
           this.setCarPart(this.vanBodyInst, v, 0, 1.12, 0, car.colorHex);
-          this.setCarPart(this.vanGlassInst, v, 0, 1.48, halfL + 0.01);
+          if (vanGlassCount < MAX_AI_CARS) {
+            this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
+          }
         }
       } else if (car.kind === 'hatchback') {
         if (hatchCount < MAX_AI_CARS) {
@@ -703,7 +706,7 @@ export class AiTrafficVisualManager {
     finalize(this.hatchBodyInst, hatchCount);
     finalize(this.sedanCabinInst, cabinCount);
     finalize(this.vanBodyInst, vanCount);
-    finalize(this.vanGlassInst, vanCount);
+    finalize(this.vanGlassInst, vanGlassCount);
     finalize(this.ambulanceBodyInst, ambulanceCount);
     finalize(this.policeBodyInst, policeCount);
     finalize(this.busLowerInst, busCount);

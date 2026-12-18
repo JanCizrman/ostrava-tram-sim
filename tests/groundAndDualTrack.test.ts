@@ -202,4 +202,56 @@ describe('Milestone 17.6 — Negative Painter Order, Single Global Ground & Dual
 
     disposeChunkGroup(group);
   });
+
+  it('bridges narrow median gaps on divided-road crossings without gravel strips', () => {
+    const track: OsmTrack = {
+      id: 20,
+      nodeIds: [1, 2],
+      points: [
+        [80, 20],
+        [80, 140],
+      ],
+    };
+    // Two parallel carriageways of a divided road (secondary halfW = 3.5 m) at z = 76 and z = 85.5
+    // Gap between edges: (85.5 - 3.5) - (76 + 3.5) = 2.5 m <= 4.0 m -> must bridge cleanly!
+    const roadA: OsmRoad = {
+      id: 301,
+      highway: 'secondary',
+      name: 'Rozdělená A',
+      points: [
+        [20, 76],
+        [140, 76],
+      ],
+    };
+    const roadB: OsmRoad = {
+      id: 302,
+      highway: 'secondary',
+      name: 'Rozdělená B',
+      points: [
+        [20, 85.5],
+        [140, 85.5],
+      ],
+    };
+    const chunk: OsmChunk = {
+      cx: 0,
+      cz: 0,
+      chunkSize: 512,
+      tracks: [track],
+      stops: [],
+      roads: [roadA, roadB],
+      buildings: [],
+    };
+    const group = buildChunkGroup('0_0', chunk, [track], [roadA, roadB], false, []);
+    const sleepersMesh = group.getObjectByName('chunk-sleepers') as THREE.InstancedMesh | undefined;
+    expect(sleepersMesh).toBeDefined();
+    const mat4 = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    for (let i = 0; i < sleepersMesh!.count; i++) {
+      sleepersMesh!.getMatrixAt(i, mat4);
+      pos.setFromMatrixPosition(mat4);
+      // No sleepers (and thus no gravel) inside the bridged crossing span z = 73..88.5
+      expect(pos.z >= 73 && pos.z <= 88.5).toBe(false);
+    }
+    disposeChunkGroup(group);
+  });
 });

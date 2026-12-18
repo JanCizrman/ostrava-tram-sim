@@ -900,6 +900,19 @@ function buildTrackMeshes(
         railUv
       );
 
+      interface TrackSubStep {
+        sx0: number;
+        sz0: number;
+        sx1: number;
+        sz1: number;
+        subLen: number;
+        angle: number;
+        mx: number;
+        mz: number;
+        isCrossing: boolean;
+      }
+      const runSteps: TrackSubStep[] = [];
+
       for (let i = 0; i < run.length - 1; i++) {
         const [ax, az] = run[i];
         const [bx, bz] = run[i + 1];
@@ -921,57 +934,91 @@ function buildTrackMeshes(
           const mx = (sx0 + sx1) * 0.5;
           const mz = (sz0 + sz1) * 0.5;
           const subLen = segLen / subSteps;
+          runSteps.push({
+            sx0,
+            sz0,
+            sx1,
+            sz1,
+            subLen,
+            angle,
+            mx,
+            mz,
+            isCrossing: isTransverseRoadCrossing(mx, mz, dx, dz, vehicleRoads, 0.5),
+          });
+        }
+      }
 
-          const isCrossing = isTransverseRoadCrossing(mx, mz, dx, dz, vehicleRoads, 0.25);
-          if (isCrossing) {
-            appendBoxRibbon(
-              panelPos,
-              panelNorm,
-              {
-                points: [
-                  [sx0, sz0],
-                  [sx1, sz1],
-                ],
-                halfWidth: 1.05,
-                bottomY: Y_ROAD_ASPHALT,
-                topY: Y_TRACK_CROSSING_PANEL,
-                includeSides: false,
-                uvScaleU: 0.45,
-                uvScaleV: 0.45,
-              },
-              panelUv
-            );
-          } else {
-            const otherDist = getMinDistanceToPrimaryTrack(mx, mz, track.id, tracks, 1.7);
-            const ballastHalfW = otherDist < 1.65 ? Math.max(0.85, otherDist * 0.55) : 1.25;
-            appendBoxRibbon(
-              ballastPos,
-              ballastNorm,
-              {
-                points: [
-                  [sx0, sz0],
-                  [sx1, sz1],
-                ],
-                halfWidth: ballastHalfW,
-                bottomY: 0.0,
-                topY: ballastTopY,
-                includeSides: false,
-                uvScaleU: 0.38,
-                uvScaleV: 0.35,
-              },
-              ballastUv
-            );
+      // Morphological closing: bridge narrow gravel gaps (<= 4.0 m) between divided-road crossing slabs
+      let idx = 0;
+      while (idx < runSteps.length) {
+        if (!runSteps[idx].isCrossing) {
+          const gapStart = idx;
+          let gapLen = 0;
+          while (idx < runSteps.length && !runSteps[idx].isCrossing) {
+            gapLen += runSteps[idx].subLen;
+            idx++;
+          }
+          const hasCrossingBefore = gapStart > 0 && runSteps[gapStart - 1].isCrossing;
+          const hasCrossingAfter = idx < runSteps.length && runSteps[idx].isCrossing;
+          if (hasCrossingBefore && hasCrossingAfter && gapLen <= 4.0) {
+            for (let k = gapStart; k < idx; k++) {
+              runSteps[k].isCrossing = true;
+            }
+          }
+        } else {
+          idx++;
+        }
+      }
 
-            if (otherDist >= 0.45) {
-              const sleeperCount = Math.max(1, Math.floor(subLen / SLEEPER_SPACING));
-              for (let s = 0; s < sleeperCount; s++) {
-                const st = (s + 0.5) / sleeperCount;
-                sleeperTransforms.push({
-                  x: sx0 + (sx1 - sx0) * st,
-                  z: sz0 + (sz1 - sz0) * st,
-                  angle,
-                });
-              }
+      for (const st of runSteps) {
+        if (st.isCrossing) {
+          appendBoxRibbon(
+            panelPos,
+            panelNorm,
+            {
+              points: [
+                [st.sx0, st.sz0],
+                [st.sx1, st.sz1],
+              ],
+              halfWidth: 1.15,
+              bottomY: Y_ROAD_ASPHALT,
+              topY: Y_TRACK_CROSSING_PANEL,
+              includeSides: false,
+              uvScaleU: 0.45,
+              uvScaleV: 0.45,
+            },
+            panelUv
+          );
+        } else {
+          const otherDist = getMinDistanceToPrimaryTrack(st.mx, st.mz, track.id, tracks, 1.7);
+          const ballastHalfW = otherDist < 1.65 ? Math.max(0.85, otherDist * 0.55) : 1.25;
+          appendBoxRibbon(
+            ballastPos,
+            ballastNorm,
+            {
+              points: [
+                [st.sx0, st.sz0],
+                [st.sx1, st.sz1],
+              ],
+              halfWidth: ballastHalfW,
+              bottomY: 0.0,
+              topY: ballastTopY,
+              includeSides: false,
+              uvScaleU: 0.38,
+              uvScaleV: 0.35,
+            },
+            ballastUv
+          );
+
+          if (otherDist >= 0.45) {
+            const sleeperCount = Math.max(1, Math.floor(st.subLen / SLEEPER_SPACING));
+            for (let s = 0; s < sleeperCount; s++) {
+              const frac = (s + 0.5) / sleeperCount;
+              sleeperTransforms.push({
+                x: st.sx0 + (st.sx1 - st.sx0) * frac,
+                z: st.sz0 + (st.sz1 - st.sz0) * frac,
+                angle: st.angle,
+              });
             }
           }
         }
@@ -1042,43 +1089,68 @@ function buildCatenaryMeshes(
   platforms: readonly PlacedPlatform[],
   group: THREE.Group
 ): void {
-  if (chunk.tracks.length === 0) {
+  const tracks = deduplicateTracks(chunk.tracks, allTracks);
+  if (tracks.length === 0) {
     return;
   }
 
   const wirePos: number[] = [];
   const wireNorm: number[] = [];
+  const chunkMinX = chunk.cx * chunk.chunkSize - 25;
+  const chunkMaxX = (chunk.cx + 1) * chunk.chunkSize + 25;
+  const chunkMinZ = chunk.cz * chunk.chunkSize - 25;
+  const chunkMaxZ = (chunk.cz + 1) * chunk.chunkSize + 25;
+  const poleTracks: OsmTrack[] = [];
 
-  for (const track of chunk.tracks) {
+  for (const track of tracks) {
     const ownedRuns = extractOwnedPolylines(track.points, chunk);
-    for (const run of ownedRuns) {
-      // Realistic thin overhead contact wire (aligned at y=4.54m) & messenger cable
-      appendBoxRibbon(wirePos, wireNorm, {
-        points: run,
-        halfWidth: 0.014,
-        bottomY: 4.525,
-        topY: 4.553,
-        includeBottom: true,
-      });
-      appendBoxRibbon(wirePos, wireNorm, {
-        points: run,
-        halfWidth: 0.011,
-        bottomY: 5.08,
-        topY: 5.102,
-        includeBottom: true,
-      });
+    if (ownedRuns.length > 0) {
+      for (const run of ownedRuns) {
+        // Realistic thin overhead contact wire (aligned at y=4.54m) & messenger cable
+        appendBoxRibbon(wirePos, wireNorm, {
+          points: run,
+          halfWidth: 0.014,
+          bottomY: 4.525,
+          topY: 4.553,
+          includeBottom: true,
+        });
+        appendBoxRibbon(wirePos, wireNorm, {
+          points: run,
+          halfWidth: 0.011,
+          bottomY: 5.08,
+          topY: 5.102,
+          includeBottom: true,
+        });
+      }
+    }
+    if (
+      track.points.some(
+        ([px, pz]) => px >= chunkMinX && px <= chunkMaxX && pz >= chunkMinZ && pz <= chunkMaxZ
+      )
+    ) {
+      poleTracks.push(track);
     }
   }
 
   const wireGeom = makeGeometryFromBuffers(wirePos, wireNorm);
   if (wireGeom) {
+    wireGeom.computeBoundingBox();
+    wireGeom.computeBoundingSphere();
+    if (wireGeom.boundingSphere) {
+      wireGeom.boundingSphere.radius += 24;
+    }
     const mesh = new THREE.Mesh(wireGeom, sharedMaterials.catenaryWire);
     mesh.name = 'chunk-catenary-wires';
+    mesh.userData.isTrackOrRoad = true;
     group.add(mesh);
   }
 
+  if (poleTracks.length === 0) {
+    return;
+  }
+
   const poles: PlacedCatenaryPole[] = computeCatenaryPoles(
-    chunk.tracks,
+    poleTracks,
     allTracks,
     allRoads,
     platforms
@@ -1097,12 +1169,12 @@ function buildCatenaryMeshes(
   const armGeom = new THREE.BoxGeometry(1, 0.06, 0.06);
   const armInst = new THREE.InstancedMesh(armGeom, sharedMaterials.catenaryPole, poles.length);
   armInst.name = 'chunk-catenary-arms';
-  armInst.userData.nearDetail = true;
+  armInst.userData.midDetail = true;
 
   const strutGeom = new THREE.BoxGeometry(1, 0.04, 0.04);
   const strutInst = new THREE.InstancedMesh(strutGeom, sharedMaterials.catenaryPole, poles.length);
   strutInst.name = 'chunk-catenary-struts';
-  strutInst.userData.nearDetail = true;
+  strutInst.userData.midDetail = true;
 
   const dummy = new THREE.Object3D();
   const strutEuler = new THREE.Euler();
@@ -1144,9 +1216,9 @@ function buildCatenaryMeshes(
     strutInst.setMatrixAt(i, dummy.matrix);
   }
 
-  finalizeInstancedMesh(mastInst, true, 16);
-  finalizeInstancedMesh(armInst, true, 16);
-  finalizeInstancedMesh(strutInst, true, 16);
+  finalizeInstancedMesh(mastInst, true, 24);
+  finalizeInstancedMesh(armInst, true, 24);
+  finalizeInstancedMesh(strutInst, true, 24);
 
   group.add(mastInst, armInst, strutInst);
 }

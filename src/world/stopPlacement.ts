@@ -9,7 +9,7 @@ export const CATENARY_POLE_SPACING = 28;
 export const CATENARY_POLE_OFFSET = 2.65;
 export const POLE_ROAD_MARGIN = 0.35;
 export const POLE_CURB_TARGET = 0.55;
-export const MAX_POLE_ARM_REACH = 9.0;
+export const MAX_POLE_ARM_REACH = 11.5;
 
 export function getRoadHalfWidth(highway: string): number {
   switch (highway) {
@@ -773,123 +773,136 @@ export function computeCatenaryPoles(
       continue;
     }
 
+    const tryFindPoleAtArc = (sampleDist: number): PlacedCatenaryPole | null => {
+      let sIdx = 0;
+      while (sIdx < cumDist.length - 2 && cumDist[sIdx + 1] < sampleDist) {
+        sIdx++;
+      }
+      const segStart = cumDist[sIdx];
+      const segEnd = cumDist[sIdx + 1];
+      const segLen = segEnd - segStart;
+      if (segLen <= 1e-4) {
+        return null;
+      }
+      const t = (sampleDist - segStart) / segLen;
+      const [ax, az] = pts[sIdx];
+      const [bx, bz] = pts[sIdx + 1];
+      const px = ax + (bx - ax) * t;
+      const pz = az + (bz - az) * t;
+      const tx = (bx - ax) / segLen;
+      const tz = (bz - az) / segLen;
+
+      const sideA = { nx: tz, nz: -tx };
+      const sideB = { nx: -tz, nz: tx };
+
+      let bestPole: PlacedCatenaryPole | null = null;
+      let bestDistFromTrack = Infinity;
+      let bestTrackClearance = -1;
+
+      const localRoads = nearRoads.filter(
+        (r) =>
+          px >= r.minX - r.halfWidth - 15 &&
+          px <= r.maxX + r.halfWidth + 15 &&
+          pz >= r.minZ - r.halfWidth - 15 &&
+          pz <= r.maxZ + r.halfWidth + 15
+      );
+
+      const considerCandidate = (candX: number, candZ: number): boolean => {
+        const check = isValidPolePosition(candX, candZ, px, pz, localRoads);
+        if (!check.valid) {
+          return false;
+        }
+        const better =
+          check.distFromTrack < bestDistFromTrack - 0.15 ||
+          (Math.abs(check.distFromTrack - bestDistFromTrack) <= 0.15 &&
+            check.trackClearance > bestTrackClearance);
+        if (better) {
+          bestDistFromTrack = check.distFromTrack;
+          bestTrackClearance = check.trackClearance;
+          const toTrackX = px - candX;
+          const toTrackZ = pz - candZ;
+          bestPole = {
+            x: candX,
+            z: candZ,
+            angle: Math.atan2(-toTrackZ, toTrackX),
+            armLength: Math.hypot(toTrackX, toTrackZ) + 0.35,
+          };
+          return true;
+        }
+        return false;
+      };
+
+      for (const side of [sideA, sideB]) {
+        let sideHasDefault = false;
+        for (const offset of candidateOffsets) {
+          const poleX = px + side.nx * offset;
+          const poleZ = pz + side.nz * offset;
+          if (considerCandidate(poleX, poleZ) && bestDistFromTrack <= 3.1) {
+            sideHasDefault = true;
+            break;
+          }
+        }
+
+        // If default positions on this side fall on a road or platform, attempt perpendicular shift
+        if (!sideHasDefault) {
+          if (localRoads.length > 0) {
+            const probeX = px + side.nx * CATENARY_POLE_OFFSET;
+            const probeZ = pz + side.nz * CATENARY_POLE_OFFSET;
+
+            // Find the most intruding road near the probe point
+            let worstRoad: { item: IndexedRoad; closest: PolylineClosestPoint; clearance: number } | null =
+              null;
+            for (const item of localRoads) {
+              const closest = closestPointOnPolyline2D(probeX, probeZ, item.road.points);
+              if (!closest) {
+                continue;
+              }
+              const clearance = closest.dist - item.halfWidth;
+              if (!worstRoad || clearance < worstRoad.clearance) {
+                worstRoad = { item, closest, clearance };
+              }
+            }
+
+            if (worstRoad && worstRoad.clearance < POLE_ROAD_MARGIN) {
+              const halfW = worstRoad.item.halfWidth;
+              const c = worstRoad.closest;
+              const dx = probeX - c.closestX;
+              const dz = probeZ - c.closestZ;
+              const len = Math.hypot(dx, dz);
+              const outNx = len > 1e-4 ? dx / len : -c.tangentZ;
+              const outNz = len > 1e-4 ? dz / len : c.tangentX;
+
+              for (const curbMargin of [POLE_CURB_TARGET, 1.05]) {
+                const shiftDist = halfW + curbMargin;
+                considerCandidate(c.closestX + outNx * shiftDist, c.closestZ + outNz * shiftDist);
+                considerCandidate(c.closestX - outNx * shiftDist, c.closestZ - outNz * shiftDist);
+              }
+            }
+          }
+
+          // Scan outward along track normal (e.g. behind platform back edge) up to MAX_POLE_ARM_REACH
+          for (let ext = 3.5; ext <= MAX_POLE_ARM_REACH; ext += 0.75) {
+            considerCandidate(px + side.nx * ext, pz + side.nz * ext);
+          }
+        }
+      }
+
+      return bestPole;
+    };
+
     let nextSample = Math.min(10, trackLen * 0.5);
-    let segIdx = 0;
 
     while (nextSample <= trackLen - 2) {
-      while (segIdx < cumDist.length - 2 && cumDist[segIdx + 1] < nextSample) {
-        segIdx++;
+      let bestPole = tryFindPoleAtArc(nextSample);
+      if (!bestPole) {
+        for (const shift of [-6, 6, -11, 11]) {
+          const altDist = Math.max(2, Math.min(trackLen - 2, nextSample + shift));
+          bestPole = tryFindPoleAtArc(altDist);
+          if (bestPole) break;
+        }
       }
-      const segStart = cumDist[segIdx];
-      const segEnd = cumDist[segIdx + 1];
-      const segLen = segEnd - segStart;
-      if (segLen > 1e-4) {
-        const t = (nextSample - segStart) / segLen;
-        const [ax, az] = pts[segIdx];
-        const [bx, bz] = pts[segIdx + 1];
-        const px = ax + (bx - ax) * t;
-        const pz = az + (bz - az) * t;
-        const tx = (bx - ax) / segLen;
-        const tz = (bz - az) / segLen;
-
-        const sideA = { nx: tz, nz: -tx };
-        const sideB = { nx: -tz, nz: tx };
-
-        let bestPole: PlacedCatenaryPole | null = null;
-        let bestDistFromTrack = Infinity;
-        let bestTrackClearance = -1;
-
-        const localRoads = nearRoads.filter(
-          (r) =>
-            px >= r.minX - r.halfWidth - 15 &&
-            px <= r.maxX + r.halfWidth + 15 &&
-            pz >= r.minZ - r.halfWidth - 15 &&
-            pz <= r.maxZ + r.halfWidth + 15
-        );
-
-        const considerCandidate = (candX: number, candZ: number): boolean => {
-          const check = isValidPolePosition(candX, candZ, px, pz, localRoads);
-          if (!check.valid) {
-            return false;
-          }
-          const better =
-            check.distFromTrack < bestDistFromTrack - 0.15 ||
-            (Math.abs(check.distFromTrack - bestDistFromTrack) <= 0.15 &&
-              check.trackClearance > bestTrackClearance);
-          if (better) {
-            bestDistFromTrack = check.distFromTrack;
-            bestTrackClearance = check.trackClearance;
-            const toTrackX = px - candX;
-            const toTrackZ = pz - candZ;
-            bestPole = {
-              x: candX,
-              z: candZ,
-              angle: Math.atan2(-toTrackZ, toTrackX),
-              armLength: Math.hypot(toTrackX, toTrackZ) + 0.35,
-            };
-            return true;
-          }
-          return false;
-        };
-
-        for (const side of [sideA, sideB]) {
-          let sideHasDefault = false;
-          for (const offset of candidateOffsets) {
-            const poleX = px + side.nx * offset;
-            const poleZ = pz + side.nz * offset;
-            if (considerCandidate(poleX, poleZ) && bestDistFromTrack <= 3.1) {
-              sideHasDefault = true;
-              break;
-            }
-          }
-
-          // If default positions on this side fall on a road or platform, attempt perpendicular shift
-          if (!sideHasDefault) {
-            if (localRoads.length > 0) {
-              const probeX = px + side.nx * CATENARY_POLE_OFFSET;
-              const probeZ = pz + side.nz * CATENARY_POLE_OFFSET;
-
-              // Find the most intruding road near the probe point
-              let worstRoad: { item: IndexedRoad; closest: PolylineClosestPoint; clearance: number } | null =
-                null;
-              for (const item of localRoads) {
-                const closest = closestPointOnPolyline2D(probeX, probeZ, item.road.points);
-                if (!closest) {
-                  continue;
-                }
-                const clearance = closest.dist - item.halfWidth;
-                if (!worstRoad || clearance < worstRoad.clearance) {
-                  worstRoad = { item, closest, clearance };
-                }
-              }
-
-              if (worstRoad && worstRoad.clearance < POLE_ROAD_MARGIN) {
-                const halfW = worstRoad.item.halfWidth;
-                const c = worstRoad.closest;
-                const dx = probeX - c.closestX;
-                const dz = probeZ - c.closestZ;
-                const len = Math.hypot(dx, dz);
-                const outNx = len > 1e-4 ? dx / len : -c.tangentZ;
-                const outNz = len > 1e-4 ? dz / len : c.tangentX;
-
-                for (const curbMargin of [POLE_CURB_TARGET, 1.05]) {
-                  const shiftDist = halfW + curbMargin;
-                  considerCandidate(c.closestX + outNx * shiftDist, c.closestZ + outNz * shiftDist);
-                  considerCandidate(c.closestX - outNx * shiftDist, c.closestZ - outNz * shiftDist);
-                }
-              }
-            }
-
-            // Scan outward along track normal (e.g. behind platform back edge) up to MAX_POLE_ARM_REACH
-            for (let ext = 3.5; ext <= MAX_POLE_ARM_REACH; ext += 0.75) {
-              considerCandidate(px + side.nx * ext, pz + side.nz * ext);
-            }
-          }
-        }
-
-        if (bestPole) {
-          poles.push(bestPole);
-        }
+      if (bestPole) {
+        poles.push(bestPole);
       }
       nextSample += CATENARY_POLE_SPACING;
     }

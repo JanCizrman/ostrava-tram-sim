@@ -18,6 +18,7 @@ export interface OsmRoad {
   readonly highway: string;
   readonly points: readonly (readonly [number, number])[];
   readonly name: string;
+  readonly oneway?: 'yes' | '-1' | 'no' | boolean;
 }
 
 export interface OsmBuilding {

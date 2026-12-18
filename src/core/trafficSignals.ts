@@ -9,6 +9,7 @@ export interface RoadLike {
   readonly highway: string;
   readonly points: readonly (readonly [number, number])[];
   readonly name?: string;
+  readonly oneway?: 'yes' | '-1' | 'no' | boolean;
 }
 
 export interface TramCockyDots {
@@ -33,6 +34,8 @@ export interface TramSignalApproach {
   readonly forwardZ: number;
   readonly poleX: number;
   readonly poleZ: number;
+  readonly headX?: number;
+  readonly headZ?: number;
 }
 
 export interface RoadSignalApproach {
@@ -104,10 +107,79 @@ const STOP_ZONE_BACK_CLEARANCE_METERS = 24.0;
 const STOP_LINE_MIN_AHEAD_OF_PLATFORM_METERS = 9.0;
 const TRAM_POLE_RIGHT_OFFSET = 2.45;
 const ROAD_POLE_RIGHT_OFFSET = 3.6;
+export const MIN_SIGNAL_TRACK_CLEARANCE = 1.85;
+export const MIN_SIGNAL_ROAD_CLEARANCE = 0.50;
 const VIOLATION_COOLDOWN_SEC = 15;
 const VIOLATION_POINTS_PENALTY = 25;
 export const RED_LIGHT_OVERRUN_TOLERANCE_METERS = 6.5;
 export const RED_LIGHT_MIN_VIOLATION_SPEED_MS = 5.0 / 3.6;
+
+const NON_VEHICLE_SIGNAL_HIGHWAYS = new Set([
+  'footway',
+  'path',
+  'cycleway',
+  'pedestrian',
+  'steps',
+  'track',
+  'corridor',
+]);
+
+export function isSignalVehicleRoad(road: RoadLike): boolean {
+  return !NON_VEHICLE_SIGNAL_HIGHWAYS.has(road.highway) && road.points.length >= 2;
+}
+
+export function getSignalRoadHalfWidth(highway: string): number {
+  switch (highway) {
+    case 'primary':
+    case 'trunk':
+      return 4.2;
+    case 'secondary':
+      return 3.5;
+    case 'tertiary':
+      return 3.0;
+    case 'living_street':
+      return 2.4;
+    case 'service':
+      return 2.2;
+    default:
+      return 2.6;
+  }
+}
+
+interface IndexedSignalRoad {
+  readonly road: RoadLike;
+  readonly halfWidth: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+}
+
+interface IndexedSignalEdge {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly points: readonly Vec2[];
+}
+
+function pointToSegmentDist2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 1e-8) {
+    return Math.hypot(px - ax, pz - az);
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+}
 
 /**
  * Maps Czech tram signal aspect ("čočky") to the 4 white LED dot positions:
@@ -384,6 +456,122 @@ export class TrafficSignalManager {
       roadById.set(r.id, r);
     }
 
+    const indexedClearanceRoads: IndexedSignalRoad[] = [];
+    for (const r of roads) {
+      if (!isSignalVehicleRoad(r)) continue;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const [rx, rz] of r.points) {
+        if (rx < minX) minX = rx;
+        if (rx > maxX) maxX = rx;
+        if (rz < minZ) minZ = rz;
+        if (rz > maxZ) maxZ = rz;
+      }
+      indexedClearanceRoads.push({
+        road: r,
+        halfWidth: getSignalRoadHalfWidth(r.highway),
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+      });
+    }
+
+    const indexedEdges: IndexedSignalEdge[] = edges.map((edge) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const p of edge.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+      return { minX, maxX, minZ, maxZ, points: edge.points };
+    });
+
+    const minDistanceToNetworkTracks = (px: number, pz: number): number => {
+      let minD = Infinity;
+      for (const ie of indexedEdges) {
+        if (
+          px < ie.minX - 6 ||
+          px > ie.maxX + 6 ||
+          pz < ie.minZ - 6 ||
+          pz > ie.maxZ + 6
+        ) {
+          continue;
+        }
+        const pts = ie.points;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = pointToSegmentDist2D(px, pz, pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z);
+          if (d < minD) minD = d;
+        }
+      }
+      return minD;
+    };
+
+    const minClearanceToVehicleRoads = (px: number, pz: number): number => {
+      let minClearance = Infinity;
+      for (const ir of indexedClearanceRoads) {
+        const pad = ir.halfWidth + 4;
+        if (
+          px < ir.minX - pad ||
+          px > ir.maxX + pad ||
+          pz < ir.minZ - pad ||
+          pz > ir.maxZ + pad
+        ) {
+          continue;
+        }
+        const pts = ir.road.points;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const d = pointToSegmentDist2D(px, pz, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+          const clearance = d - ir.halfWidth;
+          if (clearance < minClearance) minClearance = clearance;
+        }
+      }
+      return minClearance;
+    };
+
+    const isPointInsideCrossingRoads = (
+      px: number,
+      pz: number,
+      dirX: number,
+      dirZ: number,
+      crossingRoadIds: Set<number>
+    ): boolean => {
+      for (const ir of indexedClearanceRoads) {
+        if (!crossingRoadIds.has(ir.road.id)) continue;
+        const maxDist = ir.halfWidth + 0.5;
+        if (
+          px < ir.minX - maxDist ||
+          px > ir.maxX + maxDist ||
+          pz < ir.minZ - maxDist ||
+          pz > ir.maxZ + maxDist
+        ) {
+          continue;
+        }
+        const pts = ir.road.points;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const [ax, az] = pts[i];
+          const [bx, bz] = pts[i + 1];
+          const d = pointToSegmentDist2D(px, pz, ax, az, bx, bz);
+          if (d <= maxDist) {
+            const rdx = bx - ax;
+            const rdz = bz - az;
+            const rlen = Math.hypot(rdx, rdz) || 1;
+            const cosA = Math.abs((dirX * rdx + dirZ * rdz) / rlen);
+            if (cosA < 0.8) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
     // Precompute stop arc offsets along each track edge so signal stop lines
     // never sit inside a passenger stop zone / platform.
     const stopsByEdgeId = new Map<number, number[]>();
@@ -442,6 +630,7 @@ export class TrafficSignalManager {
 
       const tramApproaches: TramSignalApproach[] = [];
       const seenTramKey = new Set<string>();
+      const crossingRoadIds = new Set(cl.items.map((it) => it.roadId));
       for (const item of cl.items) {
         const edge = network.getEdge(item.edgeId);
         if (!edge) continue;
@@ -458,19 +647,97 @@ export class TrafficSignalManager {
               stopLineOffset >= stopOffset - STOP_ZONE_BACK_CLEARANCE_METERS &&
               stopLineOffset < safeMinAfterStop
             ) {
-              stopLineOffset = safeMinAfterStop;
+              if (safeMinAfterStop <= offsetFromStart - 4.5) {
+                stopLineOffset = safeMinAfterStop;
+              } else {
+                stopLineOffset = Math.min(
+                  stopLineOffset,
+                  stopOffset - PLATFORM_HALF_LENGTH_METERS - 3.0
+                );
+              }
             }
           }
-          if (stopLineOffset < 4 || stopLineOffset > edge.length - 4) {
+
+          // Condition 1: Step stopLineOffset backward if it still sits inside a crossing roadway
+          for (let backTry = 0; backTry <= 9; backTry++) {
+            if (stopLineOffset < 4) break;
+            const probe = network.sampleEdge(edge.id, forward, stopLineOffset);
+            if (
+              !isPointInsideCrossingRoads(
+                probe.x,
+                probe.z,
+                probe.tangentX,
+                probe.tangentZ,
+                crossingRoadIds
+              )
+            ) {
+              break;
+            }
+            stopLineOffset -= 2.0;
+          }
+
+          if (stopLineOffset < 4 || stopLineOffset > offsetFromStart - 4.5 || stopLineOffset > edge.length - 4) {
             continue;
           }
           const approachKey = `${edge.id}:${forward}`;
           if (seenTramKey.has(approachKey)) continue;
-          seenTramKey.add(approachKey);
 
+          // Condition 2: Find collision-free pole placement outside all tracks & all roads
           const sample = network.sampleEdge(edge.id, forward, stopLineOffset);
-          const rightX = -sample.tangentZ;
-          const rightZ = sample.tangentX;
+          let chosenPoleX: number | null = null;
+          let chosenPoleZ: number | null = null;
+          let chosenHeadX: number | null = null;
+          let chosenHeadZ: number | null = null;
+
+          const searchOrder: readonly { backShift: number; sideSign: 1 | -1; offsets: readonly number[] }[] = [
+            { backShift: 0, sideSign: 1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2, 7.2] },
+            { backShift: 2.5, sideSign: 1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 5.0, sideSign: 1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 7.5, sideSign: 1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 10.0, sideSign: 1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 0, sideSign: -1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 2.5, sideSign: -1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 5.0, sideSign: -1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+            { backShift: 7.5, sideSign: -1, offsets: [TRAM_POLE_RIGHT_OFFSET, 3.0, 3.6, 4.4, 5.2, 6.2] },
+          ];
+
+          for (const step of searchOrder) {
+            const poleArc = stopLineOffset - step.backShift;
+            if (poleArc < 2) continue;
+            const poleSample =
+              step.backShift === 0 ? sample : network.sampleEdge(edge.id, forward, poleArc);
+            const rightX = -poleSample.tangentZ;
+            const rightZ = poleSample.tangentX;
+
+            for (const latOffset of step.offsets) {
+              const candX = poleSample.x + rightX * step.sideSign * latOffset;
+              const candZ = poleSample.z + rightZ * step.sideSign * latOffset;
+              if (minDistanceToNetworkTracks(candX, candZ) < MIN_SIGNAL_TRACK_CLEARANCE) {
+                continue;
+              }
+              if (minClearanceToVehicleRoads(candX, candZ) < MIN_SIGNAL_ROAD_CLEARANCE) {
+                continue;
+              }
+              chosenPoleX = candX;
+              chosenPoleZ = candZ;
+              if (latOffset > 3.2) {
+                // Mount head on cantilever arm closer to track while pole stands safely outside
+                chosenHeadX = poleSample.x + rightX * step.sideSign * 2.25;
+                chosenHeadZ = poleSample.z + rightZ * step.sideSign * 2.25;
+              } else {
+                chosenHeadX = candX;
+                chosenHeadZ = candZ;
+              }
+              break;
+            }
+            if (chosenPoleX !== null) break;
+          }
+
+          if (chosenPoleX === null || chosenPoleZ === null) {
+            continue;
+          }
+
+          seenTramKey.add(approachKey);
           tramApproaches.push({
             signalId: `${id}-tr-${edge.id}-${forward === 1 ? 'f' : 'r'}`,
             intersectionId: id,
@@ -484,8 +751,10 @@ export class TrafficSignalManager {
             heading: sample.heading,
             forwardX: sample.tangentX,
             forwardZ: sample.tangentZ,
-            poleX: sample.x + rightX * TRAM_POLE_RIGHT_OFFSET,
-            poleZ: sample.z + rightZ * TRAM_POLE_RIGHT_OFFSET,
+            poleX: chosenPoleX,
+            poleZ: chosenPoleZ,
+            headX: chosenHeadX ?? chosenPoleX,
+            headZ: chosenHeadZ ?? chosenPoleZ,
           });
         }
       }
@@ -507,14 +776,40 @@ export class TrafficSignalManager {
         const ux = dx / len;
         const uz = dz / len;
 
-        // Place road signal poles in both directions (~13m before crossing)
+        // Place road signal poles in both directions (~13m before crossing) with track/road clearance
         for (const sign of [1, -1] as const) {
           const tx = ux * sign;
           const tz = uz * sign;
-          const sx = item.x - tx * 13.0;
-          const sz = item.z - tz * 13.0;
           const rightX = -tz;
           const rightZ = tx;
+          const sx = item.x - tx * 13.0;
+          const sz = item.z - tz * 13.0;
+
+          let poleX: number | null = null;
+          let poleZ: number | null = null;
+          for (const backExtra of [0, 2.5, 5.0, 7.5]) {
+            const bx = sx - tx * backExtra;
+            const bz = sz - tz * backExtra;
+            for (const latOffset of [ROAD_POLE_RIGHT_OFFSET, 4.3, 5.1, 6.0]) {
+              const candX = bx + rightX * latOffset;
+              const candZ = bz + rightZ * latOffset;
+              if (minDistanceToNetworkTracks(candX, candZ) < MIN_SIGNAL_TRACK_CLEARANCE) {
+                continue;
+              }
+              if (minClearanceToVehicleRoads(candX, candZ) < 0.45) {
+                continue;
+              }
+              poleX = candX;
+              poleZ = candZ;
+              break;
+            }
+            if (poleX !== null) break;
+          }
+
+          if (poleX === null || poleZ === null) {
+            continue;
+          }
+
           roadApproaches.push({
             signalId: `${id}-rd-${road.id}-${sign === 1 ? 'p' : 'm'}`,
             intersectionId: id,
@@ -524,8 +819,8 @@ export class TrafficSignalManager {
             travelDirX: tx,
             travelDirZ: tz,
             heading: Math.atan2(tx, tz),
-            poleX: sx + rightX * ROAD_POLE_RIGHT_OFFSET,
-            poleZ: sz + rightZ * ROAD_POLE_RIGHT_OFFSET,
+            poleX,
+            poleZ,
           });
         }
       }

@@ -7,7 +7,7 @@ import {
   type TramSignalAspect,
   type Vec2,
 } from '../core/index.ts';
-import { SURFACE_RENDER_ORDER, Y_ROAD_MARKINGS } from './surfaceLayers.ts';
+import { SURFACE_RENDER_ORDER, Y_TRACK_CROSSING_PANEL } from './surfaceLayers.ts';
 
 interface IntersectionVisual {
   readonly intersection: ControlledIntersection;
@@ -150,9 +150,9 @@ export class TrafficSignalVisualManager {
       // Tram signal poles ("čočky") + stop lines
       for (const app of ix.tramApproaches) {
         const stopLine = new THREE.Mesh(stopLineGeom, stopLineMat);
-        stopLine.position.set(app.x, Y_ROAD_MARKINGS, app.z);
+        stopLine.position.set(app.x, Y_TRACK_CROSSING_PANEL + 0.004, app.z);
         stopLine.rotation.y = app.heading;
-        stopLine.renderOrder = SURFACE_RENDER_ORDER.ROAD_MARKINGS;
+        stopLine.renderOrder = SURFACE_RENDER_ORDER.CROSSING_PANEL + 1;
         ixGroup.add(stopLine);
 
         const pole = new THREE.Mesh(mastGeom, poleMat);
@@ -163,8 +163,22 @@ export class TrafficSignalVisualManager {
         band.position.set(app.poleX, 1.5, app.poleZ);
         ixGroup.add(band);
 
+        const headX = app.headX ?? app.poleX;
+        const headZ = app.headZ ?? app.poleZ;
+        const armDx = headX - app.poleX;
+        const armDz = headZ - app.poleZ;
+        const armLen = Math.hypot(armDx, armDz);
+        if (armLen > 0.35) {
+          const armGeom = new THREE.BoxGeometry(0.08, 0.08, armLen);
+          this.geometries.push(armGeom);
+          const arm = new THREE.Mesh(armGeom, poleMat);
+          arm.position.set((app.poleX + headX) * 0.5, 3.85, (app.poleZ + headZ) * 0.5);
+          arm.rotation.y = Math.atan2(armDx, armDz);
+          ixGroup.add(arm);
+        }
+
         const head = new THREE.Group();
-        head.position.set(app.poleX, 3.85, app.poleZ);
+        head.position.set(headX, 3.85, headZ);
         head.rotation.y = Math.atan2(-app.forwardX, -app.forwardZ);
 
         const box = new THREE.Mesh(tramHeadGeom, housingMat);

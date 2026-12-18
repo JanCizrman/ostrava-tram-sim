@@ -1,10 +1,14 @@
 /// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
 import {
+  MIN_SIGNAL_ROAD_CLEARANCE,
+  MIN_SIGNAL_TRACK_CLEARANCE,
   ShiftTimetable,
   TrackNetwork,
   TrafficSignalManager,
   getCockyDots,
+  getSignalRoadHalfWidth,
+  isSignalVehicleRoad,
   type ControlledIntersection,
   type RawTrackSegment,
 } from '../src/core/index.ts';
@@ -167,12 +171,17 @@ describe('Czech tram signals (čočky) and synchronized intersections', () => {
         highway: 'primary',
         name: 'Křižovatka Test',
         points: [
-          [-50, 90],
-          [50, 90],
+          [-50, 110],
+          [50, 110],
         ] as [number, number][],
       },
     ];
-    // Stop at z = 75 -> platform ends at z = 86; raw stop line at 90 - 12.5 = 77.5 lies inside stop zone
+    // Stop at z = 75 -> platform ends at z = 86; raw stop line at 110 - 12.5 = 97.5 lies within 24 m of platform
+    // Wait: raw stop line at 97.5 >= 75 + 11 + 9 = 95, so move crossing to z = 105 (raw stop line = 92.5 < 95)
+    roads[0].points = [
+      [-50, 105],
+      [50, 105],
+    ];
     const mgr = TrafficSignalManager.fromNetworkAndRoads(network, roads, [
       { id: 1, name: 'Testovací zastávka', x: 0, z: 75 },
     ]);
@@ -180,6 +189,105 @@ describe('Czech tram signals (čočky) and synchronized intersections', () => {
       .getIntersections()[0]
       .tramApproaches.find((a) => a.forward === 1)!;
     expect(forwardApp.stopLineOffset).toBeGreaterThanOrEqual(75 + 11 + 8);
+    expect(forwardApp.stopLineOffset).toBeLessThan(105);
+  });
+
+  it('keeps all tram and road signal poles clear of parallel tracks and road asphalt on synthetic double-track and Ostrava OSM', () => {
+    const pointSegDist = (
+      px: number,
+      pz: number,
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number
+    ): number => {
+      const abx = bx - ax;
+      const abz = bz - az;
+      const lenSq = abx * abx + abz * abz;
+      if (lenSq < 1e-8) return Math.hypot(px - ax, pz - az);
+      const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+      return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+    };
+
+    const verifySignalClearances = (
+      mgr: TrafficSignalManager,
+      network: TrackNetwork,
+      roads: readonly OsmRoad[]
+    ): void => {
+      const edges = network.getEdges();
+      const vehicleRoads = roads.filter((r) => isSignalVehicleRoad(r));
+
+      for (const ix of mgr.getIntersections()) {
+        for (const app of ix.tramApproaches) {
+          expect(app.crossingOffsetMeters ?? 0).toBeGreaterThanOrEqual(4);
+          // Condition 3: head facing opposes tram travel
+          const dotOpp = app.forwardX * -app.forwardX + app.forwardZ * -app.forwardZ;
+          expect(dotOpp).toBeCloseTo(-1, 5);
+
+          let minTrackDist = Infinity;
+          for (const e of edges) {
+            for (let i = 0; i < e.points.length - 1; i++) {
+              const d = pointSegDist(
+                app.poleX,
+                app.poleZ,
+                e.points[i].x,
+                e.points[i].z,
+                e.points[i + 1].x,
+                e.points[i + 1].z
+              );
+              if (d < minTrackDist) minTrackDist = d;
+            }
+          }
+          expect(minTrackDist).toBeGreaterThanOrEqual(MIN_SIGNAL_TRACK_CLEARANCE - 1e-5);
+
+          let minRoadClearance = Infinity;
+          for (const r of vehicleRoads) {
+            const halfW = getSignalRoadHalfWidth(r.highway);
+            for (let i = 0; i < r.points.length - 1; i++) {
+              const d = pointSegDist(
+                app.poleX,
+                app.poleZ,
+                r.points[i][0],
+                r.points[i][1],
+                r.points[i + 1][0],
+                r.points[i + 1][1]
+              );
+              const cl = d - halfW;
+              if (cl < minRoadClearance) minRoadClearance = cl;
+            }
+          }
+          expect(minRoadClearance).toBeGreaterThanOrEqual(MIN_SIGNAL_ROAD_CLEARANCE - 1e-5);
+        }
+      }
+    };
+
+    // Synthetic double track (x = 0 and x = 3.2) crossed by a wide primary road at z = 100
+    const synTracks: RawTrackSegment[] = [
+      { id: 1, nodeIds: [1, 2], points: [[0, 0], [0, 200]] },
+      { id: 2, nodeIds: [3, 4], points: [[3.2, 0], [3.2, 200]] },
+    ];
+    const synRoads: OsmRoad[] = [
+      { id: 10, highway: 'primary', name: 'Křížící', points: [[-60, 100], [60, 100]] },
+    ];
+    const synNet = TrackNetwork.fromRawTracks(synTracks);
+    const synMgr = TrafficSignalManager.fromNetworkAndRoads(synNet, synRoads, []);
+    expect(synMgr.getIntersections().length).toBe(1);
+    expect(synMgr.getIntersections()[0].tramApproaches.length).toBeGreaterThan(0);
+    verifySignalClearances(synMgr, synNet, synRoads);
+
+    // Real Ostrava OSM map
+    const manifest = manifestJson as unknown as OsmManifest;
+    const tracks: RawTrackSegment[] = [];
+    const roads: OsmRoad[] = [];
+    for (const mod of Object.values(osmChunkModules)) {
+      const chunk = mod.default;
+      tracks.push(...chunk.tracks);
+      roads.push(...chunk.roads);
+    }
+    const network = TrackNetwork.fromRawTracks(tracks);
+    const mgr = TrafficSignalManager.fromNetworkAndRoads(network, roads, manifest.stopsSummary);
+    expect(mgr.getIntersections().length).toBeGreaterThan(3);
+    verifySignalClearances(mgr, network, roads);
   });
 
   it('detects controlled intersections on the Ostrava OSM map', () => {

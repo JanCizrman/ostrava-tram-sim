@@ -323,12 +323,20 @@ def partition_into_chunks(
                 }
             )
         elif "highway" in tags:
+            raw_oneway = str(tags.get("oneway", "")).strip().lower()
+            oneway_val = None
+            if raw_oneway in ("yes", "1", "true"):
+                oneway_val = "yes"
+            elif raw_oneway in ("-1", "reverse"):
+                oneway_val = "-1"
             road_obj = {
                 "id": int(el["id"]),
                 "highway": tags["highway"],
                 "points": points,
                 "name": tags.get("name", ""),
             }
+            if oneway_val is not None:
+                road_obj["oneway"] = oneway_val
             for cx in range(c_min_x, c_max_x + 1):
                 for cz in range(c_min_z, c_max_z + 1):
                     ensure_chunk(cx, cz)["roads"].append(road_obj)

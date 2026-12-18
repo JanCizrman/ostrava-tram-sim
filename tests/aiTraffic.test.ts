@@ -10,6 +10,7 @@ import {
   computeAiTramSafeSpeed,
   computeMinParallelTrackEdgeClearance,
   computeSideMirrorAutoState,
+  getAllowedRoadDirections,
   type AiTramState,
   type ControlledIntersection,
   type NetworkTramPosition,
@@ -265,5 +266,163 @@ describe('AI traffic collision brake and safe headway', () => {
     expect(computeSideMirrorAutoState(15, false, false, true, null).visible).toBe(false);
     // Manual override respected
     expect(computeSideMirrorAutoState(25, false, false, true, true).visible).toBe(true);
+  });
+
+  it('enforces oneway OSM tags and strict right-hand lane offset even near parallel tracks', () => {
+    expect(getAllowedRoadDirections({ oneway: 'yes' })).toEqual([1]);
+    expect(getAllowedRoadDirections({ oneway: '-1' })).toEqual([-1]);
+    expect(getAllowedRoadDirections({})).toEqual([1, -1]);
+
+    const network = TrackNetwork.fromRawTracks([
+      {
+        id: 100,
+        nodeIds: [1, 2],
+        points: [
+          [0, 0],
+          [0, 140],
+        ],
+      },
+    ]);
+
+    const ai = new AiTrafficManager(
+      network,
+      [
+        {
+          id: 801,
+          highway: 'primary',
+          oneway: 'yes',
+          points: [
+            [1.2, 0],
+            [1.2, 140],
+          ],
+        },
+        {
+          id: 802,
+          highway: 'secondary',
+          oneway: '-1',
+          points: [
+            [30, 0],
+            [30, 140],
+          ],
+        },
+      ],
+      { x: 15, z: 70 },
+      { targetCarCount: 8, targetTramCount: 0 }
+    );
+
+    const lanes = ai.getDrivableLanes();
+    const lanes801 = lanes.filter((l) => l.roadId === 801);
+    const lanes802 = lanes.filter((l) => l.roadId === 802);
+    expect(lanes801.every((l) => l.direction === 1)).toBe(true);
+    expect(lanes802.every((l) => l.direction === -1)).toBe(true);
+
+    // For road 801 (direction +1, travel along +Z: tx=0, tz=1), right vector is (-1, 0) -> x < 1.2
+    // Wait: for +Z travel, right = (-tz, tx) = (-1, 0), so lane x must be strictly < 1.2 - 0.85 = 0.35!
+    for (const lane of lanes801) {
+      for (const pt of lane.points) {
+        expect(1.2 - pt.x).toBeGreaterThanOrEqual(0.84);
+      }
+    }
+    // For road 802 (direction -1, travel along -Z: tx=0, tz=-1), right = (-tz, tx) = (+1, 0) -> x >= 30 + 0.85
+    for (const lane of lanes802) {
+      for (const pt of lane.points) {
+        expect(pt.x - 30).toBeGreaterThanOrEqual(0.84);
+      }
+    }
+  });
+
+  it('transitions smoothly across connected road segments and never performs a 180-degree U-turn at dead ends', () => {
+    const network = TrackNetwork.fromRawTracks([
+      {
+        id: 200,
+        nodeIds: [1, 2],
+        points: [
+          [-200, 0],
+          [-200, 50],
+        ],
+      },
+    ]);
+    const emptySignals = TrafficSignalManager.fromSpecs(network, [] as ControlledIntersection[]);
+
+    // Connected L-junction: Road 10 (North -> South-to-North) meets Road 11 (West -> East)
+    const aiConnected = new AiTrafficManager(
+      network,
+      [
+        {
+          id: 10,
+          highway: 'secondary',
+          oneway: 'yes',
+          points: [
+            [0, 0],
+            [0, 80],
+          ],
+        },
+        {
+          id: 11,
+          highway: 'secondary',
+          oneway: 'yes',
+          points: [
+            [0, 80],
+            [80, 80],
+          ],
+        },
+      ],
+      { x: 0, z: 40 },
+      { targetCarCount: 1, targetTramCount: 0 }
+    );
+    const connectedCar = aiConnected.getCars()[0];
+    // Position car near end of Road 10
+    connectedCar.roadId = 10;
+    connectedCar.laneId = '10:1';
+    connectedCar.direction = 1;
+    connectedCar.distanceAlongRoad = 76;
+    connectedCar.speedMs = 10;
+
+    const farPlayer = {
+      frontSection: { x: -200, z: 0, heading: 0 },
+      rearSection: { x: -200, z: 10, heading: 0 },
+      joint: { x: -200, z: 5, heading: 0 },
+      cabEye: { x: -200, z: 0, heading: 0 },
+    };
+    for (let i = 0; i < 30; i++) {
+      aiConnected.step(0.05, farPlayer, emptySignals);
+    }
+    expect(connectedCar.roadId).toBe(11);
+    expect(connectedCar.laneId).toBe('11:1');
+
+    // Isolated two-way dead-end road near player (< 95 m): car must NOT U-turn onto opposite lane
+    const aiDeadEnd = new AiTrafficManager(
+      network,
+      [
+        {
+          id: 20,
+          highway: 'residential',
+          points: [
+            [0, 0],
+            [0, 70],
+          ],
+        },
+      ],
+      { x: 0, z: 35 },
+      { targetCarCount: 1, targetTramCount: 0 }
+    );
+    const deadEndCar = aiDeadEnd.getCars()[0];
+    deadEndCar.roadId = 20;
+    deadEndCar.laneId = '20:1';
+    deadEndCar.direction = 1;
+    deadEndCar.distanceAlongRoad = 66;
+    deadEndCar.speedMs = 10;
+
+    const closePlayer = {
+      frontSection: { x: 0, z: 35, heading: 0 },
+      rearSection: { x: 0, z: 45, heading: 0 },
+      joint: { x: 0, z: 40, heading: 0 },
+      cabEye: { x: 0, z: 35, heading: 0 },
+    };
+    for (let i = 0; i < 30; i++) {
+      aiDeadEnd.step(0.05, closePlayer, emptySignals);
+    }
+    // Either despawned (0 cars) or never flipped onto 20:-1
+    expect(aiDeadEnd.getCars().every((c) => c.laneId !== '20:-1')).toBe(true);
   });
 });
