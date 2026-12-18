@@ -51,6 +51,7 @@ import {
   type BuildingStyleBuffers,
 } from './buildingGeometry.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import { getCachedVehicleModelLibrary } from './vehicleModels.ts';
 import {
   applyTreeCrownShader,
   createShrubGeometry,
@@ -316,6 +317,11 @@ const sharedMaterials = {
     color: 0x0f172a,
     roughness: 0.16,
     metalness: 0.45,
+  }),
+  parkedCarTrim: new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.62,
+    metalness: 0.16,
   }),
   pedSignalGreen: new THREE.MeshStandardMaterial({
     color: 0x1e293b,
@@ -2399,35 +2405,102 @@ function buildStreetDetailsMeshes(
 
   const dummy = new THREE.Object3D();
   if (parkedCars.length > 0) {
-    const bodyGeom = new THREE.BoxGeometry(1.74, 0.72, 4.1);
-    const cabinGeom = new THREE.BoxGeometry(1.5, 0.56, 2.05);
-    const bodyInst = new THREE.InstancedMesh(bodyGeom, sharedMaterials.parkedCarBody, parkedCars.length);
-    const cabinInst = new THREE.InstancedMesh(cabinGeom, sharedMaterials.parkedCarGlass, parkedCars.length);
-    bodyInst.castShadow = true;
-    cabinInst.castShadow = true;
-    bodyInst.name = 'chunk-parked-car-bodies';
-    cabinInst.name = 'chunk-parked-car-cabins';
-    bodyInst.userData.nearDetail = true;
-    cabinInst.userData.nearDetail = true;
+    const vehicleLib = getCachedVehicleModelLibrary();
+    const parkedModel = vehicleLib?.slots.sedan ?? null;
+    if (parkedModel) {
+      if (vehicleLib?.trimTexture && sharedMaterials.parkedCarTrim.map !== vehicleLib.trimTexture) {
+        sharedMaterials.parkedCarTrim.map = vehicleLib.trimTexture;
+        sharedMaterials.parkedCarTrim.needsUpdate = true;
+      }
 
-    const col = new THREE.Color();
-    parkedCars.forEach((c, idx) => {
-      dummy.position.set(c.x, 0.41, c.z);
-      dummy.rotation.set(0, c.yaw, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      bodyInst.setMatrixAt(idx, dummy.matrix);
-      col.setHex(c.color);
-      bodyInst.setColorAt(idx, col);
+      const paintInst = new THREE.InstancedMesh(
+        parkedModel.paintGeom,
+        sharedMaterials.parkedCarBody,
+        parkedCars.length
+      );
+      paintInst.castShadow = true;
+      paintInst.name = 'chunk-parked-car-bodies';
+      paintInst.userData.nearDetail = true;
 
-      dummy.position.set(c.x, 0.96, c.z);
-      dummy.updateMatrix();
-      cabinInst.setMatrixAt(idx, dummy.matrix);
-    });
-    if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
-    finalizeInstancedMesh(bodyInst, true, 16);
-    finalizeInstancedMesh(cabinInst, true, 16);
-    group.add(bodyInst, cabinInst);
+      const glassInst = parkedModel.glassGeom
+        ? new THREE.InstancedMesh(
+            parkedModel.glassGeom,
+            sharedMaterials.parkedCarGlass,
+            parkedCars.length
+          )
+        : null;
+      if (glassInst) {
+        glassInst.name = 'chunk-parked-car-cabins';
+        glassInst.userData.nearDetail = true;
+      }
+
+      const trimInst = parkedModel.trimGeom
+        ? new THREE.InstancedMesh(
+            parkedModel.trimGeom,
+            sharedMaterials.parkedCarTrim,
+            parkedCars.length
+          )
+        : null;
+      if (trimInst) {
+        trimInst.castShadow = true;
+        trimInst.name = 'chunk-parked-car-trim';
+        trimInst.userData.nearDetail = true;
+      }
+
+      const col = new THREE.Color();
+      parkedCars.forEach((c, idx) => {
+        dummy.position.set(c.x, 0, c.z);
+        dummy.rotation.set(0, c.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        paintInst.setMatrixAt(idx, dummy.matrix);
+        col.setHex(c.color);
+        paintInst.setColorAt(idx, col);
+        glassInst?.setMatrixAt(idx, dummy.matrix);
+        trimInst?.setMatrixAt(idx, dummy.matrix);
+      });
+      if (paintInst.instanceColor) paintInst.instanceColor.needsUpdate = true;
+      finalizeInstancedMesh(paintInst, true, 16);
+      group.add(paintInst);
+      if (glassInst) {
+        finalizeInstancedMesh(glassInst, true, 16);
+        group.add(glassInst);
+      }
+      if (trimInst) {
+        finalizeInstancedMesh(trimInst, true, 16);
+        group.add(trimInst);
+      }
+    } else {
+      const bodyGeom = new THREE.BoxGeometry(1.74, 0.72, 4.1);
+      const cabinGeom = new THREE.BoxGeometry(1.5, 0.56, 2.05);
+      const bodyInst = new THREE.InstancedMesh(bodyGeom, sharedMaterials.parkedCarBody, parkedCars.length);
+      const cabinInst = new THREE.InstancedMesh(cabinGeom, sharedMaterials.parkedCarGlass, parkedCars.length);
+      bodyInst.castShadow = true;
+      cabinInst.castShadow = true;
+      bodyInst.name = 'chunk-parked-car-bodies';
+      cabinInst.name = 'chunk-parked-car-cabins';
+      bodyInst.userData.nearDetail = true;
+      cabinInst.userData.nearDetail = true;
+
+      const col = new THREE.Color();
+      parkedCars.forEach((c, idx) => {
+        dummy.position.set(c.x, 0.41, c.z);
+        dummy.rotation.set(0, c.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        bodyInst.setMatrixAt(idx, dummy.matrix);
+        col.setHex(c.color);
+        bodyInst.setColorAt(idx, col);
+
+        dummy.position.set(c.x, 0.96, c.z);
+        dummy.updateMatrix();
+        cabinInst.setMatrixAt(idx, dummy.matrix);
+      });
+      if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+      finalizeInstancedMesh(bodyInst, true, 16);
+      finalizeInstancedMesh(cabinInst, true, 16);
+      group.add(bodyInst, cabinInst);
+    }
   }
 
   if (pedSignals.length > 0) {
@@ -2508,7 +2581,9 @@ export function disposeChunkGroup(group: THREE.Group): void {
       obj instanceof THREE.InstancedMesh ||
       obj instanceof THREE.LineSegments
     ) {
-      obj.geometry.dispose();
+      if (!obj.geometry.userData?.sharedGeometry) {
+        obj.geometry.dispose();
+      }
     }
   });
 }

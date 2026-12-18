@@ -56,4 +56,5 @@ export * from './derailmentPhysics.ts';
 export * from './career.ts';
 export * from './missions.ts';
 export * from './loadingState.ts';
+export * from './vehicleModelsMath.ts';
 export * from './dispecer/index.ts';

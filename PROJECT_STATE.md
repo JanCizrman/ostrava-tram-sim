@@ -108,9 +108,14 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Stavový automat a DPO overlay (`src/core/loadingState.ts`, `src/ui/loadingScreen.ts`, `src/render/sceneManager.ts`):** Skutečný loading screen bez falešných časovačů při prvním startu i při zahájení/restartu směny z hlavního menu, napojený na fáze `network` → `textures` → `chunks` → `audio` → `ready` (monotónní postup `0–100 %`, české popisky, tipy k ovládání, fade-out i záložní pojistka při chybě nekritického assetu). Hlavní menu a Pause menu zůstaly beze změny.
   - **Minimalistické Dev/QA API (`src/render/qaApi.ts`, `src/render/sceneManager.ts`, `tests/loadingAndQa.test.ts`):** Objekt `window.__tramQA` je aktivní pouze při `import.meta.env.DEV === true` nebo `?qa=1` (v produkci bez `?qa=1` se nevytváří). Nabízí `teleportToStop(stopNameOrIndex)`, `setTimeOfDay('day' | 'dusk' | 'night')` a `getState()`.
 
+- **Milník 22 (CC0 `.glb` modely aut + zaparkovaná auta + `?qa=1&stop=...` + finální desktop release):**
+  - **Lokální CC0 `.glb` modely (`scripts/fetch-vehicle-models.mjs`, `public/assets/models/vehicles/`):** Staženo 5 nízkopolygonálních modelů z Kenney Car Kit (`sedan.glb`, `hatchback.glb`, `van.glb`, `police.glb`, `ambulance.glb` + `Textures/colormap.png`, CC0), bez stahování cizích modelů za běhu.
+  - **Normalizace a cachovaný `InstancedMesh` loader (`src/core/vehicleModelsMath.ts`, `src/render/vehicleModels.ts`, `src/render/aiTrafficVisuals.ts`, `src/render/chunkMeshBuilder.ts`):** Jednotné usazení kol na `y = 0` a orientace předku do `+Z`, rozdělení do vrstev `paint` (per-instance středoevropská paleta a české nátěry Policie ČR / ZZS 155), `glass` a `trim` (`colormap.png`) pro jedoucí i zaparkovaná auta, při zachování procedurálního autobusu DPO, dynamických předních/brzdových světel, blinkrů i majáků IZS a ochrany sdílených geometrií v `disposeChunkGroup`.
+  - **QA URL teleport & vydání (`src/render/qaApi.ts`, `src/render/sceneManager.ts`, `tests/vehicleModels.test.ts`):** Přidána podpora `?qa=1&stop=<název_nebo_index>` pro přímý start na zvolené zastávce; ověřeno v `/browser` na 3 zastávkách (`Hlavní nádraží`, `Náměstí Republiky`, `Mírové náměstí`) s `0 console.error`, `0 HTTP 404`, `41–68 FPS` a Draw Calls `227–344 / 400 (OK)`. Přestavěna desktop aplikace (`npm run release:desktop`).
+
 ## Dev/QA API (`window.__tramQA`)
 
-Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje).
+Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.
 V konzoli spusťte `await window.__tramQA.teleportToStop('Mírové náměstí')` (případně index zastávky na aktivní lince) — souprava se vynuluje, přesune včetně obou článků i kamery a okamžitě dotáhne okolní chunky.
 Denní dobu přepnete přes `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')`.
 Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, fps, drawCalls, passengers }`).
@@ -119,7 +124,7 @@ Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, f
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (39 souborů, 166 testů): `npx vitest run --bail 1`
+- Jednotkové testy (41 souborů, 178 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

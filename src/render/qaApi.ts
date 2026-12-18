@@ -40,6 +40,23 @@ export function shouldEnableQaApi(isDev: boolean, search: string): boolean {
   }
 }
 
+export function parseQaStopParam(search: string, isDev: boolean): string | number | null {
+  if (!shouldEnableQaApi(isDev, search)) {
+    return null;
+  }
+  try {
+    const params = new URLSearchParams(search);
+    const raw = params.get('stop')?.trim();
+    if (!raw) return null;
+    if (/^\d+$/.test(raw)) {
+      return Number(raw);
+    }
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeText(value: string): string {
   return value
     .normalize('NFD')

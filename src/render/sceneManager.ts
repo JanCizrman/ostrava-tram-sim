@@ -139,11 +139,16 @@ import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { LoadingScreen } from '../ui/loadingScreen.ts';
 import {
   installTramQaApi,
+  parseQaStopParam,
   resolveStopForTeleport,
   uninstallTramQaApi,
   type TramQaStateSnapshot,
   type TramQaTeleportResult,
 } from './qaApi.ts';
+import {
+  getCachedVehicleModelLibrary,
+  initVehicleModels,
+} from './vehicleModels.ts';
 import { TramMinimap } from '../ui/minimap.ts';
 import { MissionTracker } from '../ui/missionTracker.ts';
 import { OnFootHud } from '../ui/onFootHud.ts';
@@ -233,6 +238,7 @@ export class OstravaSceneManager {
   private readonly loadingMachine = new LoadingStateMachine(0);
   private readonly loadingScreen: LoadingScreen;
   private pbrInitPromise: Promise<void> = Promise.resolve();
+  private vehicleModelsPromise: Promise<void> = Promise.resolve();
   private activeLineStops: StopPoint[] = [];
   private readonly mainMenu: MainMenu;
   private readonly driverReportModal: DriverReportModal;
@@ -556,6 +562,14 @@ export class OstravaSceneManager {
       .then(() => {
         if (!this.disposed) {
           this.applyGroundMaterial(getAtmospherePreset(this.atmosphere));
+        }
+      })
+      .catch(() => {});
+
+    this.vehicleModelsPromise = initVehicleModels()
+      .then((lib) => {
+        if (lib && !this.disposed) {
+          this.aiTrafficVisuals?.applyVehicleModelLibrary(lib);
         }
       })
       .catch(() => {});
@@ -1001,6 +1015,10 @@ export class OstravaSceneManager {
     );
     this.aiTrams = new WorldAiTramController(this.aiTraffic.getManager(), this.stops);
     this.aiTrafficVisuals = new AiTrafficVisualManager();
+    const cachedVehicles = getCachedVehicleModelLibrary();
+    if (cachedVehicles) {
+      this.aiTrafficVisuals.applyVehicleModelLibrary(cachedVehicles);
+    }
     this.scene.add(this.aiTrafficVisuals.group);
     this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams(), initialPose.joint);
 
@@ -1044,9 +1062,13 @@ export class OstravaSceneManager {
       this.selectedDestinationName
     );
 
-    this.reportLoading('textures', 'Čekám na PBR materiály a oblohu…', 0.35);
-    await this.withTimeout(this.pbrInitPromise, 5000);
-    this.reportLoading('textures', 'Textury a osvětlení připraveny', 1);
+    this.reportLoading('textures', 'Čekám na PBR materiály, vozidla a oblohu…', 0.35);
+    await this.withTimeout(Promise.all([this.pbrInitPromise, this.vehicleModelsPromise]), 6000);
+    const loadedVehicles = getCachedVehicleModelLibrary();
+    if (loadedVehicles) {
+      this.aiTrafficVisuals?.applyVehicleModelLibrary(loadedVehicles);
+    }
+    this.reportLoading('textures', 'Textury, modely vozidel a osvětlení připraveny', 1);
 
     this.tram.setBuseDisplay(this.activeLineNumber, this.activeBuseDestination);
     this.tram.setHeadlightMode(this.headlightMode);
@@ -1071,6 +1093,15 @@ export class OstravaSceneManager {
 
     this.reportLoading('audio', 'Načítání manifestů hlášení a vysílačky…', 0.4);
     await this.withTimeout(this.audio.preloadManifests(), 3500);
+
+    const qaStop = parseQaStopParam(window.location.search, Boolean(import.meta.env.DEV));
+    if (qaStop !== null) {
+      this.hasStartedShift = true;
+      this.mainMenu.markStarted();
+      this.mainMenu.setVisible(false);
+      await this.teleportToStop(qaStop);
+    }
+
     this.reportLoading('ready', 'Síť DPO připravena', 1);
 
     this.lastTimeMs = performance.now();

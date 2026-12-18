@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import {
   AI_VEHICLE_SPECS,
+  IZS_LIVERY_COLORS,
   type AiCarState,
   type AiTramState,
   type Vec2,
+  type VehicleModelSlot,
 } from '../core/index.ts';
 import { DPO_BUS_LIVERY } from '../world/traffic.ts';
 import { Y_ROAD_MARKINGS, Y_SLEEPERS } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import {
+  getCachedVehicleModelLibrary,
+  type VehicleModelLibrary,
+} from './vehicleModels.ts';
 import { getAiVehicleTextures, getTramLiveryTextures } from './vehicleTextures.ts';
 
 interface AiTramVisualEntry {
@@ -103,6 +109,20 @@ export class AiTrafficVisualManager {
   private readonly dummy = new THREE.Object3D();
   private readonly partDummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
+
+  private glbLib: VehicleModelLibrary | null = null;
+  private readonly glbPaintMat: THREE.MeshPhysicalMaterial;
+  private readonly glbTrimMat: THREE.MeshStandardMaterial;
+  private glbSlots: Partial<
+    Record<
+      VehicleModelSlot,
+      {
+        paint: THREE.InstancedMesh;
+        glass: THREE.InstancedMesh | null;
+        trim: THREE.InstancedMesh | null;
+      }
+    >
+  > = {};
 
   constructor() {
     this.group.name = 'ai-traffic-visuals';
@@ -317,6 +337,19 @@ export class AiTrafficVisualManager {
     this.tramBellowsGeom = new THREE.BoxGeometry(2.12, 2.4, 1.8);
     this.tramBuseGeom = new THREE.PlaneGeometry(1.15, 0.24);
 
+    this.glbPaintMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      roughness: 0.28,
+      metalness: 0.2,
+      clearcoat: 0.78,
+      envMapIntensity: 1.25,
+    });
+    this.glbTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.62,
+      metalness: 0.16,
+    });
+
     this.materials.push(
       this.wheelMat,
       this.cabinGlassMat,
@@ -328,6 +361,8 @@ export class AiTrafficVisualManager {
       this.policeMat,
       this.dpoBlueMat,
       this.dpoBusWhiteMat,
+      this.glbPaintMat,
+      this.glbTrimMat,
       this.dpoBusStripeMat,
       this.dpoBusBuseMat,
       this.darkMaskMat,
@@ -357,6 +392,56 @@ export class AiTrafficVisualManager {
       this.tramBellowsGeom,
       this.tramBuseGeom
     );
+
+    const cachedGlb = getCachedVehicleModelLibrary();
+    if (cachedGlb) {
+      this.applyVehicleModelLibrary(cachedGlb);
+    }
+  }
+
+  applyVehicleModelLibrary(lib: VehicleModelLibrary): void {
+    if (this.glbLib === lib) return;
+    this.glbLib = lib;
+    if (lib.trimTexture) {
+      this.glbTrimMat.map = lib.trimTexture;
+      this.glbTrimMat.needsUpdate = true;
+    }
+
+    const slotSpecs: readonly { slot: VehicleModelSlot; maxCount: number }[] = [
+      { slot: 'sedan', maxCount: MAX_AI_CARS },
+      { slot: 'hatchback', maxCount: MAX_AI_CARS },
+      { slot: 'van', maxCount: MAX_AI_CARS },
+      { slot: 'police', maxCount: 6 },
+      { slot: 'ambulance', maxCount: 6 },
+    ];
+
+    for (const { slot, maxCount } of slotSpecs) {
+      if (this.glbSlots[slot]) continue;
+      const model = lib.slots[slot];
+      const makeLayer = (
+        geom: THREE.BufferGeometry | null,
+        mat: THREE.Material,
+        castShadow: boolean,
+        suffix: string
+      ): THREE.InstancedMesh | null => {
+        if (!geom) return null;
+        const m = new THREE.InstancedMesh(geom, mat, maxCount);
+        m.castShadow = castShadow;
+        m.frustumCulled = false;
+        m.count = 0;
+        m.name = `ai-glb-${slot}-${suffix}`;
+        this.group.add(m);
+        return m;
+      };
+
+      const paint = makeLayer(model.paintGeom, this.glbPaintMat, true, 'paint');
+      if (!paint) continue;
+      this.glbSlots[slot] = {
+        paint,
+        glass: makeLayer(model.glassGeom, this.cabinGlassMat, false, 'glass'),
+        trim: makeLayer(model.trimGeom, this.glbTrimMat, true, 'trim'),
+      };
+    }
   }
 
   private nightFactor = 0;
@@ -568,6 +653,14 @@ export class AiTrafficVisualManager {
     let beaconIdx = 0;
     let activeIzsLightCar: AiCarState | null = null;
 
+    const glbCounts: Record<VehicleModelSlot, number> = {
+      sedan: 0,
+      hatchback: 0,
+      van: 0,
+      police: 0,
+      ambulance: 0,
+    };
+
     for (const car of cars) {
       const visible = playerCenter
         ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2 <= cullRadiusSq
@@ -580,85 +673,134 @@ export class AiTrafficVisualManager {
       this.dummy.updateMatrix();
 
       const spec = AI_VEHICLE_SPECS[car.kind];
-      const halfL = spec.length * 0.5;
-      const width = spec.width;
+      let halfL = spec.length * 0.5;
+      let width = spec.width;
+      let lampY = car.kind === 'bus' ? 0.85 : 0.65;
+      let roofY = car.kind === 'van' ? 2.04 : 1.62;
+
+      const slot: VehicleModelSlot | null =
+        car.kind === 'bus'
+          ? null
+          : car.isEmergency && car.emergencyKind === 'ambulance'
+            ? 'ambulance'
+            : car.isEmergency && car.emergencyKind === 'police'
+              ? 'police'
+              : car.kind === 'van'
+                ? 'van'
+                : car.kind === 'hatchback'
+                  ? 'hatchback'
+                  : 'sedan';
+
+      const glbSlotLayers = slot && this.glbLib ? this.glbSlots[slot] : undefined;
+      const glbModel = slot && this.glbLib ? this.glbLib.slots[slot] : undefined;
+
+      if (glbModel) {
+        halfL = glbModel.length * 0.5;
+        width = glbModel.width;
+        lampY = glbModel.lampY;
+        roofY = glbModel.roofY;
+      }
 
       if (carShadowCount < MAX_AI_CARS) {
         this.partDummy.position.set(0, Y_ROAD_MARKINGS + 0.006, 0);
         this.partDummy.rotation.set(0, 0, 0);
-        this.partDummy.scale.set(width * 1.45, 1, spec.length * 1.18);
+        this.partDummy.scale.set(width * 1.45, 1, halfL * 2 * 1.18);
         this.partDummy.updateMatrix();
         this.partDummy.matrix.premultiply(this.dummy.matrix);
         this.carShadowInst.setMatrixAt(carShadowCount++, this.partDummy.matrix);
       }
 
-      if (car.isEmergency && car.emergencyKind === 'ambulance') {
-        if (car.kind === 'van' && ambulanceCount < 6) {
-          const a = ambulanceCount++;
-          this.setCarPart(this.ambulanceBodyInst, a, 0, 1.12, 0);
-          if (vanGlassCount < MAX_AI_CARS) {
-            this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
+      let renderedWithGlb = false;
+      if (slot && glbSlotLayers) {
+        const maxForSlot = slot === 'police' || slot === 'ambulance' ? 6 : MAX_AI_CARS;
+        const idx = glbCounts[slot];
+        if (idx < maxForSlot) {
+          glbCounts[slot] = idx + 1;
+          const paintColor =
+            slot === 'police'
+              ? IZS_LIVERY_COLORS.police
+              : slot === 'ambulance'
+                ? IZS_LIVERY_COLORS.ambulance
+                : car.colorHex;
+          this.setCarPart(glbSlotLayers.paint, idx, 0, 0, 0, paintColor);
+          if (glbSlotLayers.glass) {
+            this.setCarPart(glbSlotLayers.glass, idx, 0, 0, 0);
           }
-        } else if (policeCount < 6) {
-          // Compact ambulance car fallback on narrow lanes
-          const a = ambulanceCount++;
-          this.setCarPart(this.ambulanceBodyInst, a, 0, 0.92, 0);
-        }
-      } else if (car.isEmergency && car.emergencyKind === 'police') {
-        if (policeCount < 6) {
-          const p = policeCount++;
-          this.setCarPart(this.policeBodyInst, p, 0, 0.68, 0);
-          if (cabinCount < MAX_AI_CARS) {
-            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.16);
-          }
-        }
-      } else if (car.kind === 'bus') {
-        if (busCount < 24) {
-          const b = busCount++;
-          this.setCarPart(this.busLowerInst, b, 0, 0.88, 0);
-          this.setCarPart(this.busUpperInst, b, 0, 2.1, 0);
-          this.setCarPart(this.busStripeInst, b, 0, 1.38, 0);
-          this.setCarPart(this.busWindowInst, b, 0, 2.02, 0);
-          this.setCarPart(this.busBuseInst, b, 0, 2.68, halfL + 0.01);
-        }
-      } else if (car.kind === 'van') {
-        if (vanCount < MAX_AI_CARS) {
-          const v = vanCount++;
-          this.setCarPart(this.vanBodyInst, v, 0, 1.12, 0, car.colorHex);
-          if (vanGlassCount < MAX_AI_CARS) {
-            this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
+          if (glbSlotLayers.trim) {
+            this.setCarPart(glbSlotLayers.trim, idx, 0, 0, 0);
           }
         }
-      } else if (car.kind === 'hatchback') {
-        if (hatchCount < MAX_AI_CARS) {
-          const h = hatchCount++;
-          this.setCarPart(this.hatchBodyInst, h, 0, 0.68, 0, car.colorHex);
-          if (cabinCount < MAX_AI_CARS) {
-            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.32);
-          }
-        }
-      } else {
-        if (sedanCount < MAX_AI_CARS) {
-          const s = sedanCount++;
-          this.setCarPart(this.sedanBodyInst, s, 0, 0.68, 0, car.colorHex);
-          if (cabinCount < MAX_AI_CARS) {
-            this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.15);
-          }
-        }
+        renderedWithGlb = true;
       }
 
-      const wheelZ = car.kind === 'bus' ? [-3.4, 3.4] : [-halfL * 0.62, halfL * 0.62];
-      const wheelX = width * 0.5 - 0.11;
-      for (const wz of wheelZ) {
-        for (const wx of [-wheelX, wheelX]) {
-          if (wheelIdx < MAX_AI_CARS * 4) {
-            this.setCarPart(this.wheelsInst, wheelIdx++, wx, 0.32, wz);
+      if (!renderedWithGlb) {
+        if (car.isEmergency && car.emergencyKind === 'ambulance') {
+          if (car.kind === 'van' && ambulanceCount < 6) {
+            const a = ambulanceCount++;
+            this.setCarPart(this.ambulanceBodyInst, a, 0, 1.12, 0);
+            if (vanGlassCount < MAX_AI_CARS) {
+              this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
+            }
+          } else if (ambulanceCount < 6) {
+            // Compact ambulance car fallback on narrow lanes
+            const a = ambulanceCount++;
+            this.setCarPart(this.ambulanceBodyInst, a, 0, 0.92, 0);
+          }
+        } else if (car.isEmergency && car.emergencyKind === 'police') {
+          if (policeCount < 6) {
+            const p = policeCount++;
+            this.setCarPart(this.policeBodyInst, p, 0, 0.68, 0);
+            if (cabinCount < MAX_AI_CARS) {
+              this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.16);
+            }
+          }
+        } else if (car.kind === 'bus') {
+          if (busCount < 24) {
+            const b = busCount++;
+            this.setCarPart(this.busLowerInst, b, 0, 0.88, 0);
+            this.setCarPart(this.busUpperInst, b, 0, 2.1, 0);
+            this.setCarPart(this.busStripeInst, b, 0, 1.38, 0);
+            this.setCarPart(this.busWindowInst, b, 0, 2.02, 0);
+            this.setCarPart(this.busBuseInst, b, 0, 2.68, halfL + 0.01);
+          }
+        } else if (car.kind === 'van') {
+          if (vanCount < MAX_AI_CARS) {
+            const v = vanCount++;
+            this.setCarPart(this.vanBodyInst, v, 0, 1.12, 0, car.colorHex);
+            if (vanGlassCount < MAX_AI_CARS) {
+              this.setCarPart(this.vanGlassInst, vanGlassCount++, 0, 1.48, halfL + 0.01);
+            }
+          }
+        } else if (car.kind === 'hatchback') {
+          if (hatchCount < MAX_AI_CARS) {
+            const h = hatchCount++;
+            this.setCarPart(this.hatchBodyInst, h, 0, 0.68, 0, car.colorHex);
+            if (cabinCount < MAX_AI_CARS) {
+              this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.32);
+            }
+          }
+        } else {
+          if (sedanCount < MAX_AI_CARS) {
+            const s = sedanCount++;
+            this.setCarPart(this.sedanBodyInst, s, 0, 0.68, 0, car.colorHex);
+            if (cabinCount < MAX_AI_CARS) {
+              this.setCarPart(this.sedanCabinInst, cabinCount++, 0, 1.22, -0.15);
+            }
+          }
+        }
+
+        const wheelZ = car.kind === 'bus' ? [-3.4, 3.4] : [-halfL * 0.62, halfL * 0.62];
+        const wheelX = width * 0.5 - 0.11;
+        for (const wz of wheelZ) {
+          for (const wx of [-wheelX, wheelX]) {
+            if (wheelIdx < MAX_AI_CARS * 4) {
+              this.setCarPart(this.wheelsInst, wheelIdx++, wx, 0.32, wz);
+            }
           }
         }
       }
 
       if (lampIdx + 2 <= MAX_AI_CARS * 2) {
-        const lampY = car.kind === 'bus' ? 0.85 : 0.65;
         const brakeCol = car.braking ? brakeColorOn : brakeColorDim;
         for (const lx of [-width * 0.34, width * 0.34]) {
           const idx = lampIdx++;
@@ -671,13 +813,12 @@ export class AiTrafficVisualManager {
       if (blinkerPhaseOn && car.blinker && car.blinker !== 'none' && blinkerIdx + 2 <= MAX_AI_CARS * 2) {
         // In Three.js rotation.y = heading: local -X is right, +X is left
         const bx = car.blinker === 'right' ? -(width * 0.42) : width * 0.42;
-        const by = car.kind === 'bus' ? 0.85 : 0.66;
+        const by = lampY + 0.01;
         this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, halfL + 0.025);
         this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, -halfL - 0.025);
       }
 
       if (car.isEmergency && beaconIdx + 1 <= 8) {
-        const roofY = car.kind === 'van' ? 2.04 : 1.62;
         const flashOn = Math.floor((car.sirenPhase ?? 0) * 3.2) % 2 === 0;
         if (flashOn) {
           this.setCarPart(this.izsBeaconInst, beaconIdx++, 0, roofY, 0.25);
@@ -720,6 +861,15 @@ export class AiTrafficVisualManager {
     finalize(this.blinkersInst, blinkerIdx);
     finalize(this.izsBeaconInst, beaconIdx);
     finalize(this.carShadowInst, carShadowCount);
+
+    for (const slot of ['sedan', 'hatchback', 'van', 'police', 'ambulance'] as const) {
+      const layers = this.glbSlots[slot];
+      if (!layers) continue;
+      const count = glbCounts[slot];
+      finalize(layers.paint, count);
+      if (layers.glass) finalize(layers.glass, count);
+      if (layers.trim) finalize(layers.trim, count);
+    }
 
     let tramShadowCount = 0;
     const pushTramShadow = (x: number, z: number, heading: number, len: number): void => {
