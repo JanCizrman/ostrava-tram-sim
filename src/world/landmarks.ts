@@ -111,14 +111,20 @@ function createClockFaceTexture(): THREE.CanvasTexture | null {
   });
 }
 
+interface LandmarkEntry {
+  readonly group: THREE.Group;
+  readonly isSkyline: boolean;
+  readonly skylineCullDistance: number;
+}
+
 /**
- * 4 signature Ostrava 3D landmarks anchored near real DPO stops,
+ * 4 signature Ostrava 3D landmarks placed via exact WGS84 -> XZ projection,
  * built from articulated merged geometry batches + crisp procedural PBR/CanvasTextures
  * and guaranteed clear of tram tracks, stop platforms, and vehicle roads.
  */
 export class OstravaLandmarksManager {
   readonly group = new THREE.Group();
-  private readonly landmarkGroups: THREE.Group[] = [];
+  private readonly landmarkEntries: LandmarkEntry[] = [];
   private readonly placedFootprints: OrientedRect2D[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -128,11 +134,12 @@ export class OstravaLandmarksManager {
   private readonly darkSteelMat: THREE.MeshStandardMaterial;
   private readonly concreteMat: THREE.MeshStandardMaterial;
   private readonly brickArchMat: THREE.MeshStandardMaterial;
-  private readonly neoclassicalMat: THREE.MeshStandardMaterial;
+  private readonly copperFacadeMat: THREE.MeshStandardMaterial;
   private readonly glassMat: THREE.MeshPhysicalMaterial;
   private readonly warmGlowMat: THREE.MeshStandardMaterial;
   private readonly cyanGlowMat: THREE.MeshStandardMaterial;
   private readonly boltGlowMat: THREE.MeshStandardMaterial;
+  private readonly beaconRedMat: THREE.MeshStandardMaterial;
   private readonly dpoBlueMat: THREE.MeshStandardMaterial;
 
   constructor(
@@ -195,30 +202,22 @@ export class OstravaLandmarksManager {
       ctx.fillRect(8, 8, 112, 240);
     }, 3, 2);
 
-    const neoTex = makeCanvasTex(256, 256, (ctx) => {
-      ctx.fillStyle = '#d6c1a3';
+    const copperTex = makeCanvasTex(256, 256, (ctx) => {
+      ctx.fillStyle = '#5c2d1f';
       ctx.fillRect(0, 0, 256, 256);
-      // Cornice bands
-      ctx.fillStyle = '#e7dcc8';
-      ctx.fillRect(0, 0, 256, 16);
-      ctx.fillRect(0, 176, 256, 12);
-      // Framed neoclassical windows
-      for (let r = 0; r < 2; r++) {
-        for (let c = 0; c < 4; c++) {
-          const x = 14 + c * 62;
-          const y = 26 + r * 72;
-          ctx.fillStyle = '#f5efe4';
-          ctx.fillRect(x - 4, y - 4, 42, 54);
-          ctx.fillStyle = '#1e293b';
-          ctx.fillRect(x, y, 34, 46);
-        }
+      for (let y = 0; y < 256; y += 32) {
+        ctx.fillStyle = 'rgba(20, 10, 8, 0.35)';
+        ctx.fillRect(0, y, 256, 2);
       }
-      // Ground shopfront arcades
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(0, 194, 256, 62);
-    }, 2, 1);
+      for (let x = 0; x < 256; x += 64) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.14)';
+        ctx.fillRect(x, 0, 6, 256);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+        ctx.fillRect(x + 6, 0, 2, 256);
+      }
+    }, 3, 2);
 
-    for (const t of [rustTex, brickTex, curtainGlassTex, neoTex]) {
+    for (const t of [rustTex, brickTex, curtainGlassTex, copperTex]) {
       if (t) this.textures.push(t);
     }
 
@@ -244,15 +243,17 @@ export class OstravaLandmarksManager {
       roughness: 0.84,
       metalness: 0.06,
     });
-    this.neoclassicalMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: neoTex,
-      roughness: 0.82,
-      metalness: 0.05,
+    this.copperFacadeMat = new THREE.MeshStandardMaterial({
+      color: 0x8c4a32,
+      map: copperTex,
+      roughness: 0.38,
+      metalness: 0.56,
     });
     this.glassMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       map: curtainGlassTex,
+      emissive: 0x1e3a5f,
+      emissiveIntensity: 0.04,
       roughness: 0.14,
       metalness: 0.35,
       clearcoat: 0.9,
@@ -276,6 +277,12 @@ export class OstravaLandmarksManager {
       emissiveIntensity: 0.25,
       roughness: 0.25,
     });
+    this.beaconRedMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+    });
     this.dpoBlueMat = new THREE.MeshStandardMaterial({
       color: 0x0099b8,
       roughness: 0.4,
@@ -287,11 +294,12 @@ export class OstravaLandmarksManager {
       this.darkSteelMat,
       this.concreteMat,
       this.brickArchMat,
-      this.neoclassicalMat,
+      this.copperFacadeMat,
       this.glassMat,
       this.warmGlowMat,
       this.cyanGlowMat,
       this.boltGlowMat,
+      this.beaconRedMat,
       this.dpoBlueMat
     );
 
@@ -327,12 +335,16 @@ export class OstravaLandmarksManager {
       } else if (anchor.id === 'hlavni_nadrazi') {
         g = this.buildHlavniNadrazi();
       } else {
-        g = this.buildCentrumElektra();
+        g = this.buildNovaRadnice();
       }
       g.name = `landmark-${anchor.id}`;
       g.position.set(placement.x, 0, placement.z);
       g.rotation.y = placement.yaw;
-      this.landmarkGroups.push(g);
+      this.landmarkEntries.push({
+        group: g,
+        isSkyline: anchor.isSkyline ?? false,
+        skylineCullDistance: anchor.skylineCullDistance ?? 720,
+      });
       this.placedFootprints.push({
         cx: placement.x,
         cz: placement.z,
@@ -363,87 +375,108 @@ export class OstravaLandmarksManager {
   }
 
   /**
-   * Dolní Vítkovice + Bolt Tower + Gong Gasometer (strictly within ±26 × ±20 m).
+   * Dolní Vítkovice + Bolt Tower + Gong Gasometer (strictly within ±32 × ±24 m).
    */
   private buildDolniVitkovice(): THREE.Group {
     const g = new THREE.Group();
 
     const rustParts: THREE.BufferGeometry[] = [
-      box(48, 1.2, 36, 0, 0.3, 0),
-      // Blast furnace 1 (with Bolt Tower base)
-      cyl(4.8, 6.2, 34, 14, -10, 17, -6),
-      cyl(3.0, 4.8, 9, 14, -10, 38.5, -6),
+      box(56, 1.2, 42, 0, 0.3, 0),
+      // Blast furnace 1 (supporting Bolt Tower, up to ~48 m)
+      cyl(5.2, 6.8, 38, 14, -10, 19, -6),
+      cyl(3.4, 5.2, 10, 14, -10, 43, -6),
       // Blast furnace 2
-      cyl(4.4, 5.6, 30, 14, 5, 15, -7),
-      cyl(2.8, 4.4, 8, 14, 5, 34, -7),
+      cyl(4.6, 5.8, 34, 14, 7, 17, -7),
+      cyl(3.0, 4.6, 9, 14, 7, 38.5, -7),
       // Cowper hot-blast stoves
-      cyl(2.4, 2.5, 25, 10, 17, 12.5, -8),
-      cyl(2.4, 2.5, 25, 10, 17, 12.5, -1),
+      cyl(2.6, 2.7, 28, 10, 19, 14, -8),
+      cyl(2.6, 2.7, 28, 10, 19, 14, -1),
       // Overhead gas pipeline & inclined skip bridge
-      box(32, 1.8, 2.0, 2, 24, -6.5),
-      box(20, 1.4, 1.6, 9, 18, -1, 0.35),
-      cyl(1.2, 1.2, 23, 8, -2, 16, 2),
+      box(36, 2.0, 2.2, 2, 27, -6.5),
+      box(22, 1.5, 1.8, 10, 20, -1, 0.35),
+      cyl(1.3, 1.3, 25, 8, -2, 18, 2),
     ];
     this.addMerged(g, rustParts, this.rustSteelMat);
 
-    // Gong Gasometer auditorium + Bolt Tower steel lattice frame
+    // Gong Gasometer auditorium + Bolt Tower steel frame (rising to ~76 m)
     const steelParts: THREE.BufferGeometry[] = [
-      cyl(9.8, 9.8, 13.5, 20, -14, 6.75, 9),
-      cyl(7.2, 9.8, 2.8, 20, -14, 14.9, 9),
-      // Bolt Tower external steel tower & cantilever deck
-      box(11, 16, 11, -10, 51, -6),
-      box(15, 1.2, 15, -10, 42.5, -6),
-      box(13, 1.0, 13, -10, 59, -6),
+      cyl(10.4, 10.4, 14.0, 20, -15, 7.0, 10),
+      cyl(7.6, 10.4, 3.0, 20, -15, 15.5, 10),
+      // Bolt Tower structural core, decks & pinnacle
+      box(11.6, 22, 11.6, -10, 58, -6),
+      box(16.2, 1.4, 16.2, -10, 48.5, -6),
+      box(14.0, 1.2, 14.0, -10, 68.5, -6),
+      cyl(0.45, 0.9, 7.0, 8, -10, 72.5, -6),
       // Blast furnace cooling rings
-      cyl(6.4, 6.4, 0.7, 14, -10, 12, -6),
-      cyl(5.6, 5.6, 0.7, 14, -10, 22, -6),
-      cyl(5.8, 5.8, 0.7, 14, 5, 12, -7),
+      cyl(6.9, 6.9, 0.8, 14, -10, 14, -6),
+      cyl(6.0, 6.0, 0.8, 14, -10, 26, -6),
+      cyl(6.0, 6.0, 0.8, 14, 7, 14, -7),
     ];
     this.addMerged(g, steelParts, this.darkSteelMat);
 
-    // Bolt Tower illuminated helical glass crown + Gong glowing base ring
+    // Bolt Tower helical glass crown + Gong glowing base ring (subtle night uplight)
     const boltParts: THREE.BufferGeometry[] = [
-      cyl(5.8, 4.8, 11.5, 16, -10, 50, -6),
-      box(10.5, 2.0, 10.5, -10, 60.5, -6, 0.45),
-      cyl(10.1, 10.1, 1.0, 20, -14, 2.1, 9),
+      cyl(6.4, 5.2, 15.0, 16, -10, 57, -6),
+      box(11.2, 2.4, 11.2, -10, 69.8, -6, 0.45),
+      cyl(10.7, 10.7, 1.1, 20, -15, 2.2, 10),
     ];
     this.addMerged(g, boltParts, this.boltGlowMat, false);
+
+    this.addMerged(
+      g,
+      [
+        cyl(0.55, 0.55, 1.0, 8, -10, 76.2, -6),
+        cyl(0.45, 0.45, 0.8, 8, 7, 43.4, -7),
+      ],
+      this.beaconRedMat,
+      false
+    );
 
     return g;
   }
 
   /**
-   * Forum Nová Karolina + Twin Historic Brick Trojhalí Halls (strictly within ±24 × ±18 m).
+   * Forum Nová Karolina (copper-clad + glazed block) + Twin Brick Trojhalí Halls (within ±34 × ±24 m).
    */
   private buildKarolinaTrojhali(): THREE.Group {
     const g = new THREE.Group();
 
-    // Forum Nová Karolina (East side: x in [0..22], z in [-12..12])
+    // Forum Nová Karolina main architectural volume (East/South-East: x in [-4..30], z in [-18..18])
     this.addMerged(
       g,
       [
-        box(22, 17, 22, 11, 8.2, 0),
-        box(12, 20, 14, 16, 9.7, 2, 0.2),
-        box(14, 0.9, 5, 10, 4.4, 12.5), // main entrance canopy
+        box(32, 18, 30, 13, 8.8, 0),
+        box(18, 22, 18, 18, 10.8, 3, 0.14),
+        box(18, 1.0, 6, 12, 4.6, 17.5), // main entrance canopy
+      ],
+      this.copperFacadeMat
+    );
+    // Dark concrete plinth & cornice band
+    this.addMerged(
+      g,
+      [
+        box(32.8, 1.4, 30.8, 13, 18.2, 0),
+        box(32.4, 2.2, 30.4, 13, 0.9, 0),
       ],
       this.concreteMat
     );
+    // Large modern glazed curtain wall sections
     this.addMerged(
       g,
       [
-        box(22.3, 12.5, 20, 11, 9.2, 0),
-        box(12.3, 14, 12, 16, 10.8, 2, 0.2),
+        box(32.4, 12.2, 24, 13, 9.6, 0),
+        box(18.4, 14.5, 14, 18, 11.4, 3, 0.14),
       ],
       this.glassMat,
       false
     );
 
-    // Twin historic brick Trojhalí halls (West side: x in [-22..-4], z in [-13..13])
+    // Twin historic brick Trojhalí halls (West side: x in [-30..-8], z in [-15..15])
     this.addMerged(
       g,
       [
-        box(18, 10.5, 11, -13, 5.0, -7),
-        box(18, 10.5, 11, -13, 5.0, 7),
+        box(20, 10.5, 12, -19, 5.0, -7.5),
+        box(20, 10.5, 12, -19, 5.0, 7.5),
       ],
       this.brickArchMat
     );
@@ -451,12 +484,12 @@ export class OstravaLandmarksManager {
     this.addMerged(
       g,
       [
-        box(18.6, 2.8, 6.2, -13, 11.2, -9.2, 0, -0.35),
-        box(18.6, 2.8, 6.2, -13, 11.2, -4.8, 0, 0.35),
-        box(18.6, 2.8, 6.2, -13, 11.2, 4.8, 0, -0.35),
-        box(18.6, 2.8, 6.2, -13, 11.2, 9.2, 0, 0.35),
-        box(18.8, 0.6, 1.2, -13, 13.0, -7),
-        box(18.8, 0.6, 1.2, -13, 13.0, 7),
+        box(20.6, 2.8, 6.6, -19, 11.2, -9.8, 0, -0.35),
+        box(20.6, 2.8, 6.6, -19, 11.2, -5.2, 0, 0.35),
+        box(20.6, 2.8, 6.6, -19, 11.2, 5.2, 0, -0.35),
+        box(20.6, 2.8, 6.6, -19, 11.2, 9.8, 0, 0.35),
+        box(20.8, 0.6, 1.2, -19, 13.0, -7.5),
+        box(20.8, 0.6, 1.2, -19, 13.0, 7.5),
       ],
       this.darkSteelMat
     );
@@ -464,8 +497,9 @@ export class OstravaLandmarksManager {
     this.addMerged(
       g,
       [
-        box(16, 1.2, 1.8, -13, 13.3, -7),
-        box(16, 1.2, 1.8, -13, 13.3, 7),
+        box(18, 1.2, 1.8, -19, 13.3, -7.5),
+        box(18, 1.2, 1.8, -19, 13.3, 7.5),
+        box(24, 3.0, 30.6, 13, 2.2, 0),
       ],
       this.warmGlowMat,
       false
@@ -473,8 +507,9 @@ export class OstravaLandmarksManager {
     this.addMerged(
       g,
       [
-        box(20, 0.9, 0.6, 11, 15.8, 11.2),
-        box(0.6, 12, 0.6, 21.2, 7, 11.2),
+        box(26, 0.9, 0.7, 13, 16.5, 15.2),
+        box(0.7, 13, 0.7, 26.8, 7.5, 15.2),
+        box(0.7, 13, 0.7, -1.2, 7.5, 15.2),
       ],
       this.cyanGlowMat,
       false
@@ -485,10 +520,10 @@ export class OstravaLandmarksManager {
       this.textures.push(signTex);
       const signMat = new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false });
       this.materials.push(signMat);
-      const signGeom = new THREE.PlaneGeometry(14, 2.2);
+      const signGeom = new THREE.PlaneGeometry(15, 2.3);
       this.geometries.push(signGeom);
       const signMesh = new THREE.Mesh(signGeom, signMat);
-      signMesh.position.set(11, 14.2, 11.25);
+      signMesh.position.set(13, 14.6, 15.35);
       g.add(signMesh);
     }
 
@@ -496,7 +531,7 @@ export class OstravaLandmarksManager {
   }
 
   /**
-   * Hlavní nádraží Ostrava (strictly within ±25 × ±15 m).
+   * Hlavní nádraží Ostrava (Brusel style hall, cantilevered canopy & clock tower, within ±28 × ±22 m).
    */
   private buildHlavniNadrazi(): THREE.Group {
     const g = new THREE.Group();
@@ -504,9 +539,9 @@ export class OstravaLandmarksManager {
     this.addMerged(
       g,
       [
-        box(42, 13, 14, 0, 6.2, -4),
-        box(9, 19.5, 9, -16, 9.4, -4), // clock tower
-        box(34, 0.85, 8.5, 0, 5.4, 7.2), // forecourt canopy
+        box(46, 13.5, 16, 0, 6.5, -5),
+        box(9.5, 21.5, 9.5, -17, 10.4, -5), // Brussels-style clock/admin tower
+        box(38, 0.9, 10.0, 0, 5.6, 8.2), // iconic cantilevered forecourt canopy
       ],
       this.concreteMat
     );
@@ -514,26 +549,28 @@ export class OstravaLandmarksManager {
     this.addMerged(
       g,
       [
-        cyl(0.32, 0.38, 5.5, 8, -12, 2.6, 10.5),
-        cyl(0.32, 0.38, 5.5, 8, 0, 2.6, 10.5),
-        cyl(0.32, 0.38, 5.5, 8, 12, 2.6, 10.5),
-        box(34.4, 0.45, 8.9, 0, 5.9, 7.2),
+        cyl(0.32, 0.4, 5.6, 8, -14, 2.7, 12.2),
+        cyl(0.32, 0.4, 5.6, 8, 0, 2.7, 12.2),
+        cyl(0.32, 0.4, 5.6, 8, 14, 2.7, 12.2),
+        box(38.6, 0.5, 10.4, 0, 6.1, 8.2),
+        box(46.8, 0.6, 16.6, 0, 13.4, -5),
       ],
       this.dpoBlueMat
     );
 
-    this.addMerged(g, [box(33, 9.5, 14.3, 2.5, 5.6, -4)], this.glassMat, false);
-    this.addMerged(g, [box(30, 3.2, 14.5, 2.5, 2.1, -4)], this.warmGlowMat, false);
+    // Tall glazed departure concourse facade + glowing warm interior concourse
+    this.addMerged(g, [box(36, 10.2, 16.4, 3.0, 6.2, -5)], this.glassMat, false);
+    this.addMerged(g, [box(34, 4.4, 16.7, 3.0, 2.5, -5)], this.warmGlowMat, false);
 
     const signTex = createStationSignTexture('OSTRAVA HLAVNÍ NÁDRAŽÍ');
     if (signTex) {
       this.textures.push(signTex);
       const signMat = new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false });
       this.materials.push(signMat);
-      const signGeom = new THREE.PlaneGeometry(16, 2.6);
+      const signGeom = new THREE.PlaneGeometry(18, 2.8);
       this.geometries.push(signGeom);
       const signMesh = new THREE.Mesh(signGeom, signMat);
-      signMesh.position.set(2.5, 11.8, 3.3);
+      signMesh.position.set(3.0, 12.0, 3.4);
       g.add(signMesh);
     }
 
@@ -542,10 +579,10 @@ export class OstravaLandmarksManager {
       this.textures.push(clockTex);
       const clockMat = new THREE.MeshBasicMaterial({ map: clockTex, toneMapped: false });
       this.materials.push(clockMat);
-      const clockGeom = new THREE.CircleGeometry(1.75, 16);
+      const clockGeom = new THREE.CircleGeometry(1.85, 16);
       this.geometries.push(clockGeom);
       const clockMesh = new THREE.Mesh(clockGeom, clockMat);
-      clockMesh.position.set(-16, 15.8, 0.6);
+      clockMesh.position.set(-17, 17.5, -0.1);
       g.add(clockMesh);
     }
 
@@ -553,58 +590,105 @@ export class OstravaLandmarksManager {
   }
 
   /**
-   * Historic Centrum / Elektra Corner Palace (strictly within ±18 × ±16 m).
+   * Nová radnice Ostrava — Functionalist civic palace + 85 m observation tower with 4 illuminated clocks (within ±26 × ±18 m).
    */
-  private buildCentrumElektra(): THREE.Group {
+  private buildNovaRadnice(): THREE.Group {
     const g = new THREE.Group();
 
+    // Functionalist main wing + stepped slender observation tower shaft
     this.addMerged(
       g,
       [
-        box(26, 15, 14, 2, 7.2, -3),
-        box(14, 16.5, 16, -9, 8.0, 2),
-        cyl(4.2, 4.4, 20, 12, -9, 9.8, 8.5),
+        box(46, 16, 26, 0, 7.8, 0),
+        box(18, 22, 16, 0, 11.0, 0),
+        box(9.6, 56, 9.6, 0, 38.0, 0), // main tower up to y=66
+        box(6.4, 11, 6.4, 0, 72.5, 0), // upper lantern up to y=78
       ],
-      this.neoclassicalMat
+      this.concreteMat
     );
 
+    // Copper-bronze observation gallery, vertical ribs, and spire
     this.addMerged(
       g,
       [
-        box(27, 3.4, 14.8, 2, 16.2, -3),
-        box(14.8, 3.2, 16.8, -9, 17.6, 2),
-        cyl(0.4, 4.4, 5.0, 12, -9, 22.3, 8.5),
+        box(12.2, 1.4, 12.2, 0, 66.5, 0), // main viewing gallery deck
+        box(8.4, 1.0, 8.4, 0, 78.2, 0),
+        cyl(0.22, 1.4, 7.2, 10, 0, 82.0, 0), // spire up to ~85.6 m
       ],
-      this.darkSteelMat
+      this.copperFacadeMat
     );
 
-    // Warm ground-floor historic shopfronts
+    // Vertical glazed stair/elevator strip + gallery windows
     this.addMerged(
       g,
       [
-        box(26.3, 3.2, 14.3, 2, 1.8, -3),
-        box(14.3, 3.2, 16.3, -9, 1.8, 2),
+        box(10.0, 44, 3.2, 0, 42, 0),
+        box(3.2, 44, 10.0, 0, 42, 0),
+        box(7.0, 6.5, 7.0, 0, 72.0, 0),
+        box(46.4, 10.5, 22, 0, 8.5, 0),
+      ],
+      this.glassMat,
+      false
+    );
+
+    // Warm night floodlighting on the tower crown & palace colonnade
+    this.addMerged(
+      g,
+      [
+        box(10.2, 4.2, 10.2, 0, 64.0, 0),
+        box(7.2, 2.6, 7.2, 0, 75.8, 0),
+        box(38, 3.2, 26.5, 0, 2.1, 0),
       ],
       this.warmGlowMat,
       false
     );
+
+    // Red aviation obstruction beacon at spire tip
+    this.addMerged(g, [cyl(0.5, 0.5, 1.0, 8, 0, 85.8, 0)], this.beaconRedMat, false);
+
+    // 4 illuminated tower clock faces (N/S/E/W) so the clock is readable from tracks to the West as well
+    const clockTex = createClockFaceTexture();
+    if (clockTex) {
+      this.textures.push(clockTex);
+      const clockMat = new THREE.MeshBasicMaterial({ map: clockTex, toneMapped: false });
+      this.materials.push(clockMat);
+      const clockGeom = new THREE.CircleGeometry(2.35, 18);
+      this.geometries.push(clockGeom);
+      const sides: readonly { x: number; z: number; ry: number }[] = [
+        { x: 0, z: 4.92, ry: 0 },
+        { x: 0, z: -4.92, ry: Math.PI },
+        { x: 4.92, z: 0, ry: Math.PI * 0.5 },
+        { x: -4.92, z: 0, ry: -Math.PI * 0.5 },
+      ];
+      for (const s of sides) {
+        const cm = new THREE.Mesh(clockGeom, clockMat);
+        cm.position.set(s.x, 58.0, s.z);
+        cm.rotation.y = s.ry;
+        g.add(cm);
+      }
+    }
 
     return g;
   }
 
   setNightFactor(nightFactor: number): void {
     const n = Math.max(0, Math.min(1, nightFactor));
-    this.warmGlowMat.emissiveIntensity = 0.08 + n * 1.75;
+    this.warmGlowMat.emissiveIntensity = 0.08 + n * 1.85;
     this.cyanGlowMat.emissiveIntensity = 0.12 + n * 1.9;
     this.boltGlowMat.emissiveIntensity = 0.2 + n * 2.3;
+    this.beaconRedMat.emissiveIntensity = 0.4 + n * 2.6;
+    this.glassMat.emissiveIntensity = 0.03 + n * 0.32;
   }
 
   updateVisibility(playerPos: Vec2, cullDistance = 720): void {
-    const maxSq = cullDistance * cullDistance;
-    for (const g of this.landmarkGroups) {
-      const dx = g.position.x - playerPos.x;
-      const dz = g.position.z - playerPos.z;
-      g.visible = dx * dx + dz * dz <= maxSq;
+    for (const entry of this.landmarkEntries) {
+      const effectiveDist = entry.isSkyline
+        ? Math.max(cullDistance, entry.skylineCullDistance)
+        : cullDistance;
+      const maxSq = effectiveDist * effectiveDist;
+      const dx = entry.group.position.x - playerPos.x;
+      const dz = entry.group.position.z - playerPos.z;
+      entry.group.visible = dx * dx + dz * dz <= maxSq;
     }
   }
 
@@ -612,7 +696,7 @@ export class OstravaLandmarksManager {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) t.dispose();
-    this.landmarkGroups.length = 0;
+    this.landmarkEntries.length = 0;
     this.group.clear();
   }
 }

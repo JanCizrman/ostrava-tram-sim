@@ -111,7 +111,7 @@ describe('Phase 3 — Slow zones (15 km/h), track hazards, and Ostrava landmarks
     expect(Math.abs(h.lateralOffset)).toBeGreaterThanOrEqual(3.5);
   });
 
-  it('resolves all 4 signature Ostrava landmark anchors beside real stop coordinates', () => {
+  it('resolves all 4 signature Ostrava landmark anchors via WGS84 projection', () => {
     const anchors = resolveLandmarkAnchors([
       { name: 'Dolní Vítkovice', x: 200, z: 1200 },
       { name: 'Karolina', x: 350, z: 250 },
@@ -123,10 +123,9 @@ describe('Phase 3 — Slow zones (15 km/h), track hazards, and Ostrava landmarks
       'dolni_vitkovice',
       'karolina_trojhali',
       'hlavni_nadrazi',
-      'centrum_elektra',
+      'nova_radnice',
     ]);
-    // Ensure landmarks sit offset away from track centerlines (not overlapping stop at x=0)
-    expect(Math.hypot(anchors[0].x - 200, anchors[0].z - 1200)).toBeGreaterThan(40);
-    expect(Math.hypot(anchors[2].x - -240, anchors[2].z - -1500)).toBeGreaterThan(40);
+    expect(anchors.find((a) => a.id === 'nova_radnice')?.isSkyline).toBe(true);
+    expect(anchors.find((a) => a.id === 'dolni_vitkovice')?.isSkyline).toBe(true);
   });
 });

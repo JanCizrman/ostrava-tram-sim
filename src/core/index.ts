@@ -11,6 +11,20 @@ export const OSTRAVA_ORIGIN: GeoOrigin = {
 };
 
 export const CHUNK_SIZE_METERS = 512;
+export const EARTH_RADIUS_M = 6_378_137.0;
+
+/**
+ * Converts WGS84 coordinates (lat, lon) into local metric XZ coordinates
+ * around Ostrava Náměstí Republiky (+X = East, -Z = North), matching tools/fetch_ostrava_osm.py.
+ */
+export function wgs84ToLocal(lat: number, lon: number): { x: number; z: number } {
+  const lat0Rad = (OSTRAVA_ORIGIN.lat * Math.PI) / 180;
+  const dLatRad = ((lat - OSTRAVA_ORIGIN.lat) * Math.PI) / 180;
+  const dLonRad = ((lon - OSTRAVA_ORIGIN.lon) * Math.PI) / 180;
+  const x = Math.round(EARTH_RADIUS_M * dLonRad * Math.cos(lat0Rad) * 1000) / 1000 || 0;
+  const z = Math.round(-EARTH_RADIUS_M * dLatRad * 1000) / 1000 || 0;
+  return { x, z };
+}
 
 export * from './trackGraph.ts';
 export * from './tramPhysics.ts';
@@ -25,6 +39,7 @@ export * from './graphicsPresets.ts';
 export * from './keybindings.ts';
 export * from './articulatedKinematics.ts';
 export * from './pedestrians.ts';
+export * from './interiorPassengers.ts';
 export * from './tramProfiles.ts';
 export * from './platformSpawn.ts';
 export * from './saveManager.ts';

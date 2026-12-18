@@ -72,7 +72,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     nearDetailDistance: 85,
     aiCullDistance: 130,
     landmarkCullDistance: 500,
-    cameraFar: 750,
+    cameraFar: 1050,
   },
   medium: {
     id: 'medium',
@@ -103,7 +103,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     nearDetailDistance: 125,
     aiCullDistance: 185,
     landmarkCullDistance: 720,
-    cameraFar: 1000,
+    cameraFar: 1600,
   },
   high: {
     id: 'high',
@@ -134,7 +134,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetId, GraphicsPresetConfig> = 
     nearDetailDistance: 180,
     aiCullDistance: 260,
     landmarkCullDistance: 950,
-    cameraFar: 1350,
+    cameraFar: 1900,
   },
 };
 

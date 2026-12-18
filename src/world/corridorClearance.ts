@@ -54,10 +54,10 @@ export const LANDMARK_FOOTPRINTS: Record<
   OstravaLandmarkId,
   { readonly halfWidth: number; readonly halfDepth: number }
 > = {
-  dolni_vitkovice: { halfWidth: 26, halfDepth: 20 },
-  karolina_trojhali: { halfWidth: 24, halfDepth: 18 },
-  hlavni_nadrazi: { halfWidth: 25, halfDepth: 15 },
-  centrum_elektra: { halfWidth: 18, halfDepth: 16 },
+  dolni_vitkovice: { halfWidth: 32, halfDepth: 24 },
+  karolina_trojhali: { halfWidth: 34, halfDepth: 24 },
+  hlavni_nadrazi: { halfWidth: 28, halfDepth: 22 },
+  nova_radnice: { halfWidth: 26, halfDepth: 18 },
 };
 
 /**
@@ -478,20 +478,29 @@ export function isBuildingPolygonClearOfCorridors(
     if (z > maxZ) maxZ = z;
   }
 
-  // 1. Landmarks
+  // 1. Landmarks (suppress any generic OSM building overlapping or inside a landmark OBB)
   for (const lm of landmarkFootprints) {
     const r = Math.hypot(lm.halfWidth, lm.halfDepth) + 2;
     if (maxX < lm.cx - r || minX > lm.cx + r || maxZ < lm.cz - r || minZ > lm.cz + r) {
       continue;
     }
+    let sumX = 0;
+    let sumZ = 0;
     for (let i = 0; i < polygon.length; i++) {
       const [ax, az] = polygon[i];
       const [bx, bz] = polygon[(i + 1) % polygon.length];
+      sumX += ax;
+      sumZ += az;
+      if (pointInObb2D(ax, az, lm)) {
+        return false;
+      }
       if (distanceSegmentToObb2D(ax, az, bx, bz, lm) < 1.5) {
         return false;
       }
     }
-    if (pointInPolygon2D(lm.cx, lm.cz, polygon)) {
+    const centroidX = sumX / polygon.length;
+    const centroidZ = sumZ / polygon.length;
+    if (pointInObb2D(centroidX, centroidZ, lm) || pointInPolygon2D(lm.cx, lm.cz, polygon)) {
       return false;
     }
   }

@@ -330,15 +330,16 @@ export class TramInterior {
     this.buildSalonDetails(frontSection, true, salonMat, signGeom, signMat);
     this.buildSalonDetails(rearSection, false, salonMat, signGeom, signMat);
 
-    // 5) Sliding cab door at local z = 3.55 (v = 9.8)
+    // 5) Clear tinted sliding cab door at local z = 3.55 (v = 9.8)
     const doorMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.35,
-      metalness: 0.3,
+      color: 0x1e293b,
+      roughness: 0.15,
+      metalness: 0.2,
       transparent: true,
-      opacity: 0.84,
+      opacity: 0.24,
+      depthWrite: false,
     });
-    const doorGeom = new THREE.BoxGeometry(0.9, 1.88, 0.04);
+    const doorGeom = new THREE.BoxGeometry(0.96, 1.88, 0.03);
     this.cabDoorMesh = new THREE.Mesh(doorGeom, doorMat);
     this.cabDoorMesh.position.set(0, 1.56, 3.55);
     frontSection.add(this.cabDoorMesh);
@@ -507,12 +508,12 @@ export class TramInterior {
       }
     }
 
-    // Cab partition frame in front section at z = 3.6 (#1e293b)
+    // Slim cab partition frame in front section at z = 3.6 (#1e293b)
     if (isFront) {
       parts.push(
-        makeColoredBox(0.72, 2.0, 0.08, -0.84, 1.6, 3.6, 0x1e293b),
-        makeColoredBox(0.72, 2.0, 0.08, 0.84, 1.6, 3.6, 0x1e293b),
-        makeColoredBox(0.96, 0.42, 0.08, 0, 2.48, 3.6, 0x1e293b)
+        makeColoredBox(0.46, 2.08, 0.06, -0.94, 1.63, 3.6, 0x1e293b),
+        makeColoredBox(0.46, 2.08, 0.06, 0.94, 1.63, 3.6, 0x1e293b),
+        makeColoredBox(1.42, 0.28, 0.06, 0, 2.58, 3.6, 0x1e293b)
       );
     }
 
@@ -522,9 +523,9 @@ export class TramInterior {
     this.detailObjects.push(mergedMesh);
     this.disposables.push(mergedGeom);
 
-    // Interior next-stop display hanging from ceiling
+    // Interior next-stop display hanging cleanly below ceiling
     const sign = new THREE.Mesh(signGeom, signMat);
-    sign.position.set(0, 2.52, isFront ? 3.25 : 4.2);
+    sign.position.set(0, 2.56, isFront ? 3.25 : 4.2);
     sign.rotation.y = Math.PI;
     section.add(sign);
     this.detailObjects.push(sign);

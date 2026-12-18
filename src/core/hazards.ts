@@ -395,7 +395,7 @@ export type OstravaLandmarkId =
   | 'dolni_vitkovice'
   | 'karolina_trojhali'
   | 'hlavni_nadrazi'
-  | 'centrum_elektra';
+  | 'nova_radnice';
 
 export interface LandmarkAnchor {
   readonly id: OstravaLandmarkId;
@@ -403,64 +403,89 @@ export interface LandmarkAnchor {
   readonly x: number;
   readonly z: number;
   readonly yaw: number;
+  readonly isSkyline?: boolean;
+  readonly skylineCullDistance?: number;
 }
 
-function normStop(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+const LANDMARK_WGS84: Record<
+  OstravaLandmarkId,
+  {
+    readonly label: string;
+    readonly lat: number;
+    readonly lon: number;
+    readonly yaw: number;
+    readonly isSkyline: boolean;
+    readonly skylineCullDistance?: number;
+  }
+> = {
+  hlavni_nadrazi: {
+    label: 'Hlavní nádraží Ostrava',
+    lat: 49.85075,
+    lon: 18.26714,
+    yaw: Math.PI * 0.5,
+    isSkyline: false,
+  },
+  nova_radnice: {
+    label: 'Věž Nové radnice',
+    lat: 49.84249,
+    lon: 18.28731,
+    yaw: 0.0,
+    isSkyline: true,
+    skylineCullDistance: 1500,
+  },
+  karolina_trojhali: {
+    label: 'Forum Nová Karolina & Trojhalí',
+    lat: 49.8306,
+    lon: 18.2862,
+    yaw: 0.12,
+    isSkyline: false,
+  },
+  dolni_vitkovice: {
+    label: 'Dolní Vítkovice & Bolt Tower',
+    lat: 49.8195,
+    lon: 18.2785,
+    yaw: -0.25,
+    isSkyline: true,
+    skylineCullDistance: 1550,
+  },
+};
+
+function projectLandmarkWgs84(lat: number, lon: number): { x: number; z: number } {
+  const originLat = 49.8308;
+  const originLon = 18.2848;
+  const earthRadius = 6_378_137.0;
+  const lat0Rad = (originLat * Math.PI) / 180;
+  const dLatRad = ((lat - originLat) * Math.PI) / 180;
+  const dLonRad = ((lon - originLon) * Math.PI) / 180;
+  return {
+    x: Math.round(earthRadius * dLonRad * Math.cos(lat0Rad) * 1000) / 1000,
+    z: Math.round(-earthRadius * dLatRad * 1000) / 1000,
+  };
 }
 
 /**
- * Resolves world positions for the 4 signature Ostrava landmarks anchored beside real OSM stops.
+ * Resolves world positions for the 4 signature Ostrava landmarks via exact WGS84 -> XZ projection.
  */
-export function resolveLandmarkAnchors(stops: readonly { name: string; x: number; z: number }[]): LandmarkAnchor[] {
-  const findStop = (needles: readonly string[], fallbackX: number, fallbackZ: number): { x: number; z: number } => {
-    for (const needle of needles) {
-      const n = normStop(needle);
-      const exact = stops.find((s) => normStop(s.name) === n);
-      if (exact) return { x: exact.x, z: exact.z };
-      const partial = stops.find((s) => normStop(s.name).includes(n));
-      if (partial) return { x: partial.x, z: partial.z };
-    }
-    return { x: fallbackX, z: fallbackZ };
-  };
-
-  const dov = findStop(['Dolní Vítkovice', 'Vítkovice'], 180, 1180);
-  const kar = findStop(['Karolina', 'Výstaviště'], 320, 210);
-  const hln = findStop(['Hlavní nádraží'], -220, -1480);
-  const cen = findStop(['Elektra', 'Stodolní', 'Náměstí Republiky'], 95, -240);
-
-  return [
-    {
-      id: 'dolni_vitkovice',
-      label: 'Dolní Vítkovice & Bolt Tower',
-      x: dov.x + 88,
-      z: dov.z + 24,
-      yaw: -0.25,
-    },
-    {
-      id: 'karolina_trojhali',
-      label: 'Nová Karolina & Trojhalí',
-      x: kar.x + 76,
-      z: kar.z - 18,
-      yaw: 0.35,
-    },
-    {
-      id: 'hlavni_nadrazi',
-      label: 'Hlavní nádraží Ostrava',
-      x: hln.x - 56,
-      z: hln.z - 42,
-      yaw: 0.15,
-    },
-    {
-      id: 'centrum_elektra',
-      label: 'Centrum / Elektra',
-      x: cen.x + 54,
-      z: cen.z - 28,
-      yaw: 0.0,
-    },
+export function resolveLandmarkAnchors(
+  _stops: readonly { name: string; x: number; z: number }[] = []
+): LandmarkAnchor[] {
+  const ids: readonly OstravaLandmarkId[] = [
+    'dolni_vitkovice',
+    'karolina_trojhali',
+    'hlavni_nadrazi',
+    'nova_radnice',
   ];
+  return ids.map((id) => {
+    const cfg = LANDMARK_WGS84[id];
+    const pos = projectLandmarkWgs84(cfg.lat, cfg.lon);
+    return {
+      id,
+      label: cfg.label,
+      x: pos.x,
+      z: pos.z,
+      yaw: cfg.yaw,
+      isSkyline: cfg.isSkyline,
+      skylineCullDistance: cfg.skylineCullDistance,
+    };
+  });
 }

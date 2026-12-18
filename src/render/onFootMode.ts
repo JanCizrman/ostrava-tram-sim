@@ -279,12 +279,12 @@ export class OnFootModeController {
     const targetCabDoor = nearCabDoor ? 1 : 0;
     this.cabDoorOpen01 += (targetCabDoor - this.cabDoorOpen01) * Math.min(1, dt * 8);
 
-    // Update 3D player character
+    // Update 3D player character (hidden inside narrow salon so head/cap never obstructs camera)
     this.playerModel.setSeated(false);
     this.playerModel.setOutdoorVest(isOutside);
     this.playerModel.setTransform(wPos.x, wPos.y, wPos.z, wPos.yawWorld);
     this.playerModel.animateWalk(this.playerState.speed, dt);
-    this.playerModel.setVisible(this.walkCamera === 'third');
+    this.playerModel.setVisible(this.walkCamera === 'third' && isOutside);
 
     // Update camera
     const cam = this.cameraCtl.camera;

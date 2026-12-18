@@ -989,6 +989,7 @@ export class OstravaSceneManager {
     this.applyAtmosphere(this.atmosphere);
 
     this.tram.updateFromPose(initialPose);
+    this.tram.updateInteriorOccupancy(this.tramState.passengerCount, this.activeTramProfile.capacity, true);
     this.cameraController.update(initialPose);
     this.groundMesh.position.set(
       snapGroundCoordinate(initialPose.joint.x),
@@ -1729,7 +1730,7 @@ export class OstravaSceneManager {
       this.sideMirror.setSuppressed(true);
       this.cameraController.setExternalControl(true);
       this.tram.setCabViewVisibility(false);
-      this.tram.interior.setDetailVisible(false);
+      this.tram.interior.setDetailVisible(true);
       this.photoMode.enter();
     }
   }
@@ -1771,6 +1772,7 @@ export class OstravaSceneManager {
     const camMode = this.cameraController.getMode();
     this.tram.setCabViewVisibility(camMode === 'cab');
     this.tram.interior.setDetailVisible(camMode === 'cab');
+    this.tram.setOnFootProximity(null);
   }
 
   private handleInteractKey(): void {
@@ -2447,15 +2449,28 @@ export class OstravaSceneManager {
         keyBindings: this.keyBindings,
       });
       this.cabDoorOpen01 = footRes.cabDoorOpen01;
+      const ps = this.onFoot.getPlayerState();
+      if (ps.location === 'inside') {
+        const secId = ps.v >= 0 ? 'front' : 'rear';
+        const secZ = ps.v >= 0 ? ps.v - 6.2 : ps.v + 6.2;
+        this.tram.setOnFootProximity(secId, ps.u, secZ);
+      } else {
+        this.tram.setOnFootProximity(null);
+      }
       if (footRes.requestReturnToCab) {
         this.exitOnFoot(true);
       }
     } else if (!this.onFoot.isActive()) {
+      this.tram.setOnFootProximity(null);
       const seat = OnFootModeController.computeCabSeatTransform(pose);
       this.playerModel.setSeated(true);
       this.playerModel.setOutdoorVest(false);
       this.playerModel.setTransform(seat.x, seat.y, seat.z, seat.yaw);
-      this.playerModel.setVisible(this.cameraController.getMode() !== 'cab');
+      const camPos = this.cameraController.camera.position;
+      const distToCabSeat = Math.hypot(camPos.x - seat.x, camPos.y - (seat.y + 1.1), camPos.z - seat.z);
+      this.playerModel.setVisible(
+        this.cameraController.getMode() !== 'cab' && (!this.photoMode.isActive() || distToCabSeat > 3.2)
+      );
     }
 
     if (dt > 0) {
