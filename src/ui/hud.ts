@@ -18,6 +18,7 @@ import {
   type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
+  type RouteScheduleRow,
   type StopCyclePhase,
   type TimeOfDay,
   type UpcomingSpeedLimitInfo,
@@ -98,6 +99,7 @@ export interface HudSnapshot {
   readonly realismMode?: 'standard' | 'simulation';
   readonly dispatchRadio?: DispatchRadioState;
   readonly dispatchEnabled?: boolean;
+  readonly routeScheduleRows?: readonly RouteScheduleRow[];
   readonly dispecerTakeover?: {
     readonly active: boolean;
     readonly earningsCzk: number;
@@ -305,6 +307,45 @@ function ensureHudStyles(): void {
       flex-direction: column;
       gap: 8px;
       border-top: 2.5px solid #2dd4bf;
+    }
+    .tsw-schedule-drawer {
+      display: none;
+      margin-top: 6px;
+      padding: 8px 10px;
+      max-height: 175px;
+      overflow-y: auto;
+      border-top: 2px solid #38bdf8;
+    }
+    .tsw-schedule-drawer.is-open {
+      display: block;
+    }
+    .tsw-schedule-title {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #7dd3fc;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .tsw-schedule-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      padding: 3px 6px;
+      border-radius: 5px;
+      color: #cbd5e1;
+    }
+    .tsw-schedule-row.is-serviced {
+      color: #64748b;
+      text-decoration: line-through;
+    }
+    .tsw-schedule-row.is-current {
+      background: rgba(45, 212, 191, 0.18);
+      color: #5eead4;
+      font-weight: 800;
     }
     .tsw-ois-head {
       display: flex;
@@ -1002,6 +1043,11 @@ export class TramHud {
   private readonly isTouchCapableDevice: boolean;
   private keyBindings: KeyBindingMap = { ...DEFAULT_KEY_BINDINGS };
   private settingsOpen = false;
+  private scheduleOpen = false;
+  private readonly scheduleDrawerEl: HTMLElement;
+  private readonly scheduleListEl: HTMLElement;
+  private readonly scheduleToggleBtn: HTMLButtonElement;
+  private lastScheduleSignature = '';
   private devOverlayVisible = false;
   private cleanCabMode = false;
   private cleanCabToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1045,6 +1091,7 @@ export class TramHud {
                 <span class="tsw-ois-dest" data-role="ois-dest">Dubina</span>
               </div>
               <div class="tsw-ois-head-actions">
+                <button type="button" class="tsw-icon-btn" data-role="schedule-toggle-btn" title="Jízdní řád linky (J)">JŘ [J]</button>
                 <button type="button" class="tsw-icon-btn" data-role="corner-settings-btn" title="Rychlé nastavení (počasí, grafika, navigace)">⚙</button>
                 <button type="button" class="tsw-icon-btn" data-role="menu-btn" title="Hlavní menu / Pauza (Esc)">Menu</button>
               </div>
@@ -1132,6 +1179,14 @@ export class TramHud {
                 <button type="button" class="tsw-chip-btn" data-role="touch-toggle-btn" style="${this.isTouchCapableDevice ? '' : 'display:none;'}">Dotyk</button>
               </div>
             </div>
+          </div>
+
+          <div class="tsw-glass tsw-schedule-drawer" data-role="schedule-drawer">
+            <div class="tsw-schedule-title">
+              <span>Jízdní řád linky</span>
+              <span>[J]</span>
+            </div>
+            <div data-role="schedule-list"></div>
           </div>
         </div>
 
@@ -1258,6 +1313,9 @@ export class TramHud {
 
     this.oisLineNumEl = this.root.querySelector('[data-role="ois-line-num"]')!;
     this.oisDestEl = this.root.querySelector('[data-role="ois-dest"]')!;
+    this.scheduleToggleBtn = this.root.querySelector('[data-role="schedule-toggle-btn"]')!;
+    this.scheduleDrawerEl = this.root.querySelector('[data-role="schedule-drawer"]')!;
+    this.scheduleListEl = this.root.querySelector('[data-role="schedule-list"]')!;
     this.settingsToggleBtn = this.root.querySelector('[data-role="corner-settings-btn"]')!;
     this.menuBtn = this.root.querySelector('[data-role="menu-btn"]')!;
     this.nextStopEl = this.root.querySelector('[data-role="next-stop"]')!;
@@ -1388,6 +1446,7 @@ export class TramHud {
       callbacks.onTouchModeChange?.(this.touchMode);
     });
 
+    this.scheduleToggleBtn.addEventListener('click', () => this.toggleScheduleDrawer());
     this.indDoorsBtn.addEventListener('click', callbacks.onToggleDoors);
     this.indBellBtn.addEventListener('click', callbacks.onRingBell);
     this.indSwitchBtn.addEventListener('click', callbacks.onToggleSwitch);
@@ -1421,6 +1480,17 @@ export class TramHud {
 
     this.setTouchMode(this.isTouchCapableDevice);
     this.setKeyBindings(this.keyBindings);
+  }
+
+  toggleScheduleDrawer(): boolean {
+    this.scheduleOpen = !this.scheduleOpen;
+    this.scheduleDrawerEl.classList.toggle('is-open', this.scheduleOpen);
+    this.scheduleToggleBtn.classList.toggle('is-active', this.scheduleOpen);
+    return this.scheduleOpen;
+  }
+
+  isScheduleDrawerOpen(): boolean {
+    return this.scheduleOpen;
   }
 
   setKeyBindings(bindings: KeyBindingMap): void {
@@ -1792,6 +1862,27 @@ export class TramHud {
 
     if (snapshot.tramDisplayName) {
       this.tramMetaEl.textContent = snapshot.tramDisplayName;
+    }
+
+    if (this.scheduleOpen && snapshot.routeScheduleRows) {
+      const sig = snapshot.routeScheduleRows
+        .map((r) => `${r.stopName}:${r.status}`)
+        .join('|');
+      if (sig !== this.lastScheduleSignature) {
+        this.lastScheduleSignature = sig;
+        this.scheduleListEl.innerHTML = snapshot.routeScheduleRows
+          .map((r) => {
+            const cls =
+              r.status === 'serviced'
+                ? 'tsw-schedule-row is-serviced'
+                : r.status === 'current'
+                  ? 'tsw-schedule-row is-current'
+                  : 'tsw-schedule-row';
+            const badge = r.status === 'serviced' ? '✓' : r.status === 'current' ? '▶' : '•';
+            return `<div class="${cls}"><span>${badge} ${r.stopName}</span></div>`;
+          })
+          .join('');
+      }
     }
 
     // 4. Compact Indicator Row

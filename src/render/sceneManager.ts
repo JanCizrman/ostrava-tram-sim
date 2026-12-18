@@ -2374,6 +2374,9 @@ export class OstravaSceneManager {
     if (ev.code === kb.toggleHud) {
       ev.preventDefault();
       this.hud.toggleCleanCabMode();
+    } else if (ev.code === 'KeyJ') {
+      ev.preventDefault();
+      this.hud.toggleScheduleDrawer();
     } else if (ev.code === kb.toggleCruiseControl) {
       ev.preventDefault();
       this.toggleCruiseControl();
@@ -3077,11 +3080,13 @@ export class OstravaSceneManager {
     this.updateStreetPointLights(pose.joint.x, pose.joint.z, atmPreset.nightFactor);
 
     const visDistSq = activeGfx.chunkVisibilityDistance * activeGfx.chunkVisibilityDistance;
-    const nearDistSq = activeGfx.nearDetailDistance * activeGfx.nearDetailDistance;
+    const effectiveNearDist = Math.min(activeGfx.nearDetailDistance, 260);
+    const nearDistSq = effectiveNearDist * effectiveNearDist;
     const trackDistSq = activeGfx.trackDetailDistance * activeGfx.trackDetailDistance;
     const midDistSq = activeGfx.midDetailDistance * activeGfx.midDetailDistance;
 
     void this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    const isNightGlowActive = atmPreset.nightFactor > 0.08;
     for (const chunkGrp of this.chunkGroups.values()) {
       const center = chunkGrp.userData.chunkCenter as Vec2 | undefined;
       if (!center) continue;
@@ -3098,7 +3103,9 @@ export class OstravaSceneManager {
       const isMid = aabbDistSq <= midDistSq;
       const isOuterTrackOrRoad = aabbDistSq > 64 * 64;
       for (const child of chunkGrp.children) {
-        if (child.userData.trackDetail) {
+        if (child.userData.nightOnly) {
+          child.visible = isNightGlowActive && isNear;
+        } else if (child.userData.trackDetail) {
           child.visible = isTrackNear;
         } else if (child.userData.nearDetail) {
           child.visible = isNear;
@@ -3299,6 +3306,7 @@ export class OstravaSceneManager {
       formattedDeviation: tt.formattedDeviation,
       nextScheduledStopName: tt.nextScheduledStopName,
       nextScheduledStopDistanceMeters: tt.nextScheduledStopDistanceMeters,
+      routeScheduleRows: this.timetable.getRouteScheduleRows(),
       stopCycleMessage: tt.stopCycleMessage,
       stopName,
       stopDistanceMeters: nearest?.distanceMeters ?? null,

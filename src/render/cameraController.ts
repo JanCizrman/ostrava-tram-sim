@@ -238,11 +238,11 @@ export class TramCameraController {
     this.railJointAccum += Math.abs(speedMs) * dt;
     const jointPulse =
       Math.abs(speedMs) > 0.5
-        ? Math.sin((this.railJointAccum / 12.5) * Math.PI * 2) * 0.004 * Math.min(1, Math.abs(speedMs) / 8)
+        ? Math.sin((this.railJointAccum / 11.2) * Math.PI * 2) * 0.0055 * Math.min(1, Math.abs(speedMs) / 8)
         : 0;
     const switchJolt =
       inSwitch && Math.abs(speedMs) > 0.6
-        ? Math.sin(this.railJointAccum * 5.5) * 0.014
+        ? Math.sin(this.railJointAccum * 6.0) * 0.018
         : 0;
     const targetPitch = Math.max(-0.025, Math.min(0.025, -accelMs2 * 0.009));
     const headingDiff = Math.atan2(

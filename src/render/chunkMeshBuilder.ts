@@ -288,6 +288,14 @@ const sharedMaterials = {
     emissiveIntensity: 0.15,
     roughness: 0.22,
   }),
+  streetLampPool: new THREE.MeshBasicMaterial({
+    color: 0xffd27d,
+    map: texLib.contactShadow,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
   treeTrunk: new THREE.MeshStandardMaterial({
     color: 0x624938,
     map: texLib.treeBark.map,
@@ -458,8 +466,9 @@ export function setChunkAtmosphere(
   const s = Math.max(0, Math.min(1, snowCover));
 
   facadeNightUniform.value = n;
-  sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 2.6;
-  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.45;
+  sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 2.9;
+  sharedMaterials.streetLampPool.opacity = n * 0.24;
+  sharedMaterials.shelterGlass.emissiveIntensity = n * 0.72;
   sharedMaterials.buildingWalls.emissiveIntensity = n * 1.35;
   sharedMaterials.buildingPanelak.emissiveIntensity = n * 1.35;
   sharedMaterials.buildingModern.emissiveIntensity = n * 1.35;
@@ -2306,11 +2315,18 @@ function buildStreetLampMeshes(
     lamps.length
   );
   const bulbs = new THREE.InstancedMesh(bulbGeom, sharedMaterials.streetLampBulb, lamps.length);
+  const poolGeom = new THREE.PlaneGeometry(11.5, 11.5);
+  poolGeom.rotateX(-Math.PI * 0.5);
+  const pools = new THREE.InstancedMesh(poolGeom, sharedMaterials.streetLampPool, lamps.length);
   polesAndArms.castShadow = true;
   polesAndArms.name = 'chunk-streetlamp-masts';
   polesAndArms.userData.nearDetail = true;
   bulbs.name = 'chunk-streetlamp-bulbs';
   bulbs.userData.nearDetail = true;
+  pools.name = 'chunk-streetlamp-pools';
+  pools.userData.nearDetail = true;
+  pools.userData.nightOnly = true;
+  pools.renderOrder = -5;
 
   const dummy = new THREE.Object3D();
   lamps.forEach((lamp, i) => {
@@ -2325,11 +2341,17 @@ function buildStreetLampMeshes(
     dummy.position.set(lamp.x + sinA * 1.1, 5.98, lamp.z + cosA * 1.1);
     dummy.updateMatrix();
     bulbs.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(lamp.x + sinA * 1.6, Y_ROAD_ASPHALT + 0.025, lamp.z + cosA * 1.6);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    pools.setMatrixAt(i, dummy.matrix);
   });
 
   finalizeInstancedMesh(polesAndArms, true, 16);
   finalizeInstancedMesh(bulbs, true, 16);
-  group.add(polesAndArms, bulbs);
+  finalizeInstancedMesh(pools, true, 16);
+  group.add(polesAndArms, bulbs, pools);
 }
 
 function buildStreetDetailsMeshes(

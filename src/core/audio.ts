@@ -1315,7 +1315,7 @@ export class TramAudioEngine {
       // Rail joint & switch clacking
       if (absSpeed > 0.35 && params.dt > 0) {
         this.wheelDistAccum += absSpeed * Math.min(0.1, params.dt);
-        const intervalMeters = params.inSwitchZone ? 4.2 : 12.5;
+        const intervalMeters = params.inSwitchZone ? 3.8 : 11.2;
         if (this.wheelDistAccum >= intervalMeters) {
           this.wheelDistAccum %= intervalMeters;
           this.triggerWheelClack(params.inSwitchZone, absSpeed);

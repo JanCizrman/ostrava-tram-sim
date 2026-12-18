@@ -113,6 +113,11 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Normalizace a cachovaný `InstancedMesh` loader (`src/core/vehicleModelsMath.ts`, `src/render/vehicleModels.ts`, `src/render/aiTrafficVisuals.ts`, `src/render/chunkMeshBuilder.ts`):** Jednotné usazení kol na `y = 0` a orientace předku do `+Z`, rozdělení do vrstev `paint` (per-instance středoevropská paleta a české nátěry Policie ČR / ZZS 155), `glass` a `trim` (`colormap.png`) pro jedoucí i zaparkovaná auta, při zachování procedurálního autobusu DPO, dynamických předních/brzdových světel, blinkrů i majáků IZS a ochrany sdílených geometrií v `disposeChunkGroup`.
   - **QA URL teleport & vydání (`src/render/qaApi.ts`, `src/render/sceneManager.ts`, `tests/vehicleModels.test.ts`):** Přidána podpora `?qa=1&stop=<název_nebo_index>` pro přímý start na zvolené zastávce; ověřeno v `/browser` na 3 zastávkách (`Hlavní nádraží`, `Náměstí Republiky`, `Mírové náměstí`) s `0 console.error`, `0 HTTP 404`, `41–68 FPS` a Draw Calls `227–344 / 400 (OK)`. Přestavěna desktop aplikace (`npm run release:desktop`).
 
+- **Milník 23 (Noční atmosféra 2.0, rozbalovací Jízdní řád `J`, kolejové styky & optimalizace Draw Calls):**
+  - **Optimalizace Draw Calls (`src/render/sceneManager.ts`):** Omezení `nearDetail` do `260 m` a `nightOnly` culling nočních světelných vrstev ve dne snížilo Draw Calls v centru na `326–328 / 400` ve dne a `166–251 / 400` v noci.
+  - **Noční a podvečerní atmosféra (`src/render/chunkMeshBuilder.ts`):** Teplé `AdditiveBlending` světelné louže pod pouličními lampami a výraznější podsvícení zastávkových přístřešků (nulová zátěž ve dne).
+  - **Rozbalovací Jízdní řád linky (`J`) & kolejové styky (`src/core/timetable.ts`, `src/ui/hud.ts`, `src/core/audio.ts`, `src/render/cameraController.ts`, `tests/milestone23.test.ts`):** Tlačítko `JŘ [J]` v OIS panelu i klávesa `J` otevírá deduplikovaný seznam zastávek aktuální linky (omezující výšku nad boční zrcátko); výraznější rytmus kolejových styků a houpání kabiny na výhybkách.
+
 ## Dev/QA API (`window.__tramQA`)
 
 Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.

@@ -23,6 +23,12 @@ export interface ScheduledStop {
   readonly targetArrivalSec: number;
 }
 
+export interface RouteScheduleRow {
+  readonly stopName: string;
+  readonly targetArrivalSec: number;
+  readonly status: 'serviced' | 'current' | 'upcoming';
+}
+
 export interface DoorToggleResult {
   readonly ok: boolean;
   readonly event:
@@ -611,6 +617,24 @@ export class ShiftTimetable {
       lastViolationText: null,
       stopCycleMessage: 'Volná trať DPO Ostrava',
     };
+  }
+
+  getRouteScheduleRows(): RouteScheduleRow[] {
+    const nextName = this.lastSnapshot?.nextScheduledStopName ?? this.activeStop?.name ?? null;
+    const rows: RouteScheduleRow[] = [];
+    const seen = new Set<string>();
+    for (const s of this.scheduledStops) {
+      if (seen.has(s.name)) continue;
+      seen.add(s.name);
+      if (this.servicedStopNames.has(s.name)) {
+        rows.push({ stopName: s.name, targetArrivalSec: s.targetArrivalSec, status: 'serviced' });
+      } else if (nextName && s.name === nextName) {
+        rows.push({ stopName: s.name, targetArrivalSec: s.targetArrivalSec, status: 'current' });
+      } else {
+        rows.push({ stopName: s.name, targetArrivalSec: s.targetArrivalSec, status: 'upcoming' });
+      }
+    }
+    return rows;
   }
 
   awardBonusPoints(points: number): void {
