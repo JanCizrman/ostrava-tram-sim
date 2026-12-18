@@ -35,13 +35,36 @@ import {
   loadCachedPbrTextureSet,
   setPbrTexturesAnisotropy,
 } from './pbrTextures.ts';
+import {
+  applyBuildingFacadeShader,
+  type BuildingFacadeStyle,
+} from './buildingFacadeShader.ts';
+import {
+  appendBuildingArchitecture,
+  applyBuildingMicroInset,
+  classifyBuildingStyle,
+  computeBuildingMicroInset,
+  createBuildingStyleBuffers,
+  pickBuildingColor,
+  pickRoofColor,
+  polygonSignedArea,
+  type BuildingStyleBuffers,
+} from './buildingGeometry.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import {
+  applyTreeCrownShader,
+  createShrubGeometry,
+  createTreeCrownGeometry,
+  createTreeTrunkGeometry,
+} from './vegetationGeometry.ts';
+import { distanceSegmentToObb2D } from '../world/corridorClearance.ts';
 
 const TRACK_GAUGE = 1.435;
 const HALF_GAUGE = TRACK_GAUGE * 0.5;
 const SLEEPER_SPACING = 0.68;
 
 const texLib = getSharedTextureLibrary();
+const facadeNightUniform = { value: 0.0 };
 
 // Shared materials per renderer lifetime so chunk unload never breaks other chunks
 const sharedMaterials = {
@@ -133,54 +156,54 @@ const sharedMaterials = {
     side: THREE.DoubleSide,
   }),
   buildingWalls: new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xe8e2da,
     vertexColors: true,
     map: texLib.facadeHistoric.map,
     normalMap: texLib.facadeHistoric.normalMap,
-    normalScale: new THREE.Vector2(0.8, 0.8),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: texLib.facadeHistoric.roughnessMap,
-    roughness: 0.84,
-    metalness: 0.08,
+    roughness: 0.86,
+    metalness: 0.06,
     emissive: 0xffe4a0,
     emissiveMap: texLib.facadeHistoric.emissiveMap ?? null,
     emissiveIntensity: 0.0,
   }),
   buildingPanelak: new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xe0e2e6,
     vertexColors: true,
     map: texLib.facadePanelak.map,
     normalMap: texLib.facadePanelak.normalMap,
     normalScale: new THREE.Vector2(0.45, 0.45),
     roughnessMap: texLib.facadePanelak.roughnessMap,
-    roughness: 0.86,
-    metalness: 0.06,
+    roughness: 0.88,
+    metalness: 0.05,
     emissive: 0xffe4a0,
     emissiveMap: texLib.facadePanelak.emissiveMap ?? null,
     emissiveIntensity: 0.0,
   }),
   buildingModern: new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
+    color: 0xe8ecf0,
     vertexColors: true,
     map: texLib.facadeModern.map,
     normalMap: texLib.facadeModern.normalMap,
-    normalScale: new THREE.Vector2(0.7, 0.7),
+    normalScale: new THREE.Vector2(0.55, 0.55),
     roughnessMap: texLib.facadeModern.roughnessMap,
-    roughness: 0.28,
-    metalness: 0.35,
-    clearcoat: 0.75,
+    roughness: 0.56,
+    metalness: 0.16,
+    clearcoat: 0.22,
     emissive: 0xffe4a0,
     emissiveMap: texLib.facadeModern.emissiveMap ?? null,
     emissiveIntensity: 0.0,
   }),
   buildingIndustrial: new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xe8dcd6,
     vertexColors: true,
     map: texLib.facadeIndustrial.map,
     normalMap: texLib.facadeIndustrial.normalMap,
-    normalScale: new THREE.Vector2(0.9, 0.9),
+    normalScale: new THREE.Vector2(0.85, 0.85),
     roughnessMap: texLib.facadeIndustrial.roughnessMap,
     roughness: 0.88,
-    metalness: 0.14,
+    metalness: 0.1,
     emissive: 0xffe4a0,
     emissiveMap: texLib.facadeIndustrial.emissiveMap ?? null,
     emissiveIntensity: 0.0,
@@ -265,12 +288,20 @@ const sharedMaterials = {
     roughness: 0.22,
   }),
   treeTrunk: new THREE.MeshStandardMaterial({
-    color: 0x5c4433,
+    color: 0x624938,
+    map: texLib.treeBark.map,
+    normalMap: texLib.treeBark.normalMap,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughnessMap: texLib.treeBark.roughnessMap,
     roughness: 0.94,
     metalness: 0.02,
   }),
   treeCrown: new THREE.MeshStandardMaterial({
-    color: 0x4d7c3f,
+    color: 0x5c8a47,
+    map: texLib.treeFoliage.map,
+    normalMap: texLib.treeFoliage.normalMap,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: texLib.treeFoliage.roughnessMap,
     roughness: 0.88,
     metalness: 0.02,
   }),
@@ -293,6 +324,12 @@ const sharedMaterials = {
     roughness: 0.35,
   }),
 };
+
+applyBuildingFacadeShader(sharedMaterials.buildingWalls, 'historic', facadeNightUniform);
+applyBuildingFacadeShader(sharedMaterials.buildingPanelak, 'panelak', facadeNightUniform);
+applyBuildingFacadeShader(sharedMaterials.buildingModern, 'modern', facadeNightUniform);
+applyBuildingFacadeShader(sharedMaterials.buildingIndustrial, 'industrial', facadeNightUniform);
+applyTreeCrownShader(sharedMaterials.treeCrown);
 
 export function setChunkNightFactor(factor: number): void {
   setChunkAtmosphere(factor, 0, 0);
@@ -379,14 +416,16 @@ export async function initRealPbrMaterials(maxAnisotropy = 8): Promise<void> {
     plaster.roughnessMap.repeat.set(2.0, 2.0);
     sharedMaterials.buildingWalls.map = plaster.map;
     sharedMaterials.buildingWalls.normalMap = plaster.normalMap;
-    sharedMaterials.buildingWalls.normalScale.set(0.7, 0.7);
+    sharedMaterials.buildingWalls.normalScale.set(0.65, 0.65);
     sharedMaterials.buildingWalls.roughnessMap = plaster.roughnessMap;
+    sharedMaterials.buildingWalls.color.setHex(0xe8e2da);
     sharedMaterials.buildingWalls.needsUpdate = true;
 
     sharedMaterials.buildingPanelak.map = plaster.map;
     sharedMaterials.buildingPanelak.normalMap = plaster.normalMap;
-    sharedMaterials.buildingPanelak.normalScale.set(0.55, 0.55);
+    sharedMaterials.buildingPanelak.normalScale.set(0.5, 0.5);
     sharedMaterials.buildingPanelak.roughnessMap = plaster.roughnessMap;
+    sharedMaterials.buildingPanelak.color.setHex(0xe0e2e6);
     sharedMaterials.buildingPanelak.needsUpdate = true;
   }
 
@@ -396,9 +435,9 @@ export async function initRealPbrMaterials(maxAnisotropy = 8): Promise<void> {
     brick.roughnessMap.repeat.set(3.0, 3.0);
     sharedMaterials.buildingIndustrial.map = brick.map;
     sharedMaterials.buildingIndustrial.normalMap = brick.normalMap;
-    sharedMaterials.buildingIndustrial.normalScale.set(0.95, 0.95);
+    sharedMaterials.buildingIndustrial.normalScale.set(0.85, 0.85);
     sharedMaterials.buildingIndustrial.roughnessMap = brick.roughnessMap;
-    sharedMaterials.buildingIndustrial.color.setHex(0xf4ebe6);
+    sharedMaterials.buildingIndustrial.color.setHex(0xe8dcd6);
     sharedMaterials.buildingIndustrial.needsUpdate = true;
   }
 }
@@ -412,6 +451,7 @@ export function setChunkAtmosphere(
   const w = Math.max(0, Math.min(1, wetness));
   const s = Math.max(0, Math.min(1, snowCover));
 
+  facadeNightUniform.value = n;
   sharedMaterials.streetLampBulb.emissiveIntensity = 0.1 + n * 2.6;
   sharedMaterials.shelterGlass.emissiveIntensity = n * 0.45;
   sharedMaterials.buildingWalls.emissiveIntensity = n * 1.35;
@@ -439,7 +479,7 @@ export function setChunkAtmosphere(
   sharedMaterials.ballast.color.setHex(s > 0.5 ? 0xdbe5ef : 0xffffff);
   sharedMaterials.roadSidewalk.color.setHex(s > 0.5 ? 0xf1f5f9 : 0xe5e7eb);
   sharedMaterials.platform.color.setHex(s > 0.5 ? 0xf1f5f9 : 0xe5e7eb);
-  sharedMaterials.treeCrown.color.setHex(s > 0.5 ? 0xcfdce8 : 0x4d7c3f);
+  sharedMaterials.treeCrown.color.setHex(s > 0.5 ? 0xd0dde8 : 0x5c8a47);
 }
 
 export interface RibbonSpec {
@@ -1379,53 +1419,6 @@ function buildRoadMesh(
   addLayer(markingPos, markingNorm, sharedMaterials.laneMarking, 'chunk-road-markings', SURFACE_RENDER_ORDER.ROAD_MARKINGS, undefined, true);
 }
 
-function pickBuildingColor(building: OsmBuilding): THREE.Color {
-  const btype = building.buildingType;
-  const h = building.heightMeters;
-  if (h < 6) {
-    return new THREE.Color().setHSL(0.08, 0.1, 0.48 + (building.id % 3) * 0.03);
-  }
-  if (btype === 'industrial' || btype === 'warehouse' || btype === 'manufacture') {
-    return new THREE.Color().setHSL(0.05, 0.22, 0.4 + (building.id % 4) * 0.03);
-  }
-  if (btype === 'commercial' || btype === 'retail' || btype === 'office' || btype === 'mall' || h > 22) {
-    return new THREE.Color().setHSL(0.57, 0.2, 0.62 + (building.id % 3) * 0.04);
-  }
-  if (h > 18) {
-    return new THREE.Color().setHSL(0.08, 0.16, 0.68 + (building.id % 4) * 0.03);
-  }
-  // Historic / urban Ostrava brick, ochre, and panel facades
-  const palette = [0xd8c3aa, 0xcba88b, 0xb89680, 0xd4b698, 0xa8b5c0];
-  return new THREE.Color(palette[building.id % palette.length]);
-}
-
-function polygonSignedArea(points: readonly (readonly [number, number])[]): number {
-  let area = 0;
-  for (let i = 0; i < points.length; i++) {
-    const [x1, z1] = points[i];
-    const [x2, z2] = points[(i + 1) % points.length];
-    area += x1 * z2 - x2 * z1;
-  }
-  return area * 0.5;
-}
-
-type BuildingStyle = 'historic' | 'panelak' | 'modern' | 'industrial';
-
-function classifyBuildingStyle(b: OsmBuilding): BuildingStyle {
-  const t = b.buildingType;
-  const h = b.heightMeters;
-  if (t === 'industrial' || t === 'warehouse' || t === 'manufacture' || t === 'garage') {
-    return 'industrial';
-  }
-  if (t === 'commercial' || t === 'retail' || t === 'office' || t === 'mall' || t === 'hotel') {
-    return 'modern';
-  }
-  if (h >= 16 || t === 'apartments' && (b.id % 3 !== 0)) {
-    return h >= 14 ? 'panelak' : 'historic';
-  }
-  return b.id % 5 === 0 && h > 10 ? 'modern' : 'historic';
-}
-
 function buildBuildingsMesh(
   chunk: OsmChunk,
   allTracks: readonly OsmTrack[],
@@ -1438,26 +1431,32 @@ function buildBuildingsMesh(
     return;
   }
 
-  interface StyleBuffers {
-    pos: number[];
-    norm: number[];
-    col: number[];
-    uv: number[];
-  }
-  const makeBuf = (): StyleBuffers => ({ pos: [], norm: [], col: [], uv: [] });
-  const wallBuffers: Record<BuildingStyle, StyleBuffers> = {
-    historic: makeBuf(),
-    panelak: makeBuf(),
-    modern: makeBuf(),
-    industrial: makeBuf(),
+  const wallBuffers: Record<BuildingFacadeStyle, BuildingStyleBuffers> = {
+    historic: createBuildingStyleBuffers(),
+    panelak: createBuildingStyleBuffers(),
+    modern: createBuildingStyleBuffers(),
+    industrial: createBuildingStyleBuffers(),
   };
-  const roofBuf = makeBuf();
+  const roofBuf = createBuildingStyleBuffers();
+  const acceptedFootprints: {
+    cx: number;
+    cz: number;
+    area: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    inset: number;
+  }[] = [];
 
-  for (const b of chunk.buildings) {
+  // Process taller buildings first so exact duplicate OSM footprints keep the taller structure
+  const sortedBuildings = [...chunk.buildings].sort((a, b) => b.heightMeters - a.heightMeters);
+
+  for (const b of sortedBuildings) {
     if (b.points.length < 3) {
       continue;
     }
-    const ring =
+    const rawRing =
       b.points.length > 3 &&
       Math.hypot(
         b.points[0][0] - b.points[b.points.length - 1][0],
@@ -1466,23 +1465,84 @@ function buildBuildingsMesh(
         ? b.points.slice(0, -1)
         : b.points;
 
-    if (ring.length < 3 || Math.abs(polygonSignedArea(ring)) < 4) {
+    const rawSignedArea = polygonSignedArea(rawRing);
+    if (rawRing.length < 3 || Math.abs(rawSignedArea) < 4) {
       continue;
     }
 
     let centX = 0;
     let centZ = 0;
-    for (const [px, pz] of ring) {
+    for (const [px, pz] of rawRing) {
       centX += px;
       centZ += pz;
     }
-    centX /= ring.length;
-    centZ /= ring.length;
+    centX /= rawRing.length;
+    centZ /= rawRing.length;
     if (!pointBelongsToChunk(centX, centZ, chunk)) {
       continue;
     }
 
-    if (!isBuildingPolygonClearOfCorridors(ring, allTracks, allRoads, platforms, landmarkFootprints)) {
+    if (!isBuildingPolygonClearOfCorridors(rawRing, allTracks, allRoads, platforms, landmarkFootprints)) {
+      continue;
+    }
+
+    const buildingHeight = Math.max(3.6, b.heightMeters);
+    const absArea = Math.abs(rawSignedArea);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const [px, pz] of rawRing) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (pz < minZ) minZ = pz;
+      if (pz > maxZ) maxZ = pz;
+    }
+
+    // Deduplicate identical/near-identical OSM footprints and guarantee >= 1.4 cm separation on touching walls
+    let isExactDuplicate = false;
+    let inset = computeBuildingMicroInset(b.id, buildingHeight);
+    const nearbyInsets: number[] = [];
+    for (const other of acceptedFootprints) {
+      if (
+        maxX < other.minX - 0.5 ||
+        minX > other.maxX + 0.5 ||
+        maxZ < other.minZ - 0.5 ||
+        minZ > other.maxZ + 0.5
+      ) {
+        continue;
+      }
+      const distC = Math.hypot(centX - other.cx, centZ - other.cz);
+      const areaRatio = Math.min(absArea, other.area) / Math.max(absArea, other.area);
+      if (distC < 1.2 && areaRatio > 0.85) {
+        isExactDuplicate = true;
+        break;
+      }
+      nearbyInsets.push(other.inset);
+    }
+    if (isExactDuplicate) {
+      continue;
+    }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      if (!nearbyInsets.some((ni) => Math.abs(ni - inset) < 0.014)) {
+        break;
+      }
+      inset = 0.015 + ((inset - 0.015 + 0.023) % 0.145);
+    }
+    acceptedFootprints.push({
+      cx: centX,
+      cz: centZ,
+      area: absArea,
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      inset,
+    });
+
+    const ring = applyBuildingMicroInset(rawRing, rawSignedArea, b.id, buildingHeight, inset);
+    const signedArea = polygonSignedArea(ring);
+    if (ring.length < 3 || Math.abs(signedArea) < 4) {
       continue;
     }
 
@@ -1494,7 +1554,24 @@ function buildBuildingsMesh(
     shape.closePath();
 
     const style = classifyBuildingStyle(b);
-    const buildingHeight = Math.max(3.4, b.heightMeters);
+    const seed = (((b.id * 2654435761) >>> 0) % 10000) / 10000;
+    const variant = b.id % 2;
+    const baseCol = pickBuildingColor(b, style);
+    const roofColVal = pickRoofColor(b, style);
+    const targetWall = wallBuffers[style];
+
+    const hasPitchedRoof = appendBuildingArchitecture(
+      ring,
+      signedArea,
+      style,
+      buildingHeight,
+      targetWall,
+      roofBuf,
+      baseCol,
+      roofColVal,
+      seed
+    );
+
     const extrudeDepth = buildingHeight + 0.6;
     const geom = new THREE.ExtrudeGeometry(shape, {
       depth: extrudeDepth,
@@ -1508,43 +1585,51 @@ function buildBuildingsMesh(
     const posAttr = nonIdx.getAttribute('position');
     const normAttr = nonIdx.getAttribute('normal');
     if (posAttr && normAttr) {
-      const baseCol = style === 'modern' || style === 'industrial' ? new THREE.Color(0xffffff) : pickBuildingColor(b);
-      const roofColVal =
-        style === 'historic'
-          ? new THREE.Color(0x9a4c3a)
-          : baseCol.clone().multiplyScalar(0.68);
-      const targetWall = wallBuffers[style];
+      for (let i = 0; i + 2 < posAttr.count; i += 3) {
+        const nyAvg = (normAttr.getY(i) + normAttr.getY(i + 1) + normAttr.getY(i + 2)) / 3;
+        // Skip invisible underground bottom caps
+        if (nyAvg < -0.7) {
+          continue;
+        }
+        // Skip flat top cap when replaced by a pitched/hipped roof
+        if (nyAvg > 0.7 && hasPitchedRoof) {
+          continue;
+        }
 
-      for (let i = 0; i < posAttr.count; i++) {
-        const px = posAttr.getX(i);
-        const py = posAttr.getY(i);
-        const pz = posAttr.getZ(i);
-        const nx = normAttr.getX(i);
-        const ny = normAttr.getY(i);
-        const nz = normAttr.getZ(i);
+        for (let k = 0; k < 3; k++) {
+          const idx = i + k;
+          const px = posAttr.getX(idx);
+          const py = posAttr.getY(idx);
+          const pz = posAttr.getZ(idx);
+          const nx = normAttr.getX(idx);
+          const ny = normAttr.getY(idx);
+          const nz = normAttr.getZ(idx);
 
-        if (ny > 0.7) {
-          roofBuf.pos.push(px, py, pz);
-          roofBuf.norm.push(nx, ny, nz);
-          roofBuf.col.push(roofColVal.r, roofColVal.g, roofColVal.b);
-          roofBuf.uv.push(px * 0.12, pz * 0.12);
-        } else {
-          targetWall.pos.push(px, py, pz);
-          targetWall.norm.push(nx, ny, nz);
-          // True metric facade UVs: 1 tile = 12 m wide x 12.8 m tall (3.2 m per floor, never stretched)
-          const horiz = Math.abs(nx) > Math.abs(nz) ? pz : px;
-          targetWall.uv.push(horiz / 12.0, Math.max(0, py) / 12.8);
+          if (ny > 0.7) {
+            roofBuf.pos.push(px, py, pz);
+            roofBuf.norm.push(nx, ny, nz);
+            roofBuf.col.push(roofColVal.r, roofColVal.g, roofColVal.b);
+            roofBuf.uv.push(px * 0.12, pz * 0.12);
+            roofBuf.meta.push(0, seed, variant);
+          } else {
+            targetWall.pos.push(px, py, pz);
+            targetWall.norm.push(nx, ny, nz);
+            // True metric facade UVs: 1 tile = 12 m wide x 12.8 m tall
+            const horiz = Math.abs(nx) > Math.abs(nz) ? pz : px;
+            targetWall.uv.push(horiz / 12.0, Math.max(0, py) / 12.8);
+            targetWall.meta.push(buildingHeight, seed, variant);
 
-          const hFactor = Math.max(0, Math.min(1, py / buildingHeight));
-          const plinthAo = py < 1.3 ? 0.64 + 0.36 * Math.max(0, py / 1.3) : 1.0;
-          const ao = (0.86 + 0.18 * hFactor) * plinthAo;
-          const dirShade = 0.95 + 0.05 * (nx * 0.6 + nz * 0.8);
-          const shade = ao * dirShade;
-          targetWall.col.push(
-            Math.min(1, baseCol.r * shade),
-            Math.min(1, baseCol.g * shade),
-            Math.min(1, baseCol.b * shade)
-          );
+            const hFactor = Math.max(0, Math.min(1, py / buildingHeight));
+            const plinthAo = py < 1.5 ? 0.74 + 0.26 * Math.max(0, py / 1.5) : 1.0;
+            const ao = (0.86 + 0.16 * hFactor) * plinthAo;
+            const dirShade = 0.90 + 0.10 * (nx * 0.6 + nz * 0.8);
+            const shade = ao * dirShade;
+            targetWall.col.push(
+              Math.min(1, baseCol.r * shade),
+              Math.min(1, baseCol.g * shade),
+              Math.min(1, baseCol.b * shade)
+            );
+          }
         }
       }
     }
@@ -1554,7 +1639,7 @@ function buildBuildingsMesh(
     }
   }
 
-  const styleMaterialMap: Record<BuildingStyle, THREE.Material> = {
+  const styleMaterialMap: Record<BuildingFacadeStyle, THREE.Material> = {
     historic: sharedMaterials.buildingWalls,
     panelak: sharedMaterials.buildingPanelak,
     modern: sharedMaterials.buildingModern,
@@ -1569,6 +1654,7 @@ function buildBuildingsMesh(
     mergedWalls.setAttribute('normal', new THREE.Float32BufferAttribute(buf.norm, 3));
     mergedWalls.setAttribute('color', new THREE.Float32BufferAttribute(buf.col, 3));
     mergedWalls.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uv, 2));
+    mergedWalls.setAttribute('aBuildingMeta', new THREE.Float32BufferAttribute(buf.meta, 3));
     mergedWalls.computeBoundingBox();
     mergedWalls.computeBoundingSphere();
 
@@ -1814,7 +1900,12 @@ function buildStopMeshes(
   return platforms;
 }
 
-function isInsideAnyBuilding(x: number, z: number, buildings: readonly OsmBuilding[]): boolean {
+function isInsideAnyBuilding(
+  x: number,
+  z: number,
+  buildings: readonly OsmBuilding[],
+  margin = 1.5
+): boolean {
   for (const b of buildings) {
     const pts = b.points;
     if (pts.length < 3) continue;
@@ -1828,7 +1919,21 @@ function isInsideAnyBuilding(x: number, z: number, buildings: readonly OsmBuildi
       if (pz < minZ) minZ = pz;
       if (pz > maxZ) maxZ = pz;
     }
-    if (x >= minX - 1.5 && x <= maxX + 1.5 && z >= minZ - 1.5 && z <= maxZ + 1.5) {
+    if (x >= minX - margin && x <= maxX + margin && z >= minZ - margin && z <= maxZ + margin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isNearAnyLandmark(
+  x: number,
+  z: number,
+  landmarkFootprints: readonly OrientedRect2D[],
+  margin = 2.0
+): boolean {
+  for (const rect of landmarkFootprints) {
+    if (distanceSegmentToObb2D(x, z, x, z, rect) < margin) {
       return true;
     }
   }
@@ -1840,21 +1945,59 @@ function buildTreeMeshes(
   allTracks: readonly OsmTrack[],
   allRoads: readonly OsmRoad[],
   platforms: readonly PlacedPlatform[],
+  landmarkFootprints: readonly OrientedRect2D[],
   group: THREE.Group,
   treesEnabled: boolean
 ): void {
-  if (!treesEnabled || chunk.roads.length === 0) {
+  if (!treesEnabled) {
     return;
   }
 
-  const trees: { x: number; z: number; scale: number; tint: number }[] = [];
-  const maxTreesPerChunk = 120;
+  interface TreeInstance {
+    x: number;
+    z: number;
+    scale: number;
+    tint: number;
+    archetype: 'broadleaf' | 'columnar';
+  }
+  interface ShrubInstance {
+    x: number;
+    z: number;
+    scale: number;
+    tint: number;
+  }
 
+  const trees: TreeInstance[] = [];
+  const shrubs: ShrubInstance[] = [];
+  const maxTreesPerChunk = 210;
+  const maxShrubsPerChunk = 170;
+
+  const canPlaceVegetation = (
+    px: number,
+    pz: number,
+    minTrackDist: number,
+    minRoadDist: number,
+    buildingMargin: number,
+    minTreeSpacing: number
+  ): boolean => {
+    if (!pointBelongsToChunk(px, pz, chunk)) return false;
+    if (minDistancePointToTracks(px, pz, allTracks) < minTrackDist) return false;
+    if (minRoadClearance(px, pz, allRoads) < minRoadDist) return false;
+    if (!isPoleClearOfPlatforms(px, pz, platforms, 1.8, 2.2)) return false;
+    if (isInsideAnyBuilding(px, pz, chunk.buildings, buildingMargin)) return false;
+    if (isNearAnyLandmark(px, pz, landmarkFootprints, 2.5)) return false;
+    if (minTreeSpacing > 0 && trees.some((tr) => Math.hypot(tr.x - px, tr.z - pz) < minTreeSpacing)) {
+      return false;
+    }
+    return true;
+  };
+
+  // 1. Denser roadside street alleys (strictly outside track & road profiles)
   for (const road of chunk.roads) {
     if (trees.length >= maxTreesPerChunk) break;
     if (road.points.length < 2) continue;
     const roadHalf = getRoadHalfWidth(road.highway);
-    const offset = roadHalf + 3.4;
+    const offset = roadHalf + 3.2;
 
     for (let i = 0; i < road.points.length - 1; i++) {
       if (trees.length >= maxTreesPerChunk) break;
@@ -1863,84 +2006,151 @@ function buildTreeMeshes(
       const dx = bx - ax;
       const dz = bz - az;
       const segLen = Math.hypot(dx, dz);
-      if (segLen < 18) continue;
+      if (segLen < 14) continue;
 
       const nx = -dz / segLen;
       const nz = dx / segLen;
-      const steps = Math.min(4, Math.floor(segLen / 34));
+      const steps = Math.min(6, Math.floor(segLen / 22));
       for (let k = 0; k < steps; k++) {
         if (trees.length >= maxTreesPerChunk) break;
         const t = (k + 0.5) / Math.max(1, steps);
-        const side = (i + k) % 2 === 0 ? 1 : -1;
-        const px = ax + dx * t + nx * offset * side;
-        const pz = az + dz * t + nz * offset * side;
+        for (const side of [(i + k) % 2 === 0 ? 1 : -1, (i + k) % 2 === 0 ? -1 : 1]) {
+          if (trees.length >= maxTreesPerChunk) break;
+          if (side < 0 && k % 2 === 1) continue; // Vary avenue rhythm naturally
+          const px = ax + dx * t + nx * offset * side;
+          const pz = az + dz * t + nz * offset * side;
+          if (!canPlaceVegetation(px, pz, 4.8, 2.1, 2.2, 9.5)) continue;
 
-        if (!pointBelongsToChunk(px, pz, chunk)) continue;
-        if (minDistancePointToTracks(px, pz, allTracks) < 4.8) continue;
-        if (minRoadClearance(px, pz, allRoads) < 2.1) continue;
-        if (!isPoleClearOfPlatforms(px, pz, platforms, 1.5, 2.0)) continue;
-        if (isInsideAnyBuilding(px, pz, chunk.buildings)) continue;
-        if (trees.some((tr) => Math.hypot(tr.x - px, tr.z - pz) < 13)) continue;
+          const hash = Math.abs(Math.sin(px * 12.9898 + pz * 78.233)) % 1;
+          trees.push({
+            x: px,
+            z: pz,
+            scale: 0.78 + hash * 0.52,
+            tint: hash,
+            archetype: hash > 0.36 ? 'broadleaf' : 'columnar',
+          });
 
-        const hash = Math.abs(Math.sin(px * 12.9898 + pz * 78.233)) % 1;
-        trees.push({
-          x: px,
-          z: pz,
-          scale: 0.78 + hash * 0.55,
-          tint: hash,
-        });
+          // Low roadside shrub between avenue trees
+          if (shrubs.length < maxShrubsPerChunk && hash > 0.35) {
+            const sx = px + (dx / segLen) * 3.6;
+            const sz = pz + (dz / segLen) * 3.6;
+            if (
+              canPlaceVegetation(sx, sz, 4.2, 1.8, 1.4, 0) &&
+              !shrubs.some((sh) => Math.hypot(sh.x - sx, sh.z - sz) < 3.5)
+            ) {
+              shrubs.push({ x: sx, z: sz, scale: 0.75 + hash * 0.45, tint: hash });
+            }
+          }
+        }
       }
     }
   }
 
-  if (trees.length === 0) return;
+  // 2. Park groves & open grassy areas inside chunk
+  const chunkOriginX = chunk.cx * chunk.chunkSize;
+  const chunkOriginZ = chunk.cz * chunk.chunkSize;
+  const gridStep = 26;
+  for (let gx = 16; gx < chunk.chunkSize - 16 && trees.length < maxTreesPerChunk; gx += gridStep) {
+    for (let gz = 16; gz < chunk.chunkSize - 16 && trees.length < maxTreesPerChunk; gz += gridStep) {
+      const baseX = chunkOriginX + gx;
+      const baseZ = chunkOriginZ + gz;
+      const h1 = Math.abs(Math.sin(baseX * 0.137 + baseZ * 0.291)) % 1;
+      const h2 = Math.abs(Math.cos(baseX * 0.211 - baseZ * 0.173)) % 1;
+      if (h1 < 0.32) continue;
 
-  const trunkGeom = new THREE.CylinderGeometry(0.14, 0.22, 2.4, 6);
-  // Multi-lobe deciduous crown merged into a single instanced geometry (no extra draw calls)
-  const lobeMain = new THREE.DodecahedronGeometry(1.45, 1);
-  const lobeLeft = new THREE.DodecahedronGeometry(1.05, 1);
-  lobeLeft.translate(-0.85, -0.25, 0.35);
-  const lobeRight = new THREE.DodecahedronGeometry(1.1, 1);
-  lobeRight.translate(0.75, 0.25, -0.45);
-  const crownGeom = mergeGeometries([lobeMain, lobeLeft, lobeRight], false) ?? lobeMain;
-  lobeMain.dispose();
-  lobeLeft.dispose();
-  lobeRight.dispose();
+      const px = baseX + (h1 - 0.5) * 14;
+      const pz = baseZ + (h2 - 0.5) * 14;
+      if (!canPlaceVegetation(px, pz, 5.8, 3.4, 3.0, 9.5)) continue;
 
-  const trunks = new THREE.InstancedMesh(trunkGeom, sharedMaterials.treeTrunk, trees.length);
-  const crowns = new THREE.InstancedMesh(crownGeom, sharedMaterials.treeCrown, trees.length);
-  trunks.castShadow = true;
-  trunks.receiveShadow = true;
-  crowns.castShadow = true;
-  crowns.receiveShadow = true;
-  trunks.name = 'chunk-tree-trunks';
-  trunks.userData.nearDetail = true;
-  crowns.name = 'chunk-tree-crowns';
+      trees.push({
+        x: px,
+        z: pz,
+        scale: 0.82 + h2 * 0.58,
+        tint: h2,
+        archetype: h1 > 0.58 ? 'broadleaf' : 'columnar',
+      });
+
+      if (shrubs.length < maxShrubsPerChunk && h2 > 0.42) {
+        const sx = px + (h2 - 0.5) * 5.2;
+        const sz = pz + (h1 - 0.5) * 5.2;
+        if (
+          canPlaceVegetation(sx, sz, 4.8, 2.5, 1.8, 0) &&
+          !shrubs.some((sh) => Math.hypot(sh.x - sx, sh.z - sz) < 3.5)
+        ) {
+          shrubs.push({ x: sx, z: sz, scale: 0.8 + h1 * 0.55, tint: h1 });
+        }
+      }
+    }
+  }
+
+  const broadleaf = trees.filter((t) => t.archetype === 'broadleaf');
+  const columnar = trees.filter((t) => t.archetype === 'columnar');
 
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
-  for (let i = 0; i < trees.length; i++) {
-    const tr = trees[i];
-    dummy.position.set(tr.x, 1.15 * tr.scale, tr.z);
-    dummy.rotation.set(0, tr.tint * Math.PI * 2, 0);
-    dummy.scale.set(tr.scale, tr.scale, tr.scale);
-    dummy.updateMatrix();
-    trunks.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(tr.x, 3.2 * tr.scale, tr.z);
-    dummy.scale.set(tr.scale * 1.05, tr.scale * 1.15, tr.scale * 1.05);
-    dummy.updateMatrix();
-    crowns.setMatrixAt(i, dummy.matrix);
+  const emitTreeArchetype = (
+    list: readonly TreeInstance[],
+    archetype: 'broadleaf' | 'columnar',
+    suffix: string
+  ): void => {
+    if (list.length === 0) return;
+    const trunkGeom = createTreeTrunkGeometry(archetype);
+    const crownGeom = createTreeCrownGeometry(archetype);
+    const trunks = new THREE.InstancedMesh(trunkGeom, sharedMaterials.treeTrunk, list.length);
+    const crowns = new THREE.InstancedMesh(crownGeom, sharedMaterials.treeCrown, list.length);
+    trunks.castShadow = true;
+    trunks.receiveShadow = true;
+    crowns.castShadow = true;
+    crowns.receiveShadow = true;
+    trunks.name = `chunk-tree-trunks-${suffix}`;
+    trunks.userData.nearDetail = true;
+    crowns.name = `chunk-tree-crowns-${suffix}`;
 
-    color.setHSL(0.27 + (tr.tint - 0.5) * 0.06, 0.34, 0.34 + tr.tint * 0.12);
-    crowns.setColorAt(i, color);
+    for (let i = 0; i < list.length; i++) {
+      const tr = list[i];
+      dummy.position.set(tr.x, 0, tr.z);
+      dummy.rotation.set(0, tr.tint * Math.PI * 2, 0);
+      dummy.scale.set(tr.scale, tr.scale, tr.scale);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(i, dummy.matrix);
+      crowns.setMatrixAt(i, dummy.matrix);
+
+      color.setHSL(0.25 + (tr.tint - 0.5) * 0.07, 0.36, 0.42 + tr.tint * 0.14);
+      crowns.setColorAt(i, color);
+    }
+
+    if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
+    finalizeInstancedMesh(trunks, true, 16);
+    finalizeInstancedMesh(crowns, true, 16);
+    group.add(trunks, crowns);
+  };
+
+  emitTreeArchetype(broadleaf, 'broadleaf', 'broad');
+  emitTreeArchetype(columnar, 'columnar', 'tall');
+
+  if (shrubs.length > 0) {
+    const shrubGeom = createShrubGeometry();
+    const shrubInst = new THREE.InstancedMesh(shrubGeom, sharedMaterials.treeCrown, shrubs.length);
+    shrubInst.castShadow = true;
+    shrubInst.receiveShadow = true;
+    shrubInst.name = 'chunk-shrubs';
+    shrubInst.userData.nearDetail = true;
+
+    for (let i = 0; i < shrubs.length; i++) {
+      const sh = shrubs[i];
+      dummy.position.set(sh.x, 0, sh.z);
+      dummy.rotation.set(0, sh.tint * Math.PI * 2, 0);
+      dummy.scale.set(sh.scale, sh.scale, sh.scale);
+      dummy.updateMatrix();
+      shrubInst.setMatrixAt(i, dummy.matrix);
+      color.setHSL(0.26 + (sh.tint - 0.5) * 0.05, 0.38, 0.38 + sh.tint * 0.12);
+      shrubInst.setColorAt(i, color);
+    }
+    if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+    finalizeInstancedMesh(shrubInst, true, 12);
+    group.add(shrubInst);
   }
-
-  if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-  finalizeInstancedMesh(trunks, true, 16);
-  finalizeInstancedMesh(crowns, true, 16);
-
-  group.add(trunks, crowns);
 }
 
 function buildStreetLampMeshes(
@@ -2214,7 +2424,7 @@ export function buildChunkGroup(
   buildCatenaryMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   buildStreetLampMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   buildBuildingsMesh(chunk, allTracks, allRoads, nearPlatforms, landmarkFootprints, group);
-  buildTreeMeshes(chunk, allTracks, allRoads, nearPlatforms, group, treesEnabled);
+  buildTreeMeshes(chunk, allTracks, allRoads, nearPlatforms, landmarkFootprints, group, treesEnabled);
   buildStreetDetailsMeshes(chunk, allTracks, allRoads, nearPlatforms, group);
   return group;
 }

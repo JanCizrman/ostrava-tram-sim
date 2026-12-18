@@ -734,28 +734,134 @@ function generateRoofSet(aniso: number, snow: boolean): PbrTextureSet {
   const hctx = height.getContext('2d')!;
   const rand = mulberry32(snow ? 809 : 808);
 
-  actx.fillStyle = snow ? '#e2e8f0' : '#4b5563';
+  // Neutral mid-light base for non-snow so vertexColors (terracotta, slate, gravel) render accurately
+  actx.fillStyle = snow ? '#e2e8f0' : '#bfc4cc';
   actx.fillRect(0, 0, size, size);
-  hctx.fillStyle = '#808080';
+  hctx.fillStyle = '#909090';
   hctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 2400; i++) {
+  if (!snow) {
+    // Subtle roof tile courses & standing seams
+    for (let y = 0; y < size; y += 16) {
+      actx.fillStyle = 'rgba(0,0,0,0.11)';
+      actx.fillRect(0, y, size, 2);
+      hctx.fillStyle = '#606060';
+      hctx.fillRect(0, y, size, 2);
+    }
+    for (let x = 0; x < size; x += 32) {
+      actx.fillStyle = 'rgba(0,0,0,0.08)';
+      actx.fillRect(x, 0, 2, size);
+      hctx.fillStyle = '#707070';
+      hctx.fillRect(x, 0, 2, size);
+    }
+  }
+
+  for (let i = 0; i < 2800; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const tone = snow ? 215 + Math.floor(rand() * 38) : 60 + Math.floor(rand() * 32);
+    const tone = snow ? 215 + Math.floor(rand() * 38) : 165 + Math.floor(rand() * 52);
     actx.fillStyle = `rgb(${tone},${tone},${snow ? tone + 6 : tone})`;
     actx.fillRect(x, y, 3, 3);
-    const hv = 100 + Math.floor(rand() * 60);
+    const hv = 105 + Math.floor(rand() * 65);
     hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
     hctx.fillRect(x, y, 3, 3);
   }
 
-  const normal = buildNormalCanvasFromHeight(height, 1.4);
-  const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.72 : 0.88, 0.14);
+  const normal = buildNormalCanvasFromHeight(height, 1.6);
+  const rough = buildRoughnessCanvasFromHeight(height, snow ? 0.72 : 0.85, 0.16);
   return {
     map: wrapTexture(albedo, 1, 1, true, aniso),
     roughnessMap: wrapTexture(rough, 1, 1, false, aniso),
     normalMap: wrapTexture(normal, 1, 1, false, aniso),
+  };
+}
+
+function generateTreeFoliageSet(aniso: number): PbrTextureSet {
+  const size = 256;
+  const albedo = makeCanvas(size);
+  const height = makeCanvas(size);
+  if (!albedo || !height) return { map: null, roughnessMap: null, normalMap: null };
+
+  const actx = albedo.getContext('2d')!;
+  const hctx = height.getContext('2d')!;
+  const rand = mulberry32(944);
+
+  // Neutral sage-white base so material color + per-instance HSL tint + winter snow multiply cleanly
+  actx.fillStyle = '#9aa88c';
+  actx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#707070';
+  hctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 5 + rand() * 8;
+    const ry = 3 + rand() * 5;
+    const ang = rand() * Math.PI * 2;
+    const bright = 148 + Math.floor(rand() * 92);
+    const gBoost = Math.min(255, bright + 14);
+    const bDrop = Math.max(80, bright - 16);
+
+    actx.save();
+    actx.translate(x, y);
+    actx.rotate(ang);
+    actx.fillStyle = `rgb(${bright},${gBoost},${bDrop})`;
+    actx.beginPath();
+    actx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    actx.fill();
+    actx.restore();
+
+    const hv = 100 + Math.floor(rand() * 140);
+    hctx.save();
+    hctx.translate(x, y);
+    hctx.rotate(ang);
+    hctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    hctx.beginPath();
+    hctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    hctx.fill();
+    hctx.restore();
+  }
+
+  const normal = buildNormalCanvasFromHeight(height, 2.4);
+  const rough = buildRoughnessCanvasFromHeight(height, 0.84, 0.14);
+  return {
+    map: wrapTexture(albedo, 2, 2, true, aniso),
+    roughnessMap: wrapTexture(rough, 2, 2, false, aniso),
+    normalMap: wrapTexture(normal, 2, 2, false, aniso),
+  };
+}
+
+function generateTreeBarkSet(aniso: number): PbrTextureSet {
+  const size = 128;
+  const albedo = makeCanvas(size);
+  const height = makeCanvas(size);
+  if (!albedo || !height) return { map: null, roughnessMap: null, normalMap: null };
+
+  const actx = albedo.getContext('2d')!;
+  const hctx = height.getContext('2d')!;
+  const rand = mulberry32(955);
+
+  actx.fillStyle = '#a89a8e';
+  actx.fillRect(0, 0, size, size);
+  hctx.fillStyle = '#888888';
+  hctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 90; i++) {
+    const x = rand() * size;
+    const w = 1.5 + rand() * 3.5;
+    const dark = rand() < 0.55;
+    actx.fillStyle = dark ? 'rgba(38,28,20,0.34)' : 'rgba(215,205,192,0.22)';
+    actx.fillRect(x, 0, w, size);
+    hctx.fillStyle = dark ? '#454545' : '#c8c8c8';
+    hctx.fillRect(x, 0, w, size);
+  }
+
+  const normal = buildNormalCanvasFromHeight(height, 2.2);
+  const rough = buildRoughnessCanvasFromHeight(height, 0.92, 0.1);
+  return {
+    map: wrapTexture(albedo, 2, 3, true, aniso),
+    roughnessMap: wrapTexture(rough, 2, 3, false, aniso),
+    normalMap: wrapTexture(normal, 2, 3, false, aniso),
   };
 }
 
@@ -863,6 +969,8 @@ export class ProceduralTextureLibrary {
   readonly facadeIndustrial: PbrTextureSet;
   readonly buildingRoof: PbrTextureSet;
   readonly snowRoof: PbrTextureSet;
+  readonly treeFoliage: PbrTextureSet;
+  readonly treeBark: PbrTextureSet;
   readonly contactShadow: THREE.CanvasTexture | null;
   readonly dpoTotemSign: THREE.CanvasTexture | null;
   readonly dpoTimetable: THREE.CanvasTexture | null;
@@ -885,6 +993,8 @@ export class ProceduralTextureLibrary {
     this.buildingFacade = this.facadeHistoric;
     this.buildingRoof = generateRoofSet(maxAnisotropy, false);
     this.snowRoof = generateRoofSet(maxAnisotropy, true);
+    this.treeFoliage = generateTreeFoliageSet(maxAnisotropy);
+    this.treeBark = generateTreeBarkSet(maxAnisotropy);
     this.contactShadow = generateContactShadowTexture();
     this.dpoTotemSign = generateDpoTotemSignTexture();
     this.dpoTimetable = generateDpoTimetableTexture();
@@ -905,6 +1015,8 @@ export class ProceduralTextureLibrary {
       this.facadeIndustrial,
       this.buildingRoof,
       this.snowRoof,
+      this.treeFoliage,
+      this.treeBark,
     ];
     for (const s of sets) {
       if (s.map) this.allTextures.push(s.map);
