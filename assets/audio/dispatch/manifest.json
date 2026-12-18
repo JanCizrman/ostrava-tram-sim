@@ -1,0 +1,184 @@
+[
+  {
+    "id": "shift_start_l1",
+    "category": "shift_start",
+    "text": "Dispečink Ostrava, potvrzuji výjezd z vozovny na linku číslo jedna směr Dubina. Zkouška spojení, slyšíme se?",
+    "file": "assets/audio/dispatch/shift_start_l1.wav",
+    "durationSec": 6.99
+  },
+  {
+    "id": "shift_start_l2",
+    "category": "shift_start",
+    "text": "Dispečink pro linku dva směr Výškovice, výjezd z Hlavního nádraží zaevidován. Trať je volná, šťastnou cestu.",
+    "file": "assets/audio/dispatch/shift_start_l2.wav",
+    "durationSec": 7.74
+  },
+  {
+    "id": "shift_start_l8",
+    "category": "shift_start",
+    "text": "Tady dispečink Ostrava. Výjezd na linku osm směr Poruba potvrzen, spojení čisté. Nahlas případné mimořádnosti.",
+    "file": "assets/audio/dispatch/shift_start_l8.wav",
+    "durationSec": 8.15
+  },
+  {
+    "id": "shift_start_generic",
+    "category": "shift_start",
+    "text": "Dispečink Ostrava, potvrzuji výjezd na trasu. Zkouška spojení v pořádku, nahlas případné mimořádnosti.",
+    "file": "assets/audio/dispatch/shift_start_generic.wav",
+    "durationSec": 6.72
+  },
+  {
+    "id": "switch_fault_01",
+    "category": "switch_fault",
+    "text": "Pozor všem vozům směr Karolina. Výhybka na Náměstí Republiky nekomunikuje, povoluji ruční přehození tágem.",
+    "file": "assets/audio/dispatch/switch_fault_01.wav",
+    "durationSec": 7.6
+  },
+  {
+    "id": "switch_fault_02",
+    "category": "switch_fault",
+    "text": "Dispečink, potvrzuji poruchu automatického stavění výhybky. Vystup v reflexní vestě a přehoď ručně, přes jazyk maximálně deset.",
+    "file": "assets/audio/dispatch/switch_fault_02.wav",
+    "durationSec": 9.92
+  },
+  {
+    "id": "switch_fault_03",
+    "category": "switch_fault",
+    "text": "Hlášení pro linky dva a osm. Výhybka u Elektry je zamrzlá, pohotovost už vyjela. Do té doby přestavovat tágem se zvýšenou opatrností.",
+    "file": "assets/audio/dispatch/switch_fault_03.wav",
+    "durationSec": 9.98
+  },
+  {
+    "id": "slow_zone_01",
+    "category": "slow_zone",
+    "text": "Upozornění dispečinku. V úseku Svinov mosty probíhá broušení kolejí, zavedena pomalá jízda patnáct kilometrů v hodině.",
+    "file": "assets/audio/dispatch/slow_zone_01.wav",
+    "durationSec": 7.74
+  },
+  {
+    "id": "slow_zone_02",
+    "category": "slow_zone",
+    "text": "Pozor, dočasné omezení rychlosti na patnáct kilometrů v hodině podél Karoliny. Na trati pracují technici vrchní stavby.",
+    "file": "assets/audio/dispatch/slow_zone_02.wav",
+    "durationSec": 7.94
+  },
+  {
+    "id": "slow_zone_03",
+    "category": "slow_zone",
+    "text": "Dispečink všem řidičům. Z důvodu opravy dilatační spáry dodržujte vyznačenou pomalou jízdu patnáct a sledujte návěsti.",
+    "file": "assets/audio/dispatch/slow_zone_03.wav",
+    "durationSec": 8.35
+  },
+  {
+    "id": "slip_weather_01",
+    "category": "slip_weather",
+    "text": "Varování dispečinku. Silný déšť a spadané listí v Porubě, kolejnice silně kloužou. Včas brzděte a používejte pískování.",
+    "file": "assets/audio/dispatch/slip_weather_01.wav",
+    "durationSec": 8.76
+  },
+  {
+    "id": "slip_weather_02",
+    "category": "slip_weather",
+    "text": "Pozor, hlášena námraza na troleji i kolejích směrem na Výškovice. Snižte rychlost před zastávkami a šetřete pískem pro klesání.",
+    "file": "assets/audio/dispatch/slip_weather_02.wav",
+    "durationSec": 9.71
+  },
+  {
+    "id": "slip_weather_03",
+    "category": "slip_weather",
+    "text": "Dispečink Ostrava, zhoršené adhezní podmínky v celé síti. Zvyšte odstup mezi vlaky a při rozjezdu i brzdění pískujte.",
+    "file": "assets/audio/dispatch/slip_weather_03.wav",
+    "durationSec": 8.76
+  },
+  {
+    "id": "obstacle_traffic_01",
+    "category": "obstacle_traffic",
+    "text": "Pozor, na ulici Nádražní stojí osobní vozidlo v průjezdném profilu. Zastav v bezpečné vzdálenosti, voláme městskou policii.",
+    "file": "assets/audio/dispatch/obstacle_traffic_01.wav",
+    "durationSec": 8.08
+  },
+  {
+    "id": "obstacle_traffic_02",
+    "category": "obstacle_traffic",
+    "text": "Dispečink hlásí silnou kolonu v centru u Elektry. Počítejte se zdržením do pěti minut, neblokujte křižovatky.",
+    "file": "assets/audio/dispatch/obstacle_traffic_02.wav",
+    "durationSec": 7.94
+  },
+  {
+    "id": "obstacle_traffic_03",
+    "category": "obstacle_traffic",
+    "text": "Pozor všem spojům v centru, po kolejovém pásu projíždí složky integrovaného záchranného systému. Uvolněte průjezd a dbejte zvýšené opatrnosti.",
+    "file": "assets/audio/dispatch/obstacle_traffic_03.wav",
+    "durationSec": 9.78
+  },
+  {
+    "id": "medical_emergency_01",
+    "category": "medical_emergency",
+    "text": "Dispečink rozumí, záchranná služba sto padesát pět je na cestě k tvému vozu. Vyčkej v nejbližší zastávce a zajisti dveře.",
+    "file": "assets/audio/dispatch/medical_emergency_01.wav",
+    "durationSec": 8.42
+  },
+  {
+    "id": "medical_emergency_02",
+    "category": "medical_emergency",
+    "text": "Potvrzuji hlášení zdravotní indispozice cestujícího. Záchranka má dojezd čtyři minuty, zůstaň na spojení a informuj ostatní cestující.",
+    "file": "assets/audio/dispatch/medical_emergency_02.wav",
+    "durationSec": 9.44
+  },
+  {
+    "id": "medical_emergency_03",
+    "category": "medical_emergency",
+    "text": "Dispečink, událost ve voze zaevidována. Vysíláme záchrannou službu i našeho dispečera na místo, bez mého pokynu neodjížděj.",
+    "file": "assets/audio/dispatch/medical_emergency_03.wav",
+    "durationSec": 9.03
+  },
+  {
+    "id": "derailment_accident_01",
+    "category": "derailment_accident",
+    "text": "Pozor, okamžitě zastavit provoz v daném úseku! Zajisti soupravu proti pohybu, vysíláme technickou pohotovost dopravního podniku a vyprošťovací techniku.",
+    "file": "assets/audio/dispatch/derailment_accident_01.wav",
+    "durationSec": 10.05
+  },
+  {
+    "id": "derailment_accident_02",
+    "category": "derailment_accident",
+    "text": "Dispečink potvrzuje vykolejení podvozku. Zkontroluj zranění cestujících, vypni řízení a vyčkej na příjezd technické pohotovosti k nakolejení.",
+    "file": "assets/audio/dispatch/derailment_accident_02.wav",
+    "durationSec": 9.58
+  },
+  {
+    "id": "derailment_accident_03",
+    "category": "derailment_accident",
+    "text": "Mimořádná událost zaznamenána. Doprava v úseku je zastavena, zavádíme náhradní autobusovou dopravu. Na místo míří dispečer a policie.",
+    "file": "assets/audio/dispatch/derailment_accident_03.wav",
+    "durationSec": 10.66
+  },
+  {
+    "id": "schedule_feedback_01",
+    "category": "schedule_feedback",
+    "text": "Dispečink pro tvůj spoj, evidujeme zpoždění přes šest minut. Jeď plynule, zpoždění nedoháněj na úkor bezpečnosti.",
+    "file": "assets/audio/dispatch/schedule_feedback_01.wav",
+    "durationSec": 8.49
+  },
+  {
+    "id": "schedule_feedback_02",
+    "category": "schedule_feedback",
+    "text": "Pozor, máš nadjetí o více než minutu. Vyčkej na nejbližším kontrolním bodě do pravidelného času odjezdu.",
+    "file": "assets/audio/dispatch/schedule_feedback_02.wav",
+    "durationSec": 8.22
+  },
+  {
+    "id": "schedule_feedback_03",
+    "category": "schedule_feedback",
+    "text": "Dispečink hlásí předjetý spoj. Zpomal a srovnej čas na zastávce, cestující nesmí přijít o přestup.",
+    "file": "assets/audio/dispatch/schedule_feedback_03.wav",
+    "durationSec": 7.26
+  },
+  {
+    "id": "schedule_feedback_04",
+    "category": "schedule_feedback",
+    "text": "Tady dispečink dopravního podniku, děkujeme za vzornou, plynulou a přesnou jízdu. Jen tak dál, kolego.",
+    "file": "assets/audio/dispatch/schedule_feedback_04.wav",
+    "durationSec": 7.26
+  }
+]
