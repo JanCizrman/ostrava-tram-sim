@@ -110,6 +110,7 @@ export class DpoAnnouncementPlayer {
   private readonly bufferCache = new Map<string, AudioBuffer>();
   private readonly inflightDecodes = new Map<string, Promise<AudioBuffer | null>>();
   private activeSources: AudioBufferSourceNode[] = [];
+  private activeEndAudioTime = 0;
   private paInputNode: AudioNode | null = null;
   private paOwnerCtx: AudioContext | null = null;
   private playSeqId = 0;
@@ -224,6 +225,7 @@ export class DpoAnnouncementPlayer {
 
   stopActive(): void {
     this.playSeqId++;
+    this.activeEndAudioTime = 0;
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -233,6 +235,10 @@ export class DpoAnnouncementPlayer {
       }
     }
     this.activeSources = [];
+  }
+
+  isPlaying(ctx: AudioContext | null): boolean {
+    return ctx !== null && this.activeSources.length > 0 && ctx.currentTime < this.activeEndAudioTime;
   }
 
   async playStopAnnouncement(
@@ -327,6 +333,7 @@ export class DpoAnnouncementPlayer {
       }
 
       this.activeSources = created;
+      this.activeEndAudioTime = cursor;
       return true;
     } catch {
       return false;

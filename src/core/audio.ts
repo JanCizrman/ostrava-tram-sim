@@ -2,6 +2,7 @@ import {
   DpoAnnouncementPlayer,
   type AnnouncementPlayOptions,
 } from './announcements.ts';
+import { DispatchAudioManager } from './dispatchRadio.ts';
 
 export interface TramAudioUpdateParams {
   readonly dt: number;
@@ -154,14 +155,25 @@ export class TramAudioEngine {
   private cityWindGain: GainNode | null = null;
   private cityRainGain: GainNode | null = null;
   private readonly announcementPlayer = new DpoAnnouncementPlayer();
+  private readonly dispatchRadio: DispatchAudioManager;
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
   private vehiclePitchMultiplier = 1.0;
   private lastAnnouncedStopKey = '';
   private speechTimerId: ReturnType<typeof setTimeout> | null = null;
+  private announcementBusyUntilMs = 0;
+  private pendingStopAnnouncement: {
+    readonly stopName: string;
+    readonly options: AnnouncementPlayOptions;
+  } | null = null;
   private disposed = false;
 
   constructor() {
+    this.dispatchRadio = new DispatchAudioManager({
+      isAnnouncementBusy: () => this.isAnnouncementActive(),
+      getAudioTarget: () =>
+        this.ctx && this.masterGain ? { ctx: this.ctx, master: this.masterGain } : null,
+    });
     const env = getGlobalEnv();
     try {
       const stored = env.localStorage?.getItem(AUDIO_VOLUME_STORAGE_KEY);
@@ -208,12 +220,34 @@ export class TramAudioEngine {
     this.syncMasterGain();
     if (muted) {
       this.cancelPendingSpeech();
+      this.dispatchRadio.stopActive();
     }
     try {
       getGlobalEnv().localStorage?.setItem(AUDIO_MUTE_STORAGE_KEY, muted ? '1' : '0');
     } catch {
       // Ignore storage access errors
     }
+  }
+
+  getDispatchRadio(): DispatchAudioManager {
+    return this.dispatchRadio;
+  }
+
+  isAnnouncementActive(): boolean {
+    if (this.announcementPlayer.isPlaying(this.ctx)) {
+      return true;
+    }
+    if (Date.now() < this.announcementBusyUntilMs) {
+      return true;
+    }
+    try {
+      if (getGlobalEnv().speechSynthesis?.speaking) {
+        return true;
+      }
+    } catch {
+      // Ignore speechSynthesis access errors
+    }
+    return false;
   }
 
   toggleMute(): boolean {
@@ -230,6 +264,8 @@ export class TramAudioEngine {
 
   private cancelPendingSpeech(): void {
     this.announcementPlayer.stopActive();
+    this.announcementBusyUntilMs = 0;
+    this.pendingStopAnnouncement = null;
     const env = getGlobalEnv();
     if (this.speechTimerId !== null && env.clearTimeout) {
       env.clearTimeout(this.speechTimerId);
@@ -256,6 +292,7 @@ export class TramAudioEngine {
         const ctx = new AudioCtxCtor();
         this.ctx = ctx;
         void this.announcementPlayer.ensureManifest();
+        void this.dispatchRadio.ensureManifest();
 
         const master = ctx.createGain();
         master.gain.value = this.muted ? 0 : 0.35 * this.masterVolume;
@@ -993,7 +1030,13 @@ export class TramAudioEngine {
     if (!force && key === this.lastAnnouncedStopKey) {
       return { text, gongPlayed: false, spoken: false };
     }
+    if (this.dispatchRadio.isAudioPlaying()) {
+      this.pendingStopAnnouncement = { stopName, options };
+      return { text, gongPlayed: false, spoken: false };
+    }
+    this.pendingStopAnnouncement = null;
     this.lastAnnouncedStopKey = key;
+    this.announcementBusyUntilMs = Date.now() + 4500;
 
     this.unlock();
     let gongPlayed = false;
@@ -1082,11 +1125,12 @@ export class TramAudioEngine {
   }
 
   announceDoorsClosing(): void {
-    if (this.disposed || this.muted) return;
+    if (this.disposed || this.muted || this.dispatchRadio.isAudioPlaying()) return;
     this.unlock();
     const ctx = this.ctx;
     const master = this.masterGain;
     if (ctx && master) {
+      this.announcementBusyUntilMs = Math.max(this.announcementBusyUntilMs, Date.now() + 2500);
       void this.announcementPlayer.playPhraseClip(ctx, master, 'doors_closing', 0.05);
     }
   }
@@ -1209,7 +1253,16 @@ export class TramAudioEngine {
   }
 
   update(params: TramAudioUpdateParams): void {
-    if (this.disposed || !this.ctx || this.ctx.state !== 'running') {
+    if (this.disposed) {
+      return;
+    }
+    this.dispatchRadio.update(Date.now() / 1000);
+    if (this.pendingStopAnnouncement && !this.dispatchRadio.isAudioPlaying()) {
+      const pending = this.pendingStopAnnouncement;
+      this.pendingStopAnnouncement = null;
+      this.announceNextStop(pending.stopName, pending.options);
+    }
+    if (!this.ctx || this.ctx.state !== 'running') {
       return;
     }
 
@@ -1270,6 +1323,7 @@ export class TramAudioEngine {
     this.disposed = true;
     this.cancelPendingSpeech();
     this.announcementPlayer.dispose();
+    this.dispatchRadio.dispose();
     try {
       this.tractionOscA?.stop();
       this.tractionOscB?.stop();

@@ -13,6 +13,7 @@ import {
   getControllerNotchSpec,
   getGraphicsPreset,
   type AtmosphereId,
+  type DispatchRadioState,
   type DoorPhase,
   type GraphicsPresetId,
   type HeadlightMode,
@@ -95,6 +96,8 @@ export interface HudSnapshot {
   readonly hazardWarningActive?: boolean;
   readonly dynamicTimeOfDay?: boolean;
   readonly realismMode?: 'standard' | 'simulation';
+  readonly dispatchRadio?: DispatchRadioState;
+  readonly dispatchEnabled?: boolean;
   readonly dispecerTakeover?: {
     readonly active: boolean;
     readonly earningsCzk: number;
@@ -129,6 +132,7 @@ export interface TramHudCallbacks {
   readonly onToggleBlinker?: (mode: 'left' | 'right' | 'hazard') => void;
   readonly onToggleDynamicTime?: () => void;
   readonly onToggleDevOverlay?: () => void;
+  readonly onToggleDispatch?: () => void;
 }
 
 const HUD_STYLE_ID = 'tsw-hud-styles';
@@ -197,6 +201,71 @@ function ensureHudStyles(): void {
     .tsw-clean-cab-toast.is-visible {
       opacity: 1;
       transform: translateY(0);
+    }
+
+    /* Dispatch DPO Radio Banner (top-center unobtrusive subtitles, clear of all HUD panels) */
+    @keyframes tsw-radio-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.82); }
+    }
+    .tsw-radio-banner {
+      position: fixed;
+      left: 50%;
+      top: 14px;
+      transform: translateX(-50%) translateY(-10px);
+      width: min(480px, max(280px, calc(100vw - 660px)));
+      padding: 8px 13px 9px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(8, 15, 25, 0.88);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 240ms ease, transform 240ms ease;
+      z-index: 105;
+    }
+    .tsw-radio-banner.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    .tsw-radio-banner.is-critical {
+      border-color: rgba(248, 113, 113, 0.78);
+      background: rgba(38, 10, 14, 0.9);
+    }
+    .tsw-radio-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 4px;
+    }
+    .tsw-radio-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+      animation: tsw-radio-pulse 1.2s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    .tsw-radio-banner.is-critical .tsw-radio-dot {
+      background: #f87171;
+      box-shadow: 0 0 8px rgba(248, 113, 113, 0.95);
+    }
+    .tsw-radio-badge {
+      font-size: 10.5px;
+      font-weight: 900;
+      letter-spacing: 0.09em;
+      color: #7dd3fc;
+      text-transform: uppercase;
+    }
+    .tsw-radio-banner.is-critical .tsw-radio-badge {
+      color: #fca5a5;
+    }
+    .tsw-radio-text {
+      font-size: 12.5px;
+      line-height: 1.42;
+      font-weight: 600;
+      color: #f1f5f9;
     }
 
     /* Dev F3 Overlay (top-left, hidden by default) */
@@ -870,6 +939,7 @@ export class TramHud {
   private readonly christmasToggleBtn: HTMLButtonElement;
   private readonly lightsBtn: HTMLButtonElement;
   private readonly muteToggleBtn: HTMLButtonElement;
+  private readonly dispatchToggleBtn: HTMLButtonElement;
   private readonly mapBtn: HTMLButtonElement;
   private readonly f3ToggleBtn: HTMLButtonElement;
   private readonly modeFreeBtn: HTMLButtonElement;
@@ -888,6 +958,9 @@ export class TramHud {
   private readonly warnHazardEl: HTMLElement;
   private readonly warnNavEl: HTMLElement;
   private readonly warnHintEl: HTMLElement;
+  private readonly dispatchRadioBannerEl: HTMLElement;
+  private readonly dispatchRadioTextEl: HTMLElement;
+  private lastDispatchRenderKey = '';
 
   private readonly sliderThumbEl: HTMLElement;
   private readonly notchBadgeEl: HTMLElement;
@@ -1044,6 +1117,7 @@ export class TramHud {
                 <button type="button" class="tsw-chip-btn" data-role="mode-free">Volná jízda</button>
                 <button type="button" class="tsw-chip-btn" data-role="map-btn">Mapa</button>
                 <button type="button" class="tsw-chip-btn" data-role="mute-toggle-btn">Zvuk</button>
+                <button type="button" class="tsw-chip-btn" data-role="dispatch-toggle-btn">Vysílačka</button>
               </div>
               <div data-role="nav-panel" style="display:none;margin-top:5px;">
                 <select class="tsw-select" data-role="dest-select"></select>
@@ -1139,6 +1213,15 @@ export class TramHud {
           </div>
         </div>
 
+        <!-- DISPATCH RADIO BANNER (BOTTOM-CENTER SUBTITLES) -->
+        <div class="tsw-glass tsw-radio-banner" data-role="dispatch-radio-banner" aria-live="polite">
+          <div class="tsw-radio-head">
+            <span class="tsw-radio-dot"></span>
+            <span class="tsw-radio-badge">DISPEČINK DPO</span>
+          </div>
+          <div class="tsw-radio-text" data-role="dispatch-radio-text"></div>
+        </div>
+
         <!-- TABLET TOUCH CONTROLS -->
         <div class="tsw-glass tsw-touch-pad tsw-touch-drive-pad" data-role="touch-drive-pad">
           <div class="tsw-touch-head">
@@ -1202,6 +1285,7 @@ export class TramHud {
     this.christmasToggleBtn = this.root.querySelector('[data-role="christmas-toggle-btn"]')!;
     this.lightsBtn = this.root.querySelector('[data-role="lights-btn"]')!;
     this.muteToggleBtn = this.root.querySelector('[data-role="mute-toggle-btn"]')!;
+    this.dispatchToggleBtn = this.root.querySelector('[data-role="dispatch-toggle-btn"]')!;
     this.mapBtn = this.root.querySelector('[data-role="map-btn"]')!;
     this.f3ToggleBtn = this.root.querySelector('[data-role="f3-toggle-btn"]')!;
     this.modeFreeBtn = this.root.querySelector('[data-role="mode-free"]')!;
@@ -1220,6 +1304,8 @@ export class TramHud {
     this.warnHazardEl = this.root.querySelector('[data-role="warn-hazard"]')!;
     this.warnNavEl = this.root.querySelector('[data-role="warn-nav"]')!;
     this.warnHintEl = this.root.querySelector('[data-role="warn-hint"]')!;
+    this.dispatchRadioBannerEl = this.root.querySelector('[data-role="dispatch-radio-banner"]')!;
+    this.dispatchRadioTextEl = this.root.querySelector('[data-role="dispatch-radio-text"]')!;
 
     this.sliderThumbEl = this.root.querySelector('[data-role="lever-thumb"]')!;
     this.notchBadgeEl = this.root.querySelector('[data-role="lever-caption"]')!;
@@ -1282,6 +1368,7 @@ export class TramHud {
     this.christmasToggleBtn.addEventListener('click', callbacks.onToggleChristmasLights);
     this.lightsBtn.addEventListener('click', callbacks.onCycleHeadlights);
     this.muteToggleBtn.addEventListener('click', callbacks.onToggleMute);
+    this.dispatchToggleBtn.addEventListener('click', () => callbacks.onToggleDispatch?.());
     this.mapBtn.addEventListener('click', callbacks.onToggleMinimap);
     this.f3ToggleBtn.addEventListener('click', () => {
       if (callbacks.onToggleDevOverlay) {
@@ -1512,6 +1599,9 @@ export class TramHud {
     this.lightsBtn.textContent = formatHeadlightLabel(snapshot.headlightMode);
     this.muteToggleBtn.textContent = snapshot.audioMuted ? '🔇 Ztlumeno' : '🔊 Zvuk';
     this.muteToggleBtn.classList.toggle('is-active', !snapshot.audioMuted);
+    const dispatchOn = snapshot.dispatchEnabled !== false;
+    this.dispatchToggleBtn.textContent = dispatchOn ? '📻 Vysílačka' : '📻 Vys. VYP';
+    this.dispatchToggleBtn.classList.toggle('is-active', dispatchOn);
     this.mapBtn.classList.toggle('is-active', snapshot.minimapVisible);
 
     const isNav = snapshot.driveMode === 'navigation';
@@ -1606,6 +1696,24 @@ export class TramHud {
     }
 
     setPill(this.warnHintEl, Boolean(snapshot.hintText), snapshot.hintText);
+
+    // 2b. DPO Dispatch radio banner / subtitles
+    const radio = snapshot.dispatchRadio;
+    const radioActive = Boolean(radio?.active && radio.text && !snapshot.audioMuted);
+    const renderKey = radioActive
+      ? `1|${radio!.entryId ?? ''}|${radio!.priority}|${radio!.text}`
+      : '0';
+    if (renderKey !== this.lastDispatchRenderKey) {
+      this.lastDispatchRenderKey = renderKey;
+      this.dispatchRadioBannerEl.classList.toggle('is-visible', radioActive);
+      this.dispatchRadioBannerEl.classList.toggle(
+        'is-critical',
+        radioActive && radio?.priority === 'critical'
+      );
+      if (radioActive && radio) {
+        this.dispatchRadioTextEl.textContent = radio.text;
+      }
+    }
 
     // 3. Slim Bottom-Left Driver Block
     const notch = getControllerNotchSpec(snapshot.controllerNotchIndex);

@@ -19,7 +19,8 @@ export type KeyActionId =
   | 'activateSand'
   | 'blinkerLeft'
   | 'blinkerRight'
-  | 'blinkerHazard';
+  | 'blinkerHazard'
+  | 'radioCheck';
 
 export type KeyBindingMap = Record<KeyActionId, string>;
 
@@ -217,6 +218,13 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
     description: 'Zapne nebo ztlumí zvukový engine a hlášení DPO',
     defaultCode: 'KeyM',
   },
+  {
+    id: 'radioCheck',
+    label: 'Vysílačka dispečinku',
+    shortLabel: 'Vysílačka',
+    description: 'Zkouška spojení / manuální test vysílačky dispečinku DPO',
+    defaultCode: 'KeyO',
+  },
 ];
 
 export const DEFAULT_KEY_BINDINGS: KeyBindingMap = {
@@ -241,6 +249,7 @@ export const DEFAULT_KEY_BINDINGS: KeyBindingMap = {
   blinkerLeft: 'KeyA',
   blinkerRight: 'KeyD',
   blinkerHazard: 'KeyX',
+  radioCheck: 'KeyO',
 };
 
 export function createDefaultKeyBindings(): KeyBindingMap {

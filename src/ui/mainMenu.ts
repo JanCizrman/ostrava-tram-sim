@@ -48,12 +48,17 @@ export interface MainMenuCallbacks {
   readonly onKeyBindingsChange: (bindings: KeyBindingMap) => void;
   readonly onVolumeChange: (volume01: number) => void;
   readonly onTestBell: () => void;
+  readonly onDispatchVolumeChange?: (volume01: number) => void;
+  readonly onDispatchEnabledChange?: (enabled: boolean) => void;
+  readonly onTestDispatch?: () => void;
   readonly onResetProgress: () => void;
 }
 
 export interface MainMenuInitialState {
   readonly keyBindings: KeyBindingMap;
   readonly volume01: number;
+  readonly dispatchVolume01?: number;
+  readonly dispatchEnabled?: boolean;
   readonly timeOfDay?: TimeOfDay;
   readonly graphicsPreset?: GraphicsPresetId;
   readonly selectedTramModel?: TramModelId;
@@ -127,6 +132,11 @@ export class MainMenu {
   private readonly volumeSliderEl: HTMLInputElement;
   private readonly volumePctEl: HTMLElement;
   private readonly testBellBtn: HTMLButtonElement;
+  private readonly dispatchEnabledBtn: HTMLButtonElement;
+  private readonly dispatchVolumeSliderEl: HTMLInputElement;
+  private readonly dispatchVolumePctEl: HTMLElement;
+  private readonly testDispatchBtn: HTMLButtonElement;
+  private dispatchEnabledState: boolean;
   private readonly graphicsButtons = new Map<GraphicsPresetId, HTMLButtonElement>();
   private readonly graphicsDescEl: HTMLElement;
 
@@ -159,6 +169,10 @@ export class MainMenu {
     );
     this.selectedTramModel = initial.selectedTramModel ?? 'stadler_nova';
     this.selectedRealismMode = initial.realismMode ?? 'standard';
+    this.dispatchEnabledState = initial.dispatchEnabled ?? true;
+    const initialDispatchVolPct = Math.round(
+      Math.max(0, Math.min(1, initial.dispatchVolume01 ?? 0.9)) * 100
+    );
     this.lineRecords = initial.lineRecords ? { ...initial.lineRecords } : {};
     this.savedProgress = initial.savedProgress ?? {
       hasDispecerSave: false,
@@ -372,7 +386,7 @@ export class MainMenu {
                   <span style="color:#38bdf8;">J1..J4</span>
                 </div>
                 <p style="margin:0;font-size:0.74rem;line-height:1.45;color:#cbd5e1;">
-                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>Mezerník</b> je kolejnicová brzda, <b>B</b> zvonek, <b>F</b> vystoupení/interakce, <b>U</b> stěrače, <b>T</b> tempomat, <b>R</b> zrcátko, <b>P</b> pískování, <b>A/D/X</b> blinkry, <b>H</b> skryje 2D HUD, <b>C</b> přepíná 3 kamery, <b>F3</b> zobrazí FPS a Draw Calls.
+                  Každý stisk <b>W/S</b> posune řadič o 1 stupeň a drží ho. <b>Q</b> skočí na 0 % Výběh, <b>Mezerník</b> je kolejnicová brzda, <b>B</b> zvonek, <b>F</b> vystoupení/interakce, <b>U</b> stěrače, <b>T</b> tempomat, <b>R</b> zrcátko, <b>P</b> pískování, <b>O</b> vysílačka dispečinku, <b>A/D/X</b> blinkry, <b>H</b> skryje 2D HUD, <b>C</b> přepíná 3 kamery, <b>F3</b> zobrazí FPS a Draw Calls.
                 </p>
               </div>
             </div>
@@ -389,9 +403,29 @@ export class MainMenu {
                   <span data-role="volume-pct" style="font-weight:800;color:#38bdf8;font-variant-numeric:tabular-nums;">${Math.round(initial.volume01 * 100)} %</span>
                 </div>
                 <input data-role="volume-slider" type="range" min="0" max="100" step="1" value="${Math.round(initial.volume01 * 100)}" style="width:100%;accent-color:#0284c7;cursor:pointer;margin-bottom:10px;" />
-                <button type="button" data-role="test-bell-btn" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(56,189,248,0.5);background:rgba(14,116,144,0.32);color:#e0f2fe;">
-                  Vyzkoušet zvonek
-                </button>
+
+                <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(148,163,184,0.2);">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                    <span style="font-size:0.78rem;font-weight:700;color:#cbd5e1;">Vysílačka dispečinku DPO</span>
+                    <button type="button" data-role="dispatch-enabled-btn" style="cursor:pointer;padding:3px 10px;border-radius:999px;font-size:0.72rem;font-weight:800;border:1px solid rgba(56,189,248,0.5);background:${this.dispatchEnabledState ? 'rgba(14,116,144,0.42)' : 'rgba(30,41,59,0.75)'};color:${this.dispatchEnabledState ? '#e0f2fe' : '#94a3b8'};">
+                      ${this.dispatchEnabledState ? 'Zapnuta' : 'Vypnuta'}
+                    </button>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:0.76rem;color:#94a3b8;margin-bottom:4px;">
+                    <span>Hlasitost vysílačky</span>
+                    <span data-role="dispatch-volume-pct" style="font-weight:800;color:#38bdf8;font-variant-numeric:tabular-nums;">${initialDispatchVolPct} %</span>
+                  </div>
+                  <input data-role="dispatch-volume-slider" type="range" min="0" max="100" step="1" value="${initialDispatchVolPct}" style="width:100%;accent-color:#0284c7;cursor:pointer;margin-bottom:10px;" />
+                </div>
+
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" data-role="test-bell-btn" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(56,189,248,0.5);background:rgba(14,116,144,0.32);color:#e0f2fe;">
+                    Vyzkoušet zvonek
+                  </button>
+                  <button type="button" data-role="test-dispatch-btn" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;border:1px solid rgba(56,189,248,0.5);background:rgba(14,116,144,0.32);color:#e0f2fe;">
+                    Zkouška vysílačky
+                  </button>
+                </div>
               </div>
 
               <div style="padding:14px 16px;border-radius:12px;background:rgba(2,6,23,0.62);border:1px solid rgba(56,189,248,0.35);">
@@ -472,6 +506,10 @@ export class MainMenu {
     this.volumeSliderEl = this.backdrop.querySelector('[data-role="volume-slider"]')!;
     this.volumePctEl = this.backdrop.querySelector('[data-role="volume-pct"]')!;
     this.testBellBtn = this.backdrop.querySelector('[data-role="test-bell-btn"]')!;
+    this.dispatchEnabledBtn = this.backdrop.querySelector('[data-role="dispatch-enabled-btn"]')!;
+    this.dispatchVolumeSliderEl = this.backdrop.querySelector('[data-role="dispatch-volume-slider"]')!;
+    this.dispatchVolumePctEl = this.backdrop.querySelector('[data-role="dispatch-volume-pct"]')!;
+    this.testDispatchBtn = this.backdrop.querySelector('[data-role="test-dispatch-btn"]')!;
     this.graphicsDescEl = this.backdrop.querySelector('[data-role="menu-graphics-desc"]')!;
 
     for (const id of GRAPHICS_PRESET_ORDER) {
@@ -582,6 +620,26 @@ export class MainMenu {
 
     this.testBellBtn.addEventListener('click', () => {
       this.callbacks.onTestBell();
+    });
+
+    this.dispatchEnabledBtn.addEventListener('click', () => {
+      this.dispatchEnabledState = !this.dispatchEnabledState;
+      this.dispatchEnabledBtn.textContent = this.dispatchEnabledState ? 'Zapnuta' : 'Vypnuta';
+      this.dispatchEnabledBtn.style.background = this.dispatchEnabledState
+        ? 'rgba(14,116,144,0.42)'
+        : 'rgba(30,41,59,0.75)';
+      this.dispatchEnabledBtn.style.color = this.dispatchEnabledState ? '#e0f2fe' : '#94a3b8';
+      this.callbacks.onDispatchEnabledChange?.(this.dispatchEnabledState);
+    });
+
+    this.dispatchVolumeSliderEl.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, Number(this.dispatchVolumeSliderEl.value) || 0));
+      this.dispatchVolumePctEl.textContent = `${pct} %`;
+      this.callbacks.onDispatchVolumeChange?.(pct / 100);
+    });
+
+    this.testDispatchBtn.addEventListener('click', () => {
+      this.callbacks.onTestDispatch?.();
     });
 
     window.addEventListener('keydown', this.handleCaptureKeyDown, true);

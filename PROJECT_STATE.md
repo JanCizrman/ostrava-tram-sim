@@ -94,11 +94,16 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **100% souvislé trolejové vedení a sloupy (`src/render/chunkMeshBuilder.ts`, `src/world/stopPlacement.ts`):** Sjednocení zdrojových kolejí v `buildCatenaryMeshes` přes `deduplicateTracks(chunk.tracks, allTracks)`, výpočet bounding box/sphere (`+24 m`) a `userData.isTrackOrRoad = true` proti frustum cullingu drátů, sjednocení LOD výložníků/táhel (`midDetail`) se sloupy, rozšíření `MAX_POLE_ARM_REACH = 11.5` a podélný fallback posun sloupů (`[-6, 6, -11, 11]`) přes křižovatky a zastávky.
   - **Bezkolizní čočky a spojité přejezdové desky (`src/core/trafficSignals.ts`, `src/render/trafficSignalVisuals.ts`, `src/render/chunkMeshBuilder.ts`):** Umístění tramvajových i silničních návěstidel přísně před křižovatku s odstupem `MIN_SIGNAL_TRACK_CLEARANCE = 1.85 m` mimo všechny koleje i `MIN_SIGNAL_ROAD_CLEARANCE = 0.50 m` mimo vozovku (včetně výložníkové konzoly `headX`/`headZ` při větším odstupu stožáru), čelní orientace hlav proti tramvaji a morfologické uzavření úzkých mezer (`<= 4.0 m`) na dělených přejezdech proti prosvítání štěrku. Ověřeno v prohlížeči (`Hlavní nádraží -> Muglinovská`, profil `Střední`): 0 chyb konzole, 0 404, 70 FPS, Draw Calls `333 / 400 (OK)`.
 
+- **Milník 19 (Integrace české vysílačky dispečinku DPO):**
+  - **Čistý modul vysílačky (`src/core/dispatchRadio.ts`, `src/core/announcements.ts`, `src/core/audio.ts`):** `DispatchAudioManager` načítá `assets/audio/dispatch/manifest.json` a přehrává 26 předgenerovaných `.wav` hlášení přes Web Audio pásmový filtr (`280–4200 Hz` + kompresor) s respektováním master hlasitosti/mute a samostatným nastavením hlasitosti/přepínačem vysílačky.
+  - **Prioritní fronta, cooldowny a nekoliznost:** Kritické události (`derailment_accident`, `medical_emergency`) předbíhají běžná hlášení a nepřekrývají se s hlášením zastávek (`DpoAnnouncementPlayer.isPlaying` + obousměrné odložení); kategorie mají vlastní cooldowny (`45–90 s`) a rotaci hlášek.
+  - **Kontextové spouštění, klávesa `O` & HUD titulky (`src/core/keybindings.ts`, `src/render/onFootMode.ts`, `src/render/sceneManager.ts`, `src/ui/hud.ts`, `src/ui/mainMenu.ts`):** Výjezd podle linky (`1`/`2`/`8`/obecná), porucha výhybky, pomalá jízda `15 km/h`, kluzké koleje/počasí, překážka/IZS, první pomoc, vykolejení/nehoda a zpětná vazba jízdního řádu (`>6 min` zpoždění, `>1 min` nadjetí, pochvala); manuální zkouška spojení klávesou `O` (`radioCheck`) i v menu Nastavení a nekolizní horní středový banner `DISPEČINK DPO` po dobu `durationSec + 1 s`. Ověřeno v prohlížeči (0 `console.error`, 0 HTTP 404).
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (37 souborů, 155 testů): `npx vitest run --bail 1`
+- Jednotkové testy (38 souborů, 161 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

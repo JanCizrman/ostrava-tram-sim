@@ -283,6 +283,13 @@ export class OstravaSceneManager {
   private christmasLights = false;
   private headlightMode: HeadlightMode = 'low';
   private lastAnnouncedDepartureStop = '';
+  private pendingShiftStartLine: string | null = null;
+  private shiftStartRadioDelaySec = 0;
+  private wasInSlowZone = false;
+  private wasHazardWarning = false;
+  private wasIzsWarning = false;
+  private wheelSlipRadioAccumSec = 0;
+  private lastPraiseStopsServiced = 0;
   private smoothedFps = 60;
   private lastDrawCalls = 0;
   private lastTriangles = 0;
@@ -556,6 +563,7 @@ export class OstravaSceneManager {
       },
       onToggleChristmasLights: () => this.toggleChristmasLights(),
       onToggleMute: () => this.toggleMute(),
+      onToggleDispatch: () => this.toggleDispatchRadio(),
       onSelectGraphicsPreset: (presetId) => {
         this.audio.unlock();
         this.applyGraphicsPreset(presetId);
@@ -718,6 +726,8 @@ export class OstravaSceneManager {
       {
         keyBindings: this.keyBindings,
         volume01: this.audio.getMasterVolume(),
+        dispatchVolume01: this.audio.getDispatchRadio().getVolume(),
+        dispatchEnabled: this.audio.getDispatchRadio().isEnabled(),
         timeOfDay: this.timeOfDay,
         graphicsPreset: this.graphicsPreset,
         selectedTramModel: this.selectedTramModel,
@@ -767,6 +777,15 @@ export class OstravaSceneManager {
         onTestBell: () => {
           this.audio.unlock();
           this.audio.playBell();
+        },
+        onDispatchVolumeChange: (vol01) => {
+          this.audio.getDispatchRadio().setVolume(vol01);
+        },
+        onDispatchEnabledChange: (enabled) => {
+          this.audio.getDispatchRadio().setEnabled(enabled);
+        },
+        onTestDispatch: () => {
+          this.triggerManualRadioCheck();
         },
         onResetProgress: () => this.handleResetProgress(),
       }
@@ -1123,6 +1142,14 @@ export class OstravaSceneManager {
     this.missionTracker.setData(this.gameplaySession.getTrackerView(this.career));
     this.lastAnnouncedDepartureStop = '';
     this.audio.resetAnnouncementHistory();
+    this.audio.getDispatchRadio().resetForShift();
+    this.pendingShiftStartLine = shift.lineNumber;
+    this.shiftStartRadioDelaySec = 1.4;
+    this.wasInSlowZone = false;
+    this.wasHazardWarning = false;
+    this.wasIzsWarning = false;
+    this.wheelSlipRadioAccumSec = 0;
+    this.lastPraiseStopsServiced = 0;
     this.hazards?.regenerateForShift(
       this.trackNetwork,
       shift.spawnPosition,
@@ -1392,6 +1419,14 @@ export class OstravaSceneManager {
     if (atm === 'winter' && !this.christmasLights) {
       this.christmasLights = true;
       this.tram.setChristmasLightsEnabled(true);
+    }
+    if (
+      this.hasStartedShift &&
+      !this.mainMenu.isVisible() &&
+      !this.dispecerScreen.isVisible() &&
+      (atm === 'rain' || atm === 'winter')
+    ) {
+      this.audio.getDispatchRadio().triggerSlipWeather();
     }
   }
 
@@ -1836,6 +1871,7 @@ export class OstravaSceneManager {
           { space: 'world', x: swNode.x, z: swNode.z, location: 'outside' },
           { switchId: swNode.id }
         );
+        this.audio.getDispatchRadio().triggerSwitchFault();
         this.setTemporaryHint('Porucha přestavníku výhybky — přehoď ručně tágem!', 3200);
         return;
       }
@@ -2185,8 +2221,28 @@ export class OstravaSceneManager {
     } else if (ev.code === kb.toggleMute) {
       ev.preventDefault();
       this.toggleMute();
+    } else if (ev.code === kb.radioCheck) {
+      ev.preventDefault();
+      this.triggerManualRadioCheck();
     }
   };
+
+  private toggleDispatchRadio(): void {
+    const radio = this.audio.getDispatchRadio();
+    const next = !radio.isEnabled();
+    radio.setEnabled(next);
+    this.setTemporaryHint(next ? 'Vysílačka dispečinku: ZAP' : 'Vysílačka dispečinku: VYP', 1500);
+  }
+
+  private triggerManualRadioCheck(): void {
+    this.audio.unlock();
+    const radio = this.audio.getDispatchRadio();
+    if (!radio.isEnabled()) {
+      this.setTemporaryHint('Vysílačka dispečinku je vypnutá', 1800);
+      return;
+    }
+    radio.triggerRadioCheck(this.hasStartedShift ? this.activeLineNumber : null);
+  }
 
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
     if (this.onFoot.isActive()) {
@@ -2264,6 +2320,12 @@ export class OstravaSceneManager {
       ? this.hazards.evaluateSlowZone(this.tramState.position, this.trackNetwork)
       : { active: false, limitKmh: null, upcomingMeters: null, zone: null };
     this.slowZoneActive = slowEval.active;
+    if (!dtPaused) {
+      if (slowEval.active && !this.wasInSlowZone) {
+        this.audio.getDispatchRadio().triggerSlowZone();
+      }
+      this.wasInSlowZone = slowEval.active;
+    }
 
     const effectiveCruiseTargetMs =
       this.cruiseControlActive && this.activeTramProfile.hasCruiseControl
@@ -2483,6 +2545,10 @@ export class OstravaSceneManager {
           playerVel
         );
         this.izsWarningActive = izsEval.warningActive;
+        if (this.izsWarningActive && !this.wasIzsWarning) {
+          this.audio.getDispatchRadio().triggerObstacleTraffic('izs');
+        }
+        this.wasIzsWarning = this.izsWarningActive;
         this.audio.updateIzsSiren(
           izsEval.distanceMeters,
           izsEval.radialVelocityMs,
@@ -2525,6 +2591,7 @@ export class OstravaSceneManager {
             this.cameraController.triggerShake(0.32, 0.55);
             this.timetable.recordViolation(40, hit.cause);
             this.audio.playCollisionImpact();
+            this.audio.getDispatchRadio().triggerDerailmentAccident('accident');
             this.incidentModal.show({
               kind: 'collision',
               title: 'Dopravní nehoda soupravy',
@@ -2558,6 +2625,7 @@ export class OstravaSceneManager {
               this.tramState = { ...this.tramState, speed: 0, controller: 0, braking: true };
               this.timetable.recordViolation(50, derailEval.reason);
               this.audio.playCollisionImpact();
+              this.audio.getDispatchRadio().triggerDerailmentAccident('derailment');
             } else if (derailEval.warning) {
               this.cameraController.triggerShake(0.06, 0.12);
               this.setTemporaryHint(derailEval.reason, 1200);
@@ -2601,6 +2669,41 @@ export class OstravaSceneManager {
     this.tram.updateDoors(dt, tt.doorPhase);
     if (!dtPaused) {
       this.stepOnFootTasks(dt, nowMs, pose, doorsOpenNow, tt, footRes);
+
+      const radio = this.audio.getDispatchRadio();
+      if (this.pendingShiftStartLine !== null) {
+        this.shiftStartRadioDelaySec -= dt;
+        if (this.shiftStartRadioDelaySec <= 0) {
+          const line = this.pendingShiftStartLine;
+          this.pendingShiftStartLine = null;
+          radio.triggerShiftStart(line);
+        }
+      }
+
+      if (this.tramState.wheelSlipActive) {
+        this.wheelSlipRadioAccumSec += dt;
+        if (this.wheelSlipRadioAccumSec >= 0.5) {
+          this.wheelSlipRadioAccumSec = 0;
+          radio.triggerSlipWeather();
+        }
+      } else {
+        this.wheelSlipRadioAccumSec = 0;
+      }
+
+      if (tt.scheduleDeviationSec > 360) {
+        radio.triggerScheduleFeedback('delay');
+      } else if (tt.scheduleDeviationSec < -60) {
+        radio.triggerScheduleFeedback('early');
+      } else if (
+        tt.stopsServiced >= 2 &&
+        tt.stopsServiced > this.lastPraiseStopsServiced &&
+        tt.onTimeStopsServiced >= 2 &&
+        Math.abs(tt.scheduleDeviationSec) <= 15 &&
+        tt.stopsServiced % 2 === 0
+      ) {
+        this.lastPraiseStopsServiced = tt.stopsServiced;
+        radio.triggerScheduleFeedback('praise');
+      }
     }
 
     const pedRes = this.pedestrianSim.step(dt, {
@@ -2799,6 +2902,10 @@ export class OstravaSceneManager {
     if (this.hazards) {
       const hazRes = this.hazards.step(pose.frontSection, pose.frontSection.heading, dt);
       this.hazardWarningActive = hazRes.warningActive;
+      if (!dtPaused && this.hazardWarningActive && !this.wasHazardWarning) {
+        this.audio.getDispatchRadio().triggerObstacleTraffic('vehicle');
+      }
+      this.wasHazardWarning = this.hazardWarningActive;
     }
 
     const pantoTriggered = this.pantographSparks.update({
@@ -3021,6 +3128,8 @@ export class OstravaSceneManager {
       sandingActive: Boolean(this.tramState.sandingActive),
       wheelSlipActive: Boolean(this.tramState.wheelSlipActive),
       blinkerState: this.blinkerState,
+      dispatchRadio: this.audio.getDispatchRadio().getState(),
+      dispatchEnabled: this.audio.getDispatchRadio().isEnabled(),
       dispecerTakeover: this.takeoverSession
         ? {
             active: true,
@@ -3165,6 +3274,7 @@ export class OstravaSceneManager {
       );
       if (spawned.some((t) => t.kind === 'firstAid')) {
         this.audio.playDoorWarning();
+        this.audio.getDispatchRadio().triggerMedicalEmergency();
         this.setTemporaryHint(
           'Cestujícímu v zadní části vozu se udělalo nevolno! Zastav na bezpečném místě a poskytni pomoc.',
           5000

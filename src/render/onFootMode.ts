@@ -215,6 +215,7 @@ export class OnFootModeController {
       ev.code === kb.cycleTimeOfDay ||
       ev.code === kb.cycleHeadlights ||
       ev.code === kb.toggleMute ||
+      ev.code === kb.radioCheck ||
       ev.code === 'F3' ||
       ev.code === 'F9' ||
       ev.code === 'Escape'
