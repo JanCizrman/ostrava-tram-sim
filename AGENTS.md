@@ -25,6 +25,7 @@ Tento dokument definuje architekturu, pracovní příkazy a pravidla úspory kv�
 - **Dev server:** `npm run dev`
 - **Typecheck:** `npx tsc --noEmit`
 - **Build:** `npm run build` (s RTK: `rtk npm run build`)
+- **Desktop release & zástupce na Ploše:** `npm run release:desktop` — po každém dokončeném milníku nebo viditelné změně hry vždy přestav Electron aplikaci (`release/`) a aktualizuj zástupce na Ploše (`Ostrava Tram Simulator (DPO).lnk`)!
 - **Cílené unit testy:** `npx vitest run <soubor> --bail 1` (s RTK: `rtk npx vitest run <soubor> --bail 1`)
 - **Stažení OSM dat:** `python tools/fetch_ostrava_osm.py` (přidej `--full-ostrava` pro celou síť DPO)
 

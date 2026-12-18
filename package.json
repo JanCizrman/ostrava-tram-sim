@@ -13,7 +13,8 @@
     "deploy": "vite build && gh-pages -d dist",
     "electron:dev": "node scripts/electron-dev.mjs",
     "electron:pack": "npm run build && electron-builder --dir",
-    "electron:build": "npm run build && electron-builder --win portable"
+    "electron:build": "npm run build && electron-builder --win portable",
+    "release:desktop": "node scripts/sync-desktop.mjs"
   },
   "dependencies": {
     "three": "^0.175.0"
