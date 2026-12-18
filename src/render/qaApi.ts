@@ -1,0 +1,110 @@
+import type { TimeOfDay } from '../core/lightingPresets.ts';
+import type { StopPoint } from '../core/trackGraph.ts';
+
+export interface TramQaStateSnapshot {
+  stop: string;
+  speedKmh: number;
+  fps: number;
+  drawCalls: number;
+  passengers: number;
+}
+
+export interface TramQaTeleportResult {
+  stop: string;
+  x: number;
+  z: number;
+  loadedChunks: number;
+}
+
+export interface TramQaApi {
+  teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null>;
+  setTimeOfDay(mode: TimeOfDay): void;
+  getState(): TramQaStateSnapshot;
+}
+
+declare global {
+  interface Window {
+    __tramQA?: TramQaApi;
+  }
+}
+
+export function shouldEnableQaApi(isDev: boolean, search: string): boolean {
+  if (isDev) {
+    return true;
+  }
+  try {
+    const params = new URLSearchParams(search);
+    return params.get('qa') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Resolves a stop by index or name (diacritics- and case-insensitive).
+ * Prefers stops belonging to the active line before falling back to all known stops.
+ */
+export function resolveStopForTeleport(
+  stopNameOrIndex: string | number,
+  activeLineStops: readonly StopPoint[],
+  fallbackStops: readonly StopPoint[] = []
+): StopPoint | null {
+  const preferredPool = activeLineStops.length > 0 ? activeLineStops : fallbackStops;
+  if (preferredPool.length === 0) {
+    return null;
+  }
+
+  if (typeof stopNameOrIndex === 'number' && Number.isFinite(stopNameOrIndex)) {
+    const idx = Math.trunc(stopNameOrIndex);
+    if (idx >= 0 && idx < preferredPool.length) {
+      return preferredPool[idx];
+    }
+    return null;
+  }
+
+  const query = normalizeText(String(stopNameOrIndex));
+  if (!query) {
+    return null;
+  }
+
+  const pools =
+    activeLineStops.length > 0 && fallbackStops.length > 0
+      ? [activeLineStops, fallbackStops]
+      : [preferredPool];
+
+  for (const pool of pools) {
+    const exact = pool.find((s) => normalizeText(s.name) === query);
+    if (exact) return exact;
+    const partial = pool.find((s) => normalizeText(s.name).includes(query));
+    if (partial) return partial;
+  }
+
+  return null;
+}
+
+export function installTramQaApi(
+  target: { __tramQA?: TramQaApi } | undefined,
+  api: TramQaApi,
+  isDev: boolean,
+  search: string
+): boolean {
+  if (!target || !shouldEnableQaApi(isDev, search)) {
+    return false;
+  }
+  target.__tramQA = api;
+  return true;
+}
+
+export function uninstallTramQaApi(target: { __tramQA?: TramQaApi } | undefined): void {
+  if (target && '__tramQA' in target) {
+    delete target.__tramQA;
+  }
+}

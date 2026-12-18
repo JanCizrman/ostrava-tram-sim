@@ -104,6 +104,17 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Oprava interiéru `Stadler Tango NF2`, kloubu a oken (`src/render/tramModel.ts`, `src/render/tramInterior.ts`, `src/render/onFootMode.ts`, `src/render/sceneManager.ts`):** Nahrazen černý strop světlým stropním panelem (`interiorCeilingMat`), přidány dva podélné LED osvětlovací pásy pod rovinou stropu (`y = 2.724`), svislé žluté tyče čistě ukotveny od podlahy (`0.59 m`) do stropu (`2.74 m`), bočnice osazeny průhlednými tónovanými okny (`sideWindowGlassMat`) pro viditelnost dovnitř zvenku i ze zrcátka dveří, skryt hranatý avatar řidiče uvnitř salónu a zjemněna/zprůhledněna přepážka kabiny (`cabDoorMesh`), a opraven kloubový měch (tmavá guma, lícující podlaha s otočným kruhem točny a délka striktně v 1,6m mezeře kloubu bez šikmého zasahování do zadní uličky).
   - **Viditelní cestující uvnitř vozu (`src/core/interiorPassengers.ts`, `src/render/tramModel.ts`):** Čistý slotový systém (sedící na DPO sedačkách + stojící u tyčí mimo středovou uličku) napojený 1:1 na živé nastupování/vystupování a renderovaný přes 3 sdílené `InstancedMesh` vrstvy na článek (trup, hlava, nohy). Ověřeno v `/browser` (`1920×1080`, `Střední`): 0 `console.error`, 0 HTTP 404, 50–100 FPS, Draw Calls `196–242 / 400 (OK)`.
 
+- **Milník 21 (Skutečný Loading screen + lehký Dev/QA teleport `window.__tramQA`):**
+  - **Stavový automat a DPO overlay (`src/core/loadingState.ts`, `src/ui/loadingScreen.ts`, `src/render/sceneManager.ts`):** Skutečný loading screen bez falešných časovačů při prvním startu i při zahájení/restartu směny z hlavního menu, napojený na fáze `network` → `textures` → `chunks` → `audio` → `ready` (monotónní postup `0–100 %`, české popisky, tipy k ovládání, fade-out i záložní pojistka při chybě nekritického assetu). Hlavní menu a Pause menu zůstaly beze změny.
+  - **Minimalistické Dev/QA API (`src/render/qaApi.ts`, `src/render/sceneManager.ts`, `tests/loadingAndQa.test.ts`):** Objekt `window.__tramQA` je aktivní pouze při `import.meta.env.DEV === true` nebo `?qa=1` (v produkci bez `?qa=1` se nevytváří). Nabízí `teleportToStop(stopNameOrIndex)`, `setTimeOfDay('day' | 'dusk' | 'night')` a `getState()`.
+
+## Dev/QA API (`window.__tramQA`)
+
+Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje).
+V konzoli spusťte `await window.__tramQA.teleportToStop('Mírové náměstí')` (případně index zastávky na aktivní lince) — souprava se vynuluje, přesune včetně obou článků i kamery a okamžitě dotáhne okolní chunky.
+Denní dobu přepnete přes `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')`.
+Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, fps, drawCalls, passengers }`).
+
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`

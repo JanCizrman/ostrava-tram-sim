@@ -6,6 +6,7 @@ import {
   GRAPHICS_STORAGE_KEY,
   DEFAULT_TRAM_WALK_LAYOUT,
   FIRST_AID_STEP_LABELS,
+  LoadingStateMachine,
   OnFootTaskManager,
   PedestrianSimulation,
   SELECTABLE_3D_TRAM_MODELS,
@@ -29,6 +30,7 @@ import {
   evaluatePlayerIzsInteraction,
   extractSavedProgressSummary,
   findNearestStop,
+  findPlatformAlignedSpawnForCandidates,
   findRerailOffset,
   formatHeadlightLabel,
   formatKeyCodeLabel,
@@ -134,6 +136,14 @@ import { DispecerScreen, type DispecerTakeoverRequest } from '../ui/dispecer/dis
 import { DriverReportModal } from '../ui/driverReportModal.ts';
 import { IncidentModal } from '../ui/incidentModal.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
+import { LoadingScreen } from '../ui/loadingScreen.ts';
+import {
+  installTramQaApi,
+  resolveStopForTeleport,
+  uninstallTramQaApi,
+  type TramQaStateSnapshot,
+  type TramQaTeleportResult,
+} from './qaApi.ts';
 import { TramMinimap } from '../ui/minimap.ts';
 import { MissionTracker } from '../ui/missionTracker.ts';
 import { OnFootHud } from '../ui/onFootHud.ts';
@@ -220,6 +230,10 @@ export class OstravaSceneManager {
   private readonly postProcessing: PostProcessingPipeline;
   private readonly weatherParticles = new WeatherParticleSystem();
   private readonly hud: TramHud;
+  private readonly loadingMachine = new LoadingStateMachine(0);
+  private readonly loadingScreen: LoadingScreen;
+  private pbrInitPromise: Promise<void> = Promise.resolve();
+  private activeLineStops: StopPoint[] = [];
   private readonly mainMenu: MainMenu;
   private readonly driverReportModal: DriverReportModal;
   private readonly incidentModal: IncidentModal;
@@ -536,13 +550,21 @@ export class OstravaSceneManager {
     }
 
     const initialGfx = getGraphicsPreset(this.graphicsPreset);
-    void initRealPbrMaterials(
+    this.pbrInitPromise = initRealPbrMaterials(
       Math.min(initialGfx.maxAnisotropy, this.renderer.capabilities.getMaxAnisotropy())
-    ).then(() => {
-      if (!this.disposed) {
-        this.applyGroundMaterial(getAtmospherePreset(this.atmosphere));
-      }
-    });
+    )
+      .then(() => {
+        if (!this.disposed) {
+          this.applyGroundMaterial(getAtmospherePreset(this.atmosphere));
+        }
+      })
+      .catch(() => {});
+
+    this.loadingScreen = new LoadingScreen(container);
+    this.loadingScreen.show(
+      'Simulátor ostravské tramvaje',
+      this.loadingMachine.enterPhase('network', 'Inicializace mapy DPO…', 0)
+    );
 
     this.keyBindings = loadKeyBindings(storage);
     this.hud = new TramHud(container, {
@@ -855,6 +877,17 @@ export class OstravaSceneManager {
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('pointerdown', this.onFirstGesture);
     window.addEventListener('beforeunload', this.onBeforeUnload);
+
+    installTramQaApi(
+      window,
+      {
+        teleportToStop: (stopNameOrIndex) => this.teleportToStop(stopNameOrIndex),
+        setTimeOfDay: (mode) => this.applyAtmosphere(mode),
+        getState: () => this.getQaStateSnapshot(),
+      },
+      Boolean(import.meta.env.DEV),
+      window.location.search
+    );
   }
 
   private readonly onWindowBlur = (): void => {
@@ -867,8 +900,33 @@ export class OstravaSceneManager {
     }
   };
 
+  private withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => resolve(null), timeoutMs);
+      promise
+        .then((value) => {
+          window.clearTimeout(timer);
+          resolve(value);
+        })
+        .catch(() => {
+          window.clearTimeout(timer);
+          resolve(null);
+        });
+    });
+  }
+
+  private reportLoading(
+    phase: 'network' | 'textures' | 'chunks' | 'audio' | 'ready',
+    detail = '',
+    fraction01 = 0
+  ): void {
+    this.loadingScreen.update(this.loadingMachine.enterPhase(phase, detail, fraction01));
+  }
+
   async start(): Promise<void> {
+    this.reportLoading('network', 'Načítání manifestu OSM…', 0.15);
     const manifest = await this.chunkManager.init();
+    this.reportLoading('network', 'Načítání kolejí, silnic a zastávek…', 0.45);
     const [allTrackSegments, nearbyRoads, allStops] = await Promise.all([
       this.chunkManager.loadAllTrackSegments(),
       this.chunkManager.loadRoadsNearTracks(),
@@ -892,6 +950,7 @@ export class OstravaSceneManager {
             },
           ];
 
+    this.reportLoading('network', 'Sestavování kolejové sítě a výhybek…', 0.85);
     this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
     this.networkReadyResolve?.();
     this.placedPlatforms = computeStopPlatforms(this.stops, this.allTracks);
@@ -907,6 +966,7 @@ export class OstravaSceneManager {
     const startPos = initialShift.spawnPosition;
     this.activeLineNumber = initialShift.lineNumber;
     this.activeBuseDestination = initialShift.buseDestination;
+    this.activeLineStops = [...initialShift.resolvedStops];
     this.tramState = createInitialNetworkTramState(startPos, 28);
 
     const trackOrdered = this.trackNetwork.getOrderedActiveRouteStops(startPos, this.stops, 4500);
@@ -984,6 +1044,10 @@ export class OstravaSceneManager {
       this.selectedDestinationName
     );
 
+    this.reportLoading('textures', 'Čekám na PBR materiály a oblohu…', 0.35);
+    await this.withTimeout(this.pbrInitPromise, 5000);
+    this.reportLoading('textures', 'Textury a osvětlení připraveny', 1);
+
     this.tram.setBuseDisplay(this.activeLineNumber, this.activeBuseDestination);
     this.tram.setHeadlightMode(this.headlightMode);
     this.applyAtmosphere(this.atmosphere);
@@ -998,7 +1062,16 @@ export class OstravaSceneManager {
     );
     this.envManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
 
-    await this.chunkManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
+    this.reportLoading('chunks', 'Načítání okolí startovní zastávky…', 0.3);
+    await this.withTimeout(
+      this.chunkManager.updatePosition(initialPose.joint.x, initialPose.joint.z),
+      8000
+    );
+    this.reportLoading('chunks', `Načteno bloků: ${this.chunkGroups.size}`, 1);
+
+    this.reportLoading('audio', 'Načítání manifestů hlášení a vysílačky…', 0.4);
+    await this.withTimeout(this.audio.preloadManifests(), 3500);
+    this.reportLoading('ready', 'Síť DPO připravena', 1);
 
     this.lastTimeMs = performance.now();
     this.loop(this.lastTimeMs);
@@ -1024,6 +1097,12 @@ export class OstravaSceneManager {
     this.audio.unlock();
     if (!this.trackNetwork) return;
 
+    this.loadingScreen.show(
+      `Linka ${selection.lineId} — příprava směny`,
+      this.loadingMachine.reset()
+    );
+    this.reportLoading('network', 'Konfigurace vozu a trasy linky…', 0.5);
+
     this.selectedTramModel = selection.tramModelId;
     this.applyTramProfile(selection.tramModelId);
     const mission = options?.mission ?? null;
@@ -1046,6 +1125,7 @@ export class OstravaSceneManager {
     this.activeLineId = selection.lineId;
     this.activeLineNumber = shift.lineNumber;
     this.activeBuseDestination = shift.buseDestination;
+    this.activeLineStops = [...shift.resolvedStops];
     this.cruiseControlActive = false;
     this.cruiseTargetKmh = null;
     this.shiftReportShown = false;
@@ -1159,12 +1239,100 @@ export class OstravaSceneManager {
     this.hasStartedShift = true;
     this.mainMenu.markStarted();
 
-    await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.reportLoading('chunks', `Generování okolí zastávky ${shift.originName}…`, 0.3);
+    await this.withTimeout(this.chunkManager.updatePosition(pose.joint.x, pose.joint.z), 8000);
     this.syncAiRoads();
+    this.reportLoading('audio', 'Kontrola hlášení a vysílačky DPO…', 0.6);
+    await this.withTimeout(this.audio.preloadManifests(), 2500);
+    this.reportLoading('ready', `Linka ${shift.lineNumber} připravena`, 1);
     this.setTemporaryHint(
       `Zahájena směna: Linka ${shift.lineNumber} → ${shift.destinationName}`,
       3000
     );
+  }
+
+  private getQaStateSnapshot(): TramQaStateSnapshot {
+    const pose = this.lastPose;
+    const nearest = pose ? findNearestStop(pose.joint.x, pose.joint.z, this.stops) : null;
+    return {
+      stop: nearest?.name ?? 'Ostrava',
+      speedKmh: Math.round(this.tramState.speed * 3.6 * 10) / 10,
+      fps: Math.round(this.smoothedFps),
+      drawCalls: this.lastDrawCalls,
+      passengers: this.tramState.passengerCount,
+    };
+  }
+
+  async teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null> {
+    if (!this.trackNetwork) return null;
+    const targetStop = resolveStopForTeleport(stopNameOrIndex, this.activeLineStops, this.stops);
+    if (!targetStop) return null;
+
+    const lineIdx = this.activeLineStops.findIndex(
+      (s) => s.id === targetStop.id || s.name === targetStop.name
+    );
+    const nextStop =
+      lineIdx >= 0 && lineIdx + 1 < this.activeLineStops.length
+        ? this.activeLineStops[lineIdx + 1]
+        : lineIdx > 0
+          ? this.activeLineStops[lineIdx - 1]
+          : null;
+
+    const matchedPlatform =
+      this.placedPlatforms.find((p) => p.stopId === targetStop.id) ??
+      this.placedPlatforms.find((p) => p.name === targetStop.name) ??
+      null;
+
+    const spawnPos = findPlatformAlignedSpawnForCandidates(
+      this.trackNetwork,
+      [{ stop: targetStop, platform: matchedPlatform }],
+      nextStop,
+      this.activeTramProfile.totalLengthMeters
+    );
+
+    this.exitOnFoot(false);
+    this.tram.setDerailmentOffset(0, 0);
+    this.derailCtl.reset();
+    this.derailStartPosition = null;
+    this.activeIncidentCollision = null;
+    this.cruiseControlActive = false;
+    this.cruiseTargetKmh = null;
+    this.controllerNotchIndex = 0;
+    this.controls.emergencyBrake = false;
+    this.collisionImmunityUntilMs = performance.now() + 2000;
+
+    this.tramState = {
+      ...this.tramState,
+      position: spawnPos,
+      speed: 0,
+      acceleration: 0,
+      controller: 0,
+      overspeed: false,
+    };
+
+    this.lastPose = null;
+    const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
+    this.lastPose = pose;
+    this.prevNosePos = { x: pose.cabEye.x, z: pose.cabEye.z };
+    this.tram.updateFromPose(pose);
+    this.cameraController.update(pose);
+    this.groundMesh.position.set(
+      snapGroundCoordinate(pose.joint.x),
+      Y_GROUND_BASE,
+      snapGroundCoordinate(pose.joint.z)
+    );
+    this.envManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.landmarks?.updateVisibility(pose.joint);
+
+    await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.syncAiRoads();
+
+    return {
+      stop: targetStop.name,
+      x: Math.round(pose.joint.x * 100) / 100,
+      z: Math.round(pose.joint.z * 100) / 100,
+      loadedChunks: this.chunkGroups.size,
+    };
   }
 
   private applyTramProfile(modelId: TramModelId): void {
@@ -3394,6 +3562,8 @@ export class OstravaSceneManager {
     window.removeEventListener('pointerdown', this.onFirstGesture);
     window.removeEventListener('beforeunload', this.onBeforeUnload);
     this.audio.dispose();
+    uninstallTramQaApi(window);
+    this.loadingScreen.dispose();
     this.photoMode.dispose();
     this.cameraController.dispose();
     this.hud.dispose();

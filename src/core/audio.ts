@@ -233,6 +233,13 @@ export class TramAudioEngine {
     return this.dispatchRadio;
   }
 
+  async preloadManifests(): Promise<void> {
+    await Promise.allSettled([
+      this.announcementPlayer.ensureManifest(),
+      this.dispatchRadio.ensureManifest(),
+    ]);
+  }
+
   isAnnouncementActive(): boolean {
     if (this.announcementPlayer.isPlaying(this.ctx)) {
       return true;
