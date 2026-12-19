@@ -2,6 +2,7 @@ import type { StopPoint, Vec2 } from './trackGraph.ts';
 import type { NetworkTramPosition, TrackNetwork } from './trackNetwork.ts';
 import type { ArticulatedPose } from './tramPhysics.ts';
 import type { RoadLike, RoadSignalApproach, TrafficSignalManager } from './trafficSignals.ts';
+import { assignSingleHeroExoticCar } from './vehicleModelsMath.ts';
 
 export type AiCarKind = 'sedan' | 'hatchback' | 'van' | 'bus';
 export type AiTramModelId = 't3_solo' | 'vario_lf' | 'stadler_nova';
@@ -42,6 +43,7 @@ export interface AiCarState {
   isEmergency?: boolean;
   emergencyKind?: EmergencyVehicleKind | null;
   sirenPhase?: number;
+  isHeroExotic?: boolean;
 }
 
 export interface AiTramState {
@@ -199,6 +201,7 @@ export interface PlayerIzsEvaluation {
   readonly radialVelocityMs: number;
   readonly bonusAwarded: boolean;
   readonly violationTriggered: boolean;
+  readonly stationaryBlockingTrack: boolean;
 }
 
 export function evaluatePlayerIzsInteraction(
@@ -206,7 +209,8 @@ export function evaluatePlayerIzsInteraction(
   playerSpeedMs: number,
   cars: readonly AiCarState[],
   tracker: IzsTrackerState,
-  playerVel: Vec2 = { x: 0, z: 0 }
+  playerVel: Vec2 = { x: 0, z: 0 },
+  playerHeading?: number
 ): PlayerIzsEvaluation {
   let nearest: AiCarState | null = null;
   let nearestDist = Infinity;
@@ -239,6 +243,7 @@ export function evaluatePlayerIzsInteraction(
       radialVelocityMs: 0,
       bonusAwarded,
       violationTriggered: false,
+      stationaryBlockingTrack: false,
     };
   }
 
@@ -253,45 +258,104 @@ export function evaluatePlayerIzsInteraction(
   const len = Math.hypot(dx, dz);
   const dirToPlayerX = len > 1e-4 ? dx / len : 0;
   const dirToPlayerZ = len > 1e-4 ? dz / len : 0;
-  const carVx = Math.sin(nearest.heading) * nearest.speedMs;
-  const carVz = Math.cos(nearest.heading) * nearest.speedMs;
+  const carSin = Math.sin(nearest.heading);
+  const carCos = Math.cos(nearest.heading);
+  const carVx = carSin * nearest.speedMs;
+  const carVz = carCos * nearest.speedMs;
   // Positive radialVelocityMs = IZS approaching listener -> higher pitch
   const radialVelocityMs =
     len > 1e-4 ? (carVx - playerVel.x) * dirToPlayerX + (carVz - playerVel.z) * dirToPlayerZ : 0;
 
   const playerKmh = Math.abs(playerSpeedMs) * 3.6;
+  const izsKmh = Math.abs(nearest.speedMs) * 3.6;
   let bonusAwarded = false;
   let violationTriggered = false;
+  let stationaryBlockingTrack = false;
+  let warningActive = false;
 
-  if (nearestDist <= 42 && playerKmh <= 20) {
-    tracker.wasYieldingClose = true;
-  } else if (
-    nearestDist <= 10 &&
-    playerKmh > 25 &&
-    !tracker.resolvedCarIds.has(nearest.id)
-  ) {
-    tracker.resolvedCarIds.add(nearest.id);
-    violationTriggered = true;
-  }
+  // Determine tram forward vector (from explicit heading or non-trivial velocity)
+  const velMag = Math.hypot(playerVel.x, playerVel.z);
+  const fwdKnown = playerHeading !== undefined || velMag > 0.1;
+  const fwdX = playerHeading !== undefined ? Math.sin(playerHeading) : velMag > 0.1 ? playerVel.x / velMag : 0;
+  const fwdZ = playerHeading !== undefined ? Math.cos(playerHeading) : velMag > 0.1 ? playerVel.z / velMag : 1;
 
-  if (
-    nearestDist >= 52 &&
-    tracker.wasYieldingClose &&
-    !tracker.resolvedCarIds.has(nearest.id)
-  ) {
-    tracker.resolvedCarIds.add(nearest.id);
-    bonusAwarded = true;
+  // Position of IZS relative to tram in tram's local forward/right axes
+  const relIzsX = nearest.x - playerPos.x;
+  const relIzsZ = nearest.z - playerPos.z;
+  const along = relIzsX * fwdX + relIzsZ * fwdZ;
+  const lateral = Math.abs(relIzsX * -fwdZ + relIzsZ * fwdX);
+
+  const isResolved = tracker.resolvedCarIds.has(nearest.id);
+
+  if (izsKmh < 1.0) {
+    // Stationary IZS: never penalize failure to yield.
+    // Only warn (cautious pass) if it physically encroaches on the track gauge ahead.
+    const isBlockingProfile = fwdKnown
+      ? along >= -6 && along <= 42 && lateral <= 2.35
+      : nearestDist <= 3.0;
+    stationaryBlockingTrack = isBlockingProfile;
+    warningActive = isBlockingProfile;
+  } else if (izsKmh <= 5.0) {
+    // Transition speed (creeping / stopping): caution only, no yield violation.
+    warningActive = nearestDist <= 45 && !isResolved;
+  } else {
+    // Actively moving IZS (> 5 km/h) with lights/siren.
+    warningActive = nearestDist <= 65 && !isResolved;
+
+    // Check whether tram is genuinely crossing IZS path or forcing it to brake.
+    const izsTowardTram = carSin * dirToPlayerX + carCos * dirToPlayerZ > 0.25;
+    let closeTrajectoryCrossing = false;
+    if (nearestDist <= 28) {
+      const steps = 6;
+      const horizonSec = 2.5;
+      for (let s = 1; s <= steps; s++) {
+        const t = (horizonSec * s) / steps;
+        const ptx = playerPos.x + playerVel.x * t;
+        const ptz = playerPos.z + playerVel.z * t;
+        const itx = nearest.x + carVx * t;
+        const itz = nearest.z + carVz * t;
+        if (Math.hypot(ptx - itx, ptz - itz) <= 4.0) {
+          closeTrajectoryCrossing = true;
+          break;
+        }
+      }
+    }
+    const crossingOrForcingBrake = izsTowardTram || closeTrajectoryCrossing || Boolean(nearest.braking);
+
+    if (nearestDist <= 42 && playerKmh <= 20) {
+      tracker.wasYieldingClose = true;
+    } else if (
+      nearestDist <= 12 &&
+      playerKmh > 25 &&
+      crossingOrForcingBrake &&
+      !isResolved
+    ) {
+      tracker.resolvedCarIds.add(nearest.id);
+      violationTriggered = true;
+    }
+
+    if (
+      nearestDist >= 52 &&
+      tracker.wasYieldingClose &&
+      !isResolved
+    ) {
+      tracker.resolvedCarIds.add(nearest.id);
+      bonusAwarded = true;
+    }
+
+    warningActive = nearestDist <= 65 && !tracker.resolvedCarIds.has(nearest.id);
   }
 
   tracker.lastDistanceMeters = nearestDist;
 
   return {
-    warningActive: nearestDist <= 65 && !tracker.resolvedCarIds.has(nearest.id),
+    warningActive,
     emergencyCar: nearest,
     distanceMeters: nearestDist,
     radialVelocityMs,
     bonusAwarded,
     violationTriggered,
+    stationaryBlockingTrack,
   };
 }
 
@@ -964,6 +1028,7 @@ export class AiTrafficManager {
         sirenPhase: 0,
       });
     }
+    assignSingleHeroExoticCar(this.cars);
   }
 
   clearCarFromAccident(carId: number, playerPos: Vec2): void {
@@ -1665,6 +1730,7 @@ export class AiTrafficManager {
         });
         spawned++;
       }
+      assignSingleHeroExoticCar(this.cars);
     }
   }
 

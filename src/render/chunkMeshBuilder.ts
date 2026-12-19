@@ -50,8 +50,9 @@ import {
   polygonSignedArea,
   type BuildingStyleBuffers,
 } from './buildingGeometry.ts';
+import { selectParkedVariantsForChunk } from '../core/vehicleModelsMath.ts';
 import { getSharedTextureLibrary } from './textures.ts';
-import { getCachedVehicleModelLibrary } from './vehicleModels.ts';
+import { getCachedVehicleModelLibrary, type NormalizedVehicleModel } from './vehicleModels.ts';
 import {
   applyTreeCrownShader,
   createShrubGeometry,
@@ -66,6 +67,39 @@ const SLEEPER_SPACING = 0.68;
 
 const texLib = getSharedTextureLibrary();
 const facadeNightUniform = { value: 0.0 };
+
+const customParkedMaterialsCache = new Map<
+  string,
+  { body: THREE.MeshPhysicalMaterial; trim: THREE.MeshStandardMaterial }
+>();
+
+function getCustomParkedMaterials(
+  variantName: string,
+  model: NormalizedVehicleModel
+): { body: THREE.MeshPhysicalMaterial; trim: THREE.MeshStandardMaterial } {
+  const existing = customParkedMaterialsCache.get(variantName);
+  if (existing) return existing;
+  const created = {
+    body: new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      map: model.bodyTexture ?? null,
+      roughness: 0.3,
+      metalness: 0.2,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 1.1,
+    }),
+    trim: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: model.trimTexture ?? null,
+      roughness: 0.72,
+      metalness: 0.15,
+      envMapIntensity: 0.65,
+    }),
+  };
+  customParkedMaterialsCache.set(variantName, created);
+  return created;
+}
 
 // Shared materials per renderer lifetime so chunk unload never breaks other chunks
 const sharedMaterials = {
@@ -2428,8 +2462,88 @@ function buildStreetDetailsMeshes(
   const dummy = new THREE.Object3D();
   if (parkedCars.length > 0) {
     const vehicleLib = getCachedVehicleModelLibrary();
-    const parkedModel = vehicleLib?.slots.sedan ?? null;
-    if (parkedModel) {
+    const hasCustom =
+      vehicleLib !== null && vehicleLib.availableCivilianVariants.length > 0;
+
+    if (hasCustom && vehicleLib) {
+      // Max 2 diverse custom prototypes per chunk to stay well under Draw Calls budget.
+      const chosenVariants = selectParkedVariantsForChunk(
+        chunk.cx,
+        chunk.cz,
+        vehicleLib.availableCivilianVariants
+      );
+      const buckets: { name: string; model: NormalizedVehicleModel; items: typeof parkedCars }[] = [];
+      for (const name of chosenVariants) {
+        const model = vehicleLib.customVariants[name];
+        if (model) {
+          buckets.push({ name, model, items: [] });
+        }
+      }
+      if (buckets.length > 0) {
+        parkedCars.forEach((c, idx) => {
+          buckets[idx % buckets.length].items.push(c);
+        });
+        for (const bucket of buckets) {
+          if (bucket.items.length === 0) continue;
+          const mats = getCustomParkedMaterials(bucket.name, bucket.model);
+          const paintInst = new THREE.InstancedMesh(
+            bucket.model.paintGeom,
+            mats.body,
+            bucket.items.length
+          );
+          paintInst.castShadow = true;
+          paintInst.receiveShadow = true;
+          paintInst.name = `chunk-parked-custom-${bucket.name}-bodies`;
+          paintInst.userData.nearDetail = true;
+
+          const glassInst = bucket.model.glassGeom
+            ? new THREE.InstancedMesh(
+                bucket.model.glassGeom,
+                sharedMaterials.parkedCarGlass,
+                bucket.items.length
+              )
+            : null;
+          if (glassInst) {
+            glassInst.name = `chunk-parked-custom-${bucket.name}-cabins`;
+            glassInst.userData.nearDetail = true;
+          }
+
+          const trimInst = bucket.model.trimGeom
+            ? new THREE.InstancedMesh(
+                bucket.model.trimGeom,
+                mats.trim,
+                bucket.items.length
+              )
+            : null;
+          if (trimInst) {
+            trimInst.castShadow = true;
+            trimInst.name = `chunk-parked-custom-${bucket.name}-trim`;
+            trimInst.userData.nearDetail = true;
+          }
+
+          bucket.items.forEach((c, idx) => {
+            dummy.position.set(c.x, 0, c.z);
+            dummy.rotation.set(0, c.yaw, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            paintInst.setMatrixAt(idx, dummy.matrix);
+            glassInst?.setMatrixAt(idx, dummy.matrix);
+            trimInst?.setMatrixAt(idx, dummy.matrix);
+          });
+          finalizeInstancedMesh(paintInst, true, 16);
+          group.add(paintInst);
+          if (glassInst) {
+            finalizeInstancedMesh(glassInst, true, 16);
+            group.add(glassInst);
+          }
+          if (trimInst) {
+            finalizeInstancedMesh(trimInst, true, 16);
+            group.add(trimInst);
+          }
+        }
+      }
+    } else if (vehicleLib?.slots.sedan) {
+      const parkedModel = vehicleLib.slots.sedan;
       if (vehicleLib?.trimTexture && sharedMaterials.parkedCarTrim.map !== vehicleLib.trimTexture) {
         sharedMaterials.parkedCarTrim.map = vehicleLib.trimTexture;
         sharedMaterials.parkedCarTrim.needsUpdate = true;

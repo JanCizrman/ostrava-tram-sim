@@ -146,7 +146,12 @@ export class SideMirrorRenderer {
     this.camera.updateMatrixWorld();
   }
 
-  renderIfDue(renderer: THREE.WebGLRenderer, scene: THREE.Scene, nowMs: number): void {
+  renderIfDue(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    nowMs: number,
+    excludedObjects?: readonly THREE.Object3D[]
+  ): void {
     if (this.disposed || !this.visible) {
       return;
     }
@@ -157,6 +162,14 @@ export class SideMirrorRenderer {
     const prevTarget = renderer.getRenderTarget();
     const prevShadowEnabled = renderer.shadowMap.enabled;
     const prevAutoClear = renderer.autoClear;
+    const prevVisibility: { obj: THREE.Object3D; visible: boolean }[] = [];
+
+    if (excludedObjects) {
+      for (const obj of excludedObjects) {
+        prevVisibility.push({ obj, visible: obj.visible });
+        obj.visible = false;
+      }
+    }
 
     try {
       renderer.shadowMap.enabled = false;
@@ -167,6 +180,9 @@ export class SideMirrorRenderer {
       this.lastRenderMs = nowMs;
       this.hasRenderedFrame = true;
     } finally {
+      for (const entry of prevVisibility) {
+        entry.obj.visible = entry.visible;
+      }
       renderer.setRenderTarget(prevTarget);
       renderer.shadowMap.enabled = prevShadowEnabled;
       renderer.autoClear = prevAutoClear;

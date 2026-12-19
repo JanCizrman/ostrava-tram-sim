@@ -32,6 +32,7 @@ import {
   findNearestStop,
   findPlatformAlignedSpawnForCandidates,
   findRerailOffset,
+  generateRandomShiftSeed,
   formatHeadlightLabel,
   formatKeyCodeLabel,
   formatSwitchDirectionArrow,
@@ -59,6 +60,7 @@ import {
   resolveDpoLineShift,
   saveGameData,
   saveGraphicsPresetPreference,
+  shouldLoadHeroExoticVehicle,
   shouldShowCollisionAvertedHint,
   stepControllerNotch,
   stepGlassDrops,
@@ -80,6 +82,7 @@ import {
   type RealismMode,
   type SavedLineRecord,
   type SessionKind,
+  type ShiftEventsPlan,
   type StopPoint,
   type SwitchDirection,
   type TimeOfDay,
@@ -139,6 +142,7 @@ import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { LoadingScreen } from '../ui/loadingScreen.ts';
 import {
   installTramQaApi,
+  parseQaSeedParam,
   parseQaStopParam,
   resolveStopForTeleport,
   uninstallTramQaApi,
@@ -147,6 +151,7 @@ import {
 } from './qaApi.ts';
 import {
   getCachedVehicleModelLibrary,
+  initHeroVehicleModel,
   initVehicleModels,
 } from './vehicleModels.ts';
 import { TramMinimap } from '../ui/minimap.ts';
@@ -308,6 +313,11 @@ export class OstravaSceneManager {
   private wasInSlowZone = false;
   private wasHazardWarning = false;
   private wasIzsWarning = false;
+  private wasIzsStationaryBlocking = false;
+  private currentShiftSeed = 1;
+  private currentShiftPlan: ShiftEventsPlan | null = null;
+  private triggeredScheduledFaultNodeIds = new Set<number>();
+  private heroModelLoadStarted = false;
   private wheelSlipRadioAccumSec = 0;
   private lastPraiseStopsServiced = 0;
   private smoothedFps = 60;
@@ -573,6 +583,8 @@ export class OstravaSceneManager {
         }
       })
       .catch(() => {});
+
+    this.maybeStartHeroVehicleLoad(this.graphicsPreset);
 
     this.loadingScreen = new LoadingScreen(container);
     this.loadingScreen.show(
@@ -929,6 +941,52 @@ export class OstravaSceneManager {
     });
   }
 
+  private maybeStartHeroVehicleLoad(presetId: GraphicsPresetId): void {
+    const enabled = shouldLoadHeroExoticVehicle(presetId);
+    this.aiTrafficVisuals?.setHeroEnabled(enabled);
+    if (!enabled || this.heroModelLoadStarted) {
+      return;
+    }
+    this.heroModelLoadStarted = true;
+    void initHeroVehicleModel()
+      .then((hero) => {
+        if (hero && !this.disposed) {
+          this.aiTrafficVisuals?.setHeroVehicleAsset(hero);
+          this.aiTrafficVisuals?.setHeroEnabled(shouldLoadHeroExoticVehicle(this.graphicsPreset));
+        }
+      })
+      .catch(() => {});
+  }
+
+  private resolveShiftSeed(): number {
+    if (typeof window !== 'undefined') {
+      const qaSeed = parseQaSeedParam(window.location.search);
+      if (qaSeed !== null) {
+        return qaSeed;
+      }
+    }
+    return generateRandomShiftSeed();
+  }
+
+  private getRoadCrossingsForHazards(): Vec2[] {
+    return (this.signalManager?.getIntersections() ?? []).map((it) => ({
+      x: it.x,
+      z: it.z,
+    }));
+  }
+
+  private regenerateDynamicEventsForShift(startPos: NetworkTramPosition): void {
+    if (!this.trackNetwork || !this.hazards) return;
+    this.currentShiftSeed = this.resolveShiftSeed();
+    this.triggeredScheduledFaultNodeIds.clear();
+    this.currentShiftPlan = this.hazards.regenerateForShift(
+      this.trackNetwork,
+      startPos,
+      this.currentShiftSeed,
+      this.getRoadCrossingsForHazards()
+    );
+  }
+
   private reportLoading(
     phase: 'network' | 'textures' | 'chunks' | 'audio' | 'ready',
     detail = '',
@@ -1029,7 +1087,7 @@ export class OstravaSceneManager {
 
     this.hazards = new WorldHazardManager();
     this.scene.add(this.hazards.group);
-    this.hazards.regenerateForShift(this.trackNetwork, startPos, 1);
+    this.regenerateDynamicEventsForShift(startPos);
 
     this.landmarks = new OstravaLandmarksManager(
       this.stops,
@@ -1083,6 +1141,11 @@ export class OstravaSceneManager {
       snapGroundCoordinate(initialPose.joint.z)
     );
     this.envManager.updatePosition(initialPose.joint.x, initialPose.joint.z);
+
+    this.reportLoading('textures', 'Načítání 3D modelů vozidel…', 0.8);
+    if (this.vehicleModelsPromise) {
+      await this.withTimeout(this.vehicleModelsPromise, 6000);
+    }
 
     this.reportLoading('chunks', 'Načítání okolí startovní zastávky…', 0.3);
     await this.withTimeout(
@@ -1260,13 +1323,10 @@ export class OstravaSceneManager {
     this.wasInSlowZone = false;
     this.wasHazardWarning = false;
     this.wasIzsWarning = false;
+    this.wasIzsStationaryBlocking = false;
     this.wheelSlipRadioAccumSec = 0;
     this.lastPraiseStopsServiced = 0;
-    this.hazards?.regenerateForShift(
-      this.trackNetwork,
-      shift.spawnPosition,
-      Number(selection.lineId) || 1
-    );
+    this.regenerateDynamicEventsForShift(shift.spawnPosition);
     this.hasStartedShift = true;
     this.mainMenu.markStarted();
 
@@ -1291,6 +1351,10 @@ export class OstravaSceneManager {
       fps: Math.round(this.smoothedFps),
       drawCalls: this.lastDrawCalls,
       passengers: this.tramState.passengerCount,
+      shiftSeed: this.currentShiftSeed,
+      shiftEventsCount: this.currentShiftPlan?.events.length ?? 0,
+      shiftEventKinds: this.currentShiftPlan?.events.map((e) => e.kind) ?? [],
+      heroCar: this.aiTrafficVisuals?.getHeroStats() ?? null,
     };
   }
 
@@ -1719,6 +1783,7 @@ export class OstravaSceneManager {
     const gfx = getGraphicsPreset(presetId);
     this.graphicsPreset = gfx.id;
     this.mainMenu.setGraphicsPreset(gfx.id);
+    this.maybeStartHeroVehicleLoad(gfx.id);
 
     const texLib = getSharedTextureLibrary();
     const effectiveAnisotropy = Math.min(
@@ -2759,12 +2824,17 @@ export class OstravaSceneManager {
           this.tramState.speed,
           this.aiTraffic.getCars(),
           this.izsTracker,
-          playerVel
+          playerVel,
+          pose.frontSection.heading
         );
         this.izsWarningActive = izsEval.warningActive;
-        if (this.izsWarningActive && !this.wasIzsWarning) {
+        if (izsEval.stationaryBlockingTrack && !this.wasIzsStationaryBlocking) {
+          this.audio.getDispatchRadio().triggerObstacleTraffic('izs');
+          this.setTemporaryHint('Vozidlo IZS zasahuje na trať — projeďte opatrně!', 3200);
+        } else if (this.izsWarningActive && !izsEval.stationaryBlockingTrack && !this.wasIzsWarning) {
           this.audio.getDispatchRadio().triggerObstacleTraffic('izs');
         }
+        this.wasIzsStationaryBlocking = izsEval.stationaryBlockingTrack;
         this.wasIzsWarning = this.izsWarningActive;
         this.audio.updateIzsSiren(
           izsEval.distanceMeters,
@@ -2780,6 +2850,32 @@ export class OstravaSceneManager {
           this.shiftStats.izsViolations++;
           this.timetable.recordViolation(25, 'Neumožněna přednost vozidlu IZS');
           this.setTemporaryHint('Přestupek: blokování vozidla IZS (-25 b.)', 3000);
+        }
+
+        // Scheduled dynamic switch fault from seeded shift events plan
+        if (
+          this.currentShiftPlan &&
+          this.currentShiftPlan.scheduledSwitchFaultNodeIds.length > 0 &&
+          this.trackNetwork
+        ) {
+          const upcoming = this.trackNetwork.findUpcomingSwitch(this.tramState.position, 48);
+          if (upcoming) {
+            const sw = this.trackNetwork.getSwitch(upcoming.switchId);
+            if (
+              sw &&
+              this.currentShiftPlan.scheduledSwitchFaultNodeIds.includes(sw.nodeId) &&
+              !this.triggeredScheduledFaultNodeIds.has(sw.nodeId)
+            ) {
+              this.triggeredScheduledFaultNodeIds.add(sw.nodeId);
+              this.taskManager.spawn(
+                'manualSwitch',
+                { space: 'world', x: sw.x, z: sw.z, location: 'outside' },
+                { switchId: sw.id }
+              );
+              this.audio.getDispatchRadio().triggerSwitchFault();
+              this.setTemporaryHint('Dispečink: porucha výhybky před vámi — přehoďte ručně!', 3600);
+            }
+          }
         }
 
         // Exact OBB/SAT collision & derailment detection
@@ -3366,7 +3462,13 @@ export class OstravaSceneManager {
       this.cameraController.camera.position.z
     );
     if (!suppressMirror) {
-      this.sideMirror.renderIfDue(this.renderer, this.scene, nowMs);
+      const heroObj = this.aiTrafficVisuals?.getHeroObject();
+      this.sideMirror.renderIfDue(
+        this.renderer,
+        this.scene,
+        nowMs,
+        heroObj ? [heroObj] : undefined
+      );
     }
     this.renderer.info.reset();
     this.postProcessing.render();

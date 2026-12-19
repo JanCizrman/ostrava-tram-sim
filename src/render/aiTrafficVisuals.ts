@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   AI_VEHICLE_SPECS,
   IZS_LIVERY_COLORS,
+  selectCivilianVariantForCar,
   type AiCarState,
   type AiTramState,
   type Vec2,
@@ -12,6 +13,7 @@ import { Y_ROAD_MARKINGS, Y_SLEEPERS } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import {
   getCachedVehicleModelLibrary,
+  type HeroVehicleAsset,
   type VehicleModelLibrary,
 } from './vehicleModels.ts';
 import { getAiVehicleTextures, getTramLiveryTextures } from './vehicleTextures.ts';
@@ -123,6 +125,17 @@ export class AiTrafficVisualManager {
       }
     >
   > = {};
+  private customSlots: Record<
+    string,
+    {
+      paint: THREE.InstancedMesh;
+      glass: THREE.InstancedMesh | null;
+      trim: THREE.InstancedMesh | null;
+    }
+  > = {};
+  private heroAsset: HeroVehicleAsset | null = null;
+  private heroEnabled = true;
+  private heroLastDistanceMeters: number | null = null;
 
   constructor() {
     this.group.name = 'ai-traffic-visuals';
@@ -442,6 +455,107 @@ export class AiTrafficVisualManager {
         trim: makeLayer(model.trimGeom, this.glbTrimMat, true, 'trim'),
       };
     }
+
+    // Create InstancedMesh pools for custom passenger car pack variants
+    // preserving each variant's original body/wheel textures with subtle PBR clearcoat.
+    for (const variantName of lib.availableCivilianVariants) {
+      if (this.customSlots[variantName]) continue;
+      const model = lib.customVariants[variantName];
+      if (!model) continue;
+
+      const bodyMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        map: model.bodyTexture ?? null,
+        roughness: 0.28,
+        metalness: 0.22,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.14,
+        envMapIntensity: 1.15,
+      });
+      this.materials.push(bodyMat);
+
+      const trimMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: model.trimTexture ?? null,
+        roughness: 0.72,
+        metalness: 0.15,
+        envMapIntensity: 0.65,
+      });
+      this.materials.push(trimMat);
+
+      const makeCustomLayer = (
+        geom: THREE.BufferGeometry | null,
+        mat: THREE.Material,
+        castShadow: boolean,
+        suffix: string
+      ): THREE.InstancedMesh | null => {
+        if (!geom) return null;
+        const m = new THREE.InstancedMesh(geom, mat, MAX_AI_CARS);
+        m.castShadow = castShadow;
+        m.receiveShadow = true;
+        m.frustumCulled = false;
+        m.count = 0;
+        m.name = `ai-custom-${variantName}-${suffix}`;
+        this.group.add(m);
+        return m;
+      };
+
+      const paint = makeCustomLayer(model.paintGeom, bodyMat, true, 'paint');
+      if (!paint) continue;
+      this.customSlots[variantName] = {
+        paint,
+        glass: makeCustomLayer(model.glassGeom, this.cabinGlassMat, false, 'glass'),
+        trim: makeCustomLayer(model.trimGeom, trimMat, true, 'trim'),
+      };
+    }
+  }
+
+  setHeroVehicleAsset(asset: HeroVehicleAsset | null): void {
+    if (this.heroAsset === asset) return;
+    if (this.heroAsset && this.heroAsset.group.parent === this.group) {
+      this.group.remove(this.heroAsset.group);
+    }
+    this.heroAsset = asset;
+    if (asset) {
+      asset.group.visible = false;
+      this.group.add(asset.group);
+    }
+  }
+
+  setHeroEnabled(enabled: boolean): void {
+    this.heroEnabled = enabled;
+    if (!enabled && this.heroAsset) {
+      this.heroAsset.group.visible = false;
+      this.heroLastDistanceMeters = null;
+    }
+  }
+
+  getHeroObject(): THREE.Object3D | null {
+    return this.heroAsset ? this.heroAsset.group : null;
+  }
+
+  getHeroStats(): {
+    loaded: boolean;
+    visible: boolean;
+    distanceMeters: number | null;
+    meshCount: number;
+    materialCount: number;
+    triangles: number;
+  } | null {
+    if (!this.heroAsset) {
+      return null;
+    }
+    return {
+      loaded: true,
+      visible: this.heroAsset.group.visible,
+      distanceMeters:
+        this.heroLastDistanceMeters !== null
+          ? Number(this.heroLastDistanceMeters.toFixed(1))
+          : null,
+      meshCount: this.heroAsset.meshCount,
+      materialCount: this.heroAsset.materialCount,
+      triangles: this.heroAsset.triangleCount,
+    };
   }
 
   private nightFactor = 0;
@@ -660,11 +774,20 @@ export class AiTrafficVisualManager {
       police: 0,
       ambulance: 0,
     };
+    const customCounts: Record<string, number> = {};
+    for (const key of Object.keys(this.customSlots)) {
+      customCounts[key] = 0;
+    }
+
+    let heroRenderedThisFrame = false;
+    this.heroLastDistanceMeters = null;
+    const HERO_CULL_RADIUS_METERS = 200;
 
     for (const car of cars) {
-      const visible = playerCenter
-        ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2 <= cullRadiusSq
-        : true;
+      const distSq = playerCenter
+        ? (car.x - playerCenter.x) ** 2 + (car.z - playerCenter.z) ** 2
+        : 0;
+      const visible = playerCenter ? distSq <= cullRadiusSq : true;
       if (!visible) continue;
 
       this.dummy.position.set(car.x, 0, car.z);
@@ -677,6 +800,74 @@ export class AiTrafficVisualManager {
       let width = spec.width;
       let lampY = car.kind === 'bus' ? 0.85 : 0.65;
       let roofY = car.kind === 'van' ? 2.04 : 1.62;
+
+      // Unique high-poly hero exotic vehicle (strictly max 1 on whole map, disabled on Low, culled > 200 m)
+      if (
+        car.isHeroExotic &&
+        !car.isEmergency &&
+        car.kind !== 'bus' &&
+        this.heroEnabled &&
+        this.heroAsset &&
+        !heroRenderedThisFrame
+      ) {
+        const heroDist = Math.sqrt(distSq);
+        this.heroLastDistanceMeters = heroDist;
+        if (heroDist <= HERO_CULL_RADIUS_METERS) {
+          heroRenderedThisFrame = true;
+          this.heroAsset.group.position.set(car.x, 0, car.z);
+          this.heroAsset.group.rotation.set(0, car.heading, 0);
+          this.heroAsset.group.visible = true;
+
+          halfL = this.heroAsset.length * 0.5;
+          width = this.heroAsset.width;
+          lampY = this.heroAsset.lampY;
+          roofY = this.heroAsset.roofY;
+
+          if (carShadowCount < MAX_AI_CARS) {
+            this.partDummy.position.set(0, Y_ROAD_MARKINGS + 0.006, 0);
+            this.partDummy.rotation.set(0, 0, 0);
+            this.partDummy.scale.set(width * 1.45, 1, halfL * 2 * 1.18);
+            this.partDummy.updateMatrix();
+            this.partDummy.matrix.premultiply(this.dummy.matrix);
+            this.carShadowInst.setMatrixAt(carShadowCount++, this.partDummy.matrix);
+          }
+
+          if (lampIdx + 2 <= MAX_AI_CARS * 2) {
+            const brakeCol = car.braking ? brakeColorOn : brakeColorDim;
+            for (const lx of [-width * 0.34, width * 0.34]) {
+              const idx = lampIdx++;
+              this.setCarPart(this.headlightsInst, idx, lx, lampY, halfL + 0.02);
+              this.setCarPart(this.brakelightsInst, idx, lx, lampY, -halfL - 0.02);
+              this.brakelightsInst.setColorAt(idx, brakeCol);
+            }
+          }
+          if (blinkerPhaseOn && car.blinker && car.blinker !== 'none' && blinkerIdx + 2 <= MAX_AI_CARS * 2) {
+            const bx = car.blinker === 'right' ? -(width * 0.42) : width * 0.42;
+            const by = lampY + 0.01;
+            this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, halfL + 0.025);
+            this.setCarPart(this.blinkersInst, blinkerIdx++, bx, by, -halfL - 0.025);
+          }
+          continue;
+        }
+        // Outside 200 m culling distance: hide hero mesh and skip drawing it in pools
+        this.heroAsset.group.visible = false;
+        continue;
+      }
+
+      const isCivilianCar =
+        !car.isEmergency &&
+        (car.kind === 'sedan' || car.kind === 'hatchback' || car.kind === 'van');
+      const customVariantName =
+        isCivilianCar && this.glbLib && this.glbLib.availableCivilianVariants.length > 0
+          ? selectCivilianVariantForCar(
+              car.kind as 'sedan' | 'hatchback' | 'van',
+              car.id,
+              this.glbLib.availableCivilianVariants
+            )
+          : null;
+      const customLayers = customVariantName ? this.customSlots[customVariantName] : undefined;
+      const customModel =
+        customVariantName && this.glbLib ? this.glbLib.customVariants[customVariantName] : undefined;
 
       const slot: VehicleModelSlot | null =
         car.kind === 'bus'
@@ -694,7 +885,12 @@ export class AiTrafficVisualManager {
       const glbSlotLayers = slot && this.glbLib ? this.glbSlots[slot] : undefined;
       const glbModel = slot && this.glbLib ? this.glbLib.slots[slot] : undefined;
 
-      if (glbModel) {
+      if (customModel && customLayers) {
+        halfL = customModel.length * 0.5;
+        width = customModel.width;
+        lampY = customModel.lampY;
+        roofY = customModel.roofY;
+      } else if (glbModel) {
         halfL = glbModel.length * 0.5;
         width = glbModel.width;
         lampY = glbModel.lampY;
@@ -711,7 +907,20 @@ export class AiTrafficVisualManager {
       }
 
       let renderedWithGlb = false;
-      if (slot && glbSlotLayers) {
+      if (customVariantName && customLayers && customModel) {
+        const idx = customCounts[customVariantName] ?? 0;
+        if (idx < MAX_AI_CARS) {
+          customCounts[customVariantName] = idx + 1;
+          this.setCarPart(customLayers.paint, idx, 0, 0, 0);
+          if (customLayers.glass) {
+            this.setCarPart(customLayers.glass, idx, 0, 0, 0);
+          }
+          if (customLayers.trim) {
+            this.setCarPart(customLayers.trim, idx, 0, 0, 0);
+          }
+        }
+        renderedWithGlb = true;
+      } else if (slot && glbSlotLayers) {
         const maxForSlot = slot === 'police' || slot === 'ambulance' ? 6 : MAX_AI_CARS;
         const idx = glbCounts[slot];
         if (idx < maxForSlot) {
@@ -862,10 +1071,21 @@ export class AiTrafficVisualManager {
     finalize(this.izsBeaconInst, beaconIdx);
     finalize(this.carShadowInst, carShadowCount);
 
+    if (this.heroAsset && !heroRenderedThisFrame) {
+      this.heroAsset.group.visible = false;
+    }
+
     for (const slot of ['sedan', 'hatchback', 'van', 'police', 'ambulance'] as const) {
       const layers = this.glbSlots[slot];
       if (!layers) continue;
       const count = glbCounts[slot];
+      finalize(layers.paint, count);
+      if (layers.glass) finalize(layers.glass, count);
+      if (layers.trim) finalize(layers.trim, count);
+    }
+
+    for (const [variantName, layers] of Object.entries(this.customSlots)) {
+      const count = customCounts[variantName] ?? 0;
       finalize(layers.paint, count);
       if (layers.glass) finalize(layers.glass, count);
       if (layers.trim) finalize(layers.trim, count);

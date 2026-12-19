@@ -61,6 +61,410 @@ export interface HazardBellClearResult {
   readonly bonusPoints: number;
 }
 
+export type ShiftEventKind =
+  | 'slow_zone'
+  | 'car_on_track'
+  | 'pedestrian_crossing'
+  | 'switch_fault';
+
+export interface ShiftEventSummary {
+  readonly id: string;
+  readonly kind: ShiftEventKind;
+  readonly distanceMeters: number;
+  readonly edgeId: number;
+  readonly x: number;
+  readonly z: number;
+  readonly nodeId?: number;
+}
+
+export interface ShiftEventsPlan {
+  readonly seed: number;
+  readonly totalRouteMeters: number;
+  readonly slowZones: SlowZoneSegment[];
+  readonly hazards: TrackHazard[];
+  readonly scheduledSwitchFaultNodeIds: number[];
+  readonly events: ShiftEventSummary[];
+}
+
+export interface DynamicShiftEventOptions {
+  readonly seed: number;
+  readonly roadCrossings?: readonly Vec2[];
+  readonly minSpacingMeters?: number;
+  readonly maxRouteMeters?: number;
+}
+
+/**
+ * Deterministic Mulberry32 PRNG for reproducible shift events with `?seed=<number>`.
+ */
+export function createHazardSeededRng(seed: number): () => number {
+  let state = (Math.trunc(seed) | 0) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function generateRandomShiftSeed(): number {
+  return Math.floor(Math.random() * 900_000) + 100_000;
+}
+
+function makeSlowZoneSegmentOnEdge(
+  network: TrackNetwork,
+  edgeId: number,
+  forward: 1 | -1,
+  startOffset: number,
+  lengthMeters: number,
+  index: number
+): SlowZoneSegment {
+  const sSample = network.sampleEdge(edgeId, forward, startOffset);
+  const eSample = network.sampleEdge(edgeId, forward, startOffset + lengthMeters);
+  const sampleCount = Math.max(4, Math.ceil(lengthMeters / 4.0));
+  const samples: SlowZoneSample[] = [];
+  for (let si = 0; si <= sampleCount; si++) {
+    const off = startOffset + (lengthMeters * si) / sampleCount;
+    const pt = network.sampleEdge(edgeId, forward, off);
+    samples.push({ x: pt.x, z: pt.z, heading: pt.heading });
+  }
+  return {
+    id: `slow-${index + 1}-${edgeId}`,
+    edgeId,
+    forward,
+    startOffset,
+    endOffset: startOffset + lengthMeters,
+    lengthMeters,
+    limitKmh: 15,
+    x: sSample.x,
+    z: sSample.z,
+    endX: eSample.x,
+    endZ: eSample.z,
+    heading: sSample.heading,
+    endHeading: eSample.heading,
+    samples,
+  };
+}
+
+/**
+ * Generates 2-4 seeded dynamic events distributed across the route length:
+ * - `switch_fault` strictly at real track switches ahead
+ * - `car_on_track` / `pedestrian_crossing` near road crossings (or clear straight segments as fallback)
+ * - `slow_zone` (15 km/h) on track segments >= 90 m
+ * Enforces minimum spacing (default 500 m, targeting 500-800+ m depending on route length).
+ */
+export function generateDynamicShiftEvents(
+  network: TrackNetwork,
+  startPos: NetworkTramPosition,
+  options: DynamicShiftEventOptions
+): ShiftEventsPlan {
+  const seed = Math.trunc(options.seed);
+  const rng = createHazardSeededRng(seed);
+  const minSpacing = Math.max(500, options.minSpacingMeters ?? 500);
+  const maxRouteMeters = Math.max(1200, options.maxRouteMeters ?? 5500);
+  const roadCrossings = options.roadCrossings ?? [];
+
+  interface WalkedEdge {
+    readonly edgeId: number;
+    readonly forward: 1 | -1;
+    readonly startOffset: number;
+    readonly endOffset: number;
+    readonly length: number;
+    readonly startDist: number;
+  }
+
+  interface SwitchCandidate {
+    readonly nodeId: number;
+    readonly edgeId: number;
+    readonly distanceMeters: number;
+    readonly x: number;
+    readonly z: number;
+  }
+
+  interface PointCandidate {
+    readonly edgeId: number;
+    readonly forward: 1 | -1;
+    readonly offsetOnEdge: number;
+    readonly distanceMeters: number;
+    readonly x: number;
+    readonly z: number;
+    readonly nearCrossing: boolean;
+  }
+
+  const walkedEdges: WalkedEdge[] = [];
+  const switchByNodeId = new Map<number, { readonly nodeId: number }>();
+  for (const sw of network.getSwitches()) {
+    switchByNodeId.set(sw.nodeId, sw);
+  }
+  const switchCandidates: SwitchCandidate[] = [];
+  const crossingCandidates: PointCandidate[] = [];
+  const fallbackHazardCandidates: PointCandidate[] = [];
+
+  const visitedDirected = new Set<string>();
+  let curEdgeId = startPos.edgeId;
+  let curForward = startPos.forward;
+  let curOffset = startPos.offsetOnEdge;
+  let totalRouteMeters = 0;
+  let guard = 0;
+
+  while (totalRouteMeters < maxRouteMeters && guard++ < 180) {
+    const dirKey = `${curEdgeId}:${curForward}`;
+    if (visitedDirected.has(dirKey)) break;
+    visitedDirected.add(dirKey);
+
+    const edge = network.getEdge(curEdgeId);
+    if (!edge) break;
+    const rem = Math.max(0, edge.length - curOffset);
+    if (rem > 0.5) {
+      walkedEdges.push({
+        edgeId: edge.id,
+        forward: curForward,
+        startOffset: curOffset,
+        endOffset: edge.length,
+        length: edge.length,
+        startDist: totalRouteMeters,
+      });
+
+      // Sample crossing/hazard candidates along this edge every ~35 m
+      const step = 35;
+      for (let off = curOffset + 12; off <= edge.length - 12; off += step) {
+        const dist = totalRouteMeters + (off - curOffset);
+        if (dist < 220) continue;
+        const pt = network.sampleEdge(edge.id, curForward, off);
+        const nearCrossing =
+          roadCrossings.length > 0 &&
+          roadCrossings.some((rc) => Math.hypot(rc.x - pt.x, rc.z - pt.z) <= 22);
+        const cand: PointCandidate = {
+          edgeId: edge.id,
+          forward: curForward,
+          offsetOnEdge: off,
+          distanceMeters: dist,
+          x: pt.x,
+          z: pt.z,
+          nearCrossing,
+        };
+        if (nearCrossing) {
+          crossingCandidates.push(cand);
+        } else if (edge.length >= 45) {
+          fallbackHazardCandidates.push(cand);
+        }
+      }
+    }
+
+    totalRouteMeters += rem;
+
+    // Check real switch at the exit node of this edge
+    const exitNodeId = curForward === 1 ? edge.endNodeId : edge.startNodeId;
+    if (totalRouteMeters >= 220 && switchByNodeId.has(exitNodeId)) {
+      const endPt = network.sampleEdge(edge.id, curForward, edge.length);
+      if (!switchCandidates.some((sc) => sc.nodeId === exitNodeId)) {
+        switchCandidates.push({
+          nodeId: exitNodeId,
+          edgeId: edge.id,
+          distanceMeters: totalRouteMeters,
+          x: endPt.x,
+          z: endPt.z,
+        });
+      }
+    }
+
+    const next = network.getNextDirectedEdge(curEdgeId, curForward);
+    if (!next) break;
+    curEdgeId = next.edgeId;
+    curForward = next.forward;
+    curOffset = 0;
+  }
+
+  const slowZones: SlowZoneSegment[] = [];
+  const hazards: TrackHazard[] = [];
+  const scheduledSwitchFaultNodeIds: number[] = [];
+  const events: ShiftEventSummary[] = [];
+
+  const minStart = 220;
+  const maxEnd = Math.max(minStart, totalRouteMeters - 120);
+  const usableSpan = maxEnd - minStart;
+
+  if (usableSpan < 60 && walkedEdges.length === 0) {
+    return {
+      seed,
+      totalRouteMeters,
+      slowZones,
+      hazards,
+      scheduledSwitchFaultNodeIds,
+      events,
+    };
+  }
+
+  const desiredCount = 2 + Math.floor(rng() * 3); // 2..4
+  const maxFittingBySpacing = Math.max(1, Math.floor(usableSpan / minSpacing) + 1);
+  const targetCount = Math.max(1, Math.min(desiredCount, maxFittingBySpacing));
+
+  const bandWidth = usableSpan / targetCount;
+  const usedSlowEdges = new Set<number>();
+  const usedSwitchNodes = new Set<number>();
+  const usedDistances: number[] = [];
+
+  const respectsSpacing = (d: number): boolean =>
+    usedDistances.every((prev) => Math.abs(d - prev) >= minSpacing);
+
+  const findSlowZoneAtTarget = (targetDist: number): SlowZoneSegment | null => {
+    let best: { seg: SlowZoneSegment; dist: number; delta: number } | null = null;
+    for (const we of walkedEdges) {
+      if (we.length < 90 || usedSlowEdges.has(we.edgeId)) continue;
+      const availLen = we.endOffset - we.startOffset;
+      if (availLen < 80) continue;
+      const zoneLen = Math.min(115, Math.max(80, Math.min(availLen - 12, we.length * 0.55)));
+      const minOff = we.startDist === 0 ? we.startOffset + 140 : we.startOffset + 8;
+      const maxOff = we.endOffset - zoneLen - 6;
+      if (maxOff < minOff) continue;
+      const desiredOff = we.startOffset + (targetDist - we.startDist);
+      const startOff = Math.max(minOff, Math.min(maxOff, desiredOff));
+      const zoneDist = we.startDist + (startOff - we.startOffset);
+      if (zoneDist < minStart || !respectsSpacing(zoneDist)) continue;
+      const delta = Math.abs(zoneDist - targetDist);
+      if (!best || delta < best.delta) {
+        best = {
+          seg: makeSlowZoneSegmentOnEdge(network, we.edgeId, we.forward, startOff, zoneLen, slowZones.length),
+          dist: zoneDist,
+          delta,
+        };
+      }
+    }
+    return best ? best.seg : null;
+  };
+
+  const hazardPool = crossingCandidates.length > 0 ? crossingCandidates : fallbackHazardCandidates;
+
+  const findHazardAtTarget = (targetDist: number): PointCandidate | null => {
+    let best: PointCandidate | null = null;
+    let bestDelta = Infinity;
+    for (const c of hazardPool) {
+      if (!respectsSpacing(c.distanceMeters)) continue;
+      const delta = Math.abs(c.distanceMeters - targetDist);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        best = c;
+      }
+    }
+    return best;
+  };
+
+  const findSwitchAtTarget = (targetDist: number, maxWindow: number): SwitchCandidate | null => {
+    let best: SwitchCandidate | null = null;
+    let bestDelta = Infinity;
+    for (const sc of switchCandidates) {
+      if (usedSwitchNodes.has(sc.nodeId)) continue;
+      if (!respectsSpacing(sc.distanceMeters)) continue;
+      const delta = Math.abs(sc.distanceMeters - targetDist);
+      if (delta <= maxWindow && delta < bestDelta) {
+        bestDelta = delta;
+        best = sc;
+      }
+    }
+    return best;
+  };
+
+  for (let i = 0; i < targetCount; i++) {
+    const bandLo = minStart + i * bandWidth;
+    const bandHi = Math.min(maxEnd, bandLo + bandWidth);
+    const targetDist = bandLo + (bandHi - bandLo) * (0.2 + rng() * 0.6);
+
+    // Shuffle preference order deterministically per band so events feel varied
+    const roll = rng();
+    const order: ShiftEventKind[] =
+      roll < 0.34
+        ? ['slow_zone', 'car_on_track', 'switch_fault', 'pedestrian_crossing']
+        : roll < 0.68
+          ? ['car_on_track', 'pedestrian_crossing', 'slow_zone', 'switch_fault']
+          : ['switch_fault', 'slow_zone', 'pedestrian_crossing', 'car_on_track'];
+
+    let placed = false;
+    for (const kind of order) {
+      if (placed) break;
+      if (kind === 'switch_fault') {
+        const sw = findSwitchAtTarget(targetDist, Math.max(320, bandWidth * 0.65));
+        if (sw) {
+          usedSwitchNodes.add(sw.nodeId);
+          usedDistances.push(sw.distanceMeters);
+          scheduledSwitchFaultNodeIds.push(sw.nodeId);
+          events.push({
+            id: `evt-switch-${sw.nodeId}`,
+            kind: 'switch_fault',
+            distanceMeters: Math.round(sw.distanceMeters),
+            edgeId: sw.edgeId,
+            x: sw.x,
+            z: sw.z,
+            nodeId: sw.nodeId,
+          });
+          placed = true;
+        }
+      } else if (kind === 'slow_zone') {
+        const seg = findSlowZoneAtTarget(targetDist);
+        if (seg) {
+          const we = walkedEdges.find((e) => e.edgeId === seg.edgeId);
+          const dist = we ? we.startDist + (seg.startOffset - we.startOffset) : targetDist;
+          usedSlowEdges.add(seg.edgeId);
+          usedDistances.push(dist);
+          slowZones.push(seg);
+          events.push({
+            id: seg.id,
+            kind: 'slow_zone',
+            distanceMeters: Math.round(dist),
+            edgeId: seg.edgeId,
+            x: seg.x,
+            z: seg.z,
+          });
+          placed = true;
+        }
+      } else {
+        const cand = findHazardAtTarget(targetDist);
+        if (cand) {
+          const sample = network.sampleEdge(cand.edgeId, cand.forward, cand.offsetOnEdge);
+          const initialLat =
+            kind === 'car_on_track' ? (rng() < 0.5 ? 1.1 : -1.1) : rng() < 0.5 ? -0.95 : 0.95;
+          const hazard: TrackHazard = {
+            id: `hazard-${hazards.length + 1}-${cand.edgeId}`,
+            kind,
+            state: 'active',
+            edgeId: cand.edgeId,
+            offsetOnEdge: cand.offsetOnEdge,
+            trackX: sample.x,
+            trackZ: sample.z,
+            heading: sample.heading,
+            lateralOffset: initialLat,
+            targetLateralOffset: initialLat,
+            x: sample.x,
+            z: sample.z,
+            blinkerPhase: hazards.length * 0.7,
+          };
+          updateHazardWorldPos(hazard);
+          hazards.push(hazard);
+          usedDistances.push(cand.distanceMeters);
+          events.push({
+            id: hazard.id,
+            kind,
+            distanceMeters: Math.round(cand.distanceMeters),
+            edgeId: cand.edgeId,
+            x: sample.x,
+            z: sample.z,
+          });
+          placed = true;
+        }
+      }
+    }
+  }
+
+  events.sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+  return {
+    seed,
+    totalRouteMeters: Math.round(totalRouteMeters),
+    slowZones,
+    hazards,
+    scheduledSwitchFaultNodeIds,
+    events,
+  };
+}
+
 function updateHazardWorldPos(h: TrackHazard): void {
   // Local +X in heading frame = (cos h, -sin h)
   const rightX = Math.cos(h.heading);

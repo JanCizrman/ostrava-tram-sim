@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   evaluateSlowZoneAtPosition,
+  generateDynamicShiftEvents,
   generateSlowZonesForRoute,
   generateTrackHazardsForRoute,
   notifyBellForHazards,
@@ -9,6 +10,7 @@ import {
   type HazardBellClearResult,
   type HazardStepResult,
   type NetworkTramPosition,
+  type ShiftEventsPlan,
   type SlowZoneEvaluation,
   type SlowZoneSegment,
   type TrackHazard,
@@ -251,11 +253,40 @@ export class WorldHazardManager {
     );
   }
 
-  regenerateForShift(network: TrackNetwork, startPos: NetworkTramPosition, seed = 1): void {
+  applyShiftEventsPlan(plan: ShiftEventsPlan): void {
+    this.slowZones = plan.slowZones;
+    this.hazards = plan.hazards;
+    this.rebuildStaticSlowZoneMeshes();
+    this.syncDynamicHazardMeshes();
+  }
+
+  regenerateForShift(
+    network: TrackNetwork,
+    startPos: NetworkTramPosition,
+    seed = 1,
+    roadCrossings?: readonly Vec2[]
+  ): ShiftEventsPlan {
+    if (roadCrossings !== undefined) {
+      const plan = generateDynamicShiftEvents(network, startPos, {
+        seed,
+        roadCrossings,
+        minSpacingMeters: 500,
+      });
+      this.applyShiftEventsPlan(plan);
+      return plan;
+    }
     this.slowZones = generateSlowZonesForRoute(network, startPos, seed);
     this.hazards = generateTrackHazardsForRoute(network, startPos, this.slowZones, seed);
     this.rebuildStaticSlowZoneMeshes();
     this.syncDynamicHazardMeshes();
+    return {
+      seed,
+      totalRouteMeters: 0,
+      slowZones: this.slowZones,
+      hazards: this.hazards,
+      scheduledSwitchFaultNodeIds: [],
+      events: [],
+    };
   }
 
   getSlowZones(): readonly SlowZoneSegment[] {

@@ -1,12 +1,25 @@
 import type { TimeOfDay } from '../core/lightingPresets.ts';
 import type { StopPoint } from '../core/trackGraph.ts';
 
+export interface TramQaHeroCarState {
+  loaded: boolean;
+  visible: boolean;
+  distanceMeters: number | null;
+  meshCount: number;
+  materialCount: number;
+  triangles: number;
+}
+
 export interface TramQaStateSnapshot {
   stop: string;
   speedKmh: number;
   fps: number;
   drawCalls: number;
   passengers: number;
+  shiftSeed?: number;
+  shiftEventsCount?: number;
+  shiftEventKinds?: readonly string[];
+  heroCar?: TramQaHeroCarState | null;
 }
 
 export interface TramQaTeleportResult {
@@ -52,6 +65,18 @@ export function parseQaStopParam(search: string, isDev: boolean): string | numbe
       return Number(raw);
     }
     return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function parseQaSeedParam(search: string): number | null {
+  try {
+    const params = new URLSearchParams(search);
+    const raw = params.get('seed')?.trim();
+    if (!raw || !/^-?\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.trunc(n) : null;
   } catch {
     return null;
   }

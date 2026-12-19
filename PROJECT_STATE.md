@@ -118,18 +118,25 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Noční a podvečerní atmosféra (`src/render/chunkMeshBuilder.ts`):** Teplé `AdditiveBlending` světelné louže pod pouličními lampami a výraznější podsvícení zastávkových přístřešků (nulová zátěž ve dne).
   - **Rozbalovací Jízdní řád linky (`J`) & kolejové styky (`src/core/timetable.ts`, `src/ui/hud.ts`, `src/core/audio.ts`, `src/render/cameraController.ts`, `tests/milestone23.test.ts`):** Tlačítko `JŘ [J]` v OIS panelu i klávesa `J` otevírá deduplikovaný seznam zastávek aktuální linky (omezující výšku nad boční zrcátko); výraznější rytmus kolejových styků a houpání kabiny na výhybkách.
 
+- **Milník 24 (Vlastní `.glb` auta, unikátní Hero Porsche, oprava pokut IZS & seedované události po trati):**
+  - **Extrakce `generic_passenger_car_pack.glb` (`src/core/vehicleModelsMath.ts`, `src/render/vehicleModels.ts`, `src/render/aiTrafficVisuals.ts`, `src/render/chunkMeshBuilder.ts`):** Pack *Comrade1280* (`11.22 MB`, `69 312` tris celkem, CC-BY-4.0) rozdělen do 7 normalizovaných prototypů (`sedan`, `wagon`, `hatchback`, `compact`, `suv`, `minivan`, `coupe`) s ošetřením sanitizace jmen uzlů z `GLTFLoader` (`_` vs. mezera), párováním 4 nejbližších kol, transformací `Rx(-90)` do `+Z` vpřed a `y = 0`, originálními texturami a `clearcoat` PBR leskem. Zaparkovaná auta v chuncích využívají max. 2 rozmanité custom prototypy na chunk se sdílenými geometriemi (`sharedGeometry = true`). Fallback na Kenney Car Kit (CC0) ponechán pro `police.glb`, `ambulance.glb` (nátěry Policie ČR 158 / ZZS 155) a procedurální autobus DPO.
+  - **Unikátní high-poly hero auto (`porsche_911_gt3_rs_weissach.glb`, `38.55 MB`, `824 888` tris, `171` meshes, `75` mats, autor *VTDAT23*, CC-BY-4.0):** Načítáno asynchronně mimo `InstancedMesh` a mimo zaparkovaná auta, přísně max. 1 civilní kus na celé mapě (`assignSingleHeroExoticCar`), vypnuté na profilu `Nízká` (`Low`), `castShadow = false` na všech raw meshích, kontaktní AO stín, vynechané z `sideMirror.ts` (`excludedObjects`) a distance culling `<= 200 m`.
+  - **Oprava pokut IZS (`src/core/aiTraffic.ts`, `src/render/sceneManager.ts`):** Funkce `evaluatePlayerIzsInteraction` dostala `playerHeading` a stav `stationaryBlockingTrack` — stojící IZS (`< 1 km/h`) nikdy neuděluje pokutu za nedání přednosti (při zasahování do profilu pouze varuje + vysílačka DPO); pokuta padá jen u aktivně jedoucího IZS (`> 5 km/h`), kterému tramvaj nad `25 km/h` reálně kříží dráhu nebo ho nutí brzdit.
+  - **Seedované dynamické události (`src/core/hazards.ts`, `src/world/hazards.ts`, `src/render/qaApi.ts`, `src/render/sceneManager.ts`):** `generateDynamicShiftEvents` generuje `2–4` události po celé délce linky (`>= 500 m` rozestup, `switch_fault` výhradně na reálných výhybkách, překážky u přejezdů, pomalá jízda `15 km/h`), s reprodukovatelným `?seed=<číslo>` v URL a napojením na `DispatchAudioManager`.
+  - **Dokumentace a ověření (`CREDITS.md`, `README.md`, `tests/milestone24.test.ts`):** Zapsány licence a autoři všech 10 `.glb` souborů v `vehicles_custom/`, `43` testovacích souborů / `188` testů (`vitest`), `0` chyb `tsc`/`build`. `/browser` QA (`1920×1080`, profil `Střední`): `0 console.error`, `0 HTTP 404`, Draw Calls `321–322 / 400 (OK)` na `Mírovém náměstí` a `361–362 / 400 (OK)` na `Náměstí Republiky`.
+
 ## Dev/QA API (`window.__tramQA`)
 
 Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.
 V konzoli spusťte `await window.__tramQA.teleportToStop('Mírové náměstí')` (případně index zastávky na aktivní lince) — souprava se vynuluje, přesune včetně obou článků i kamery a okamžitě dotáhne okolní chunky.
 Denní dobu přepnete přes `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')`.
-Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, fps, drawCalls, passengers }`).
+Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, fps, drawCalls, passengers, shiftSeed, shiftEventsCount, shiftEventKinds, heroCar }`). Pro deterministické události směny přidejte `?seed=<číslo>` v URL.
 
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (41 souborů, 178 testů): `npx vitest run --bail 1`
+- Jednotkové testy (43 souborů, 188 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`
