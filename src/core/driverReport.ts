@@ -28,6 +28,7 @@ export interface ShiftMetrics {
   readonly driverScore: number;
   readonly distanceDrivenMeters: number;
   readonly elapsedShiftSec: number;
+  readonly cheatedThisShift?: boolean;
 }
 
 export interface DriverReportCard {
@@ -42,6 +43,7 @@ export interface DriverReportCard {
   readonly slowZoneScore: number;
   readonly safetyScore: number;
   readonly payoutCzk: number;
+  readonly cheatedThisShift?: boolean;
   readonly metrics: ShiftMetrics;
 }
 
@@ -118,10 +120,13 @@ export function computeDriverReport(metrics: ShiftMetrics): DriverReportCard {
     distanceDrivenMeters: metrics.distanceDrivenMeters,
   }).totalCzk;
 
-  const payoutCzk = Math.max(
-    1500,
-    Math.round(baseReward * GRADE_PAYOUT_MULT[grade] + metrics.hazardsCleared * 500)
-  );
+  const cheatedThisShift = Boolean(metrics.cheatedThisShift);
+  const payoutCzk = cheatedThisShift
+    ? 0
+    : Math.max(
+        1500,
+        Math.round(baseReward * GRADE_PAYOUT_MULT[grade] + metrics.hazardsCleared * 500)
+      );
 
   return {
     lineId: metrics.lineId,
@@ -135,6 +140,7 @@ export function computeDriverReport(metrics: ShiftMetrics): DriverReportCard {
     slowZoneScore,
     safetyScore,
     payoutCzk,
+    cheatedThisShift,
     metrics,
   };
 }

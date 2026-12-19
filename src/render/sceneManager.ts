@@ -15,12 +15,15 @@ import {
   TrafficSignalManager,
   TramAudioEngine,
   applyCareerXp,
+  applyCheatPhysicsOverrides,
   buildTramSectionObbs,
   calculateTakeoverRewardCzk,
   canLeaveCab,
+  clockTimeToDayProgress01,
   computeDriverReport,
   computeSnappedShadowTarget,
   createDefaultCareerState,
+  createDefaultCheatState,
   createInitialNetworkTramState,
   createIzsTrackerState,
   createWiperState,
@@ -28,6 +31,7 @@ import {
   earningsMultiplier,
   evaluateDerailment,
   evaluatePlayerIzsInteraction,
+  executeDevCommand,
   extractSavedProgressSummary,
   findNearestStop,
   findPlatformAlignedSpawnForCandidates,
@@ -46,8 +50,10 @@ import {
   getMissionById,
   getTramDriveProfile,
   interpolateAtmosphereByClock,
+  isDerailmentSuppressed,
   isEmergencyBrakeKey,
   isNewLineRecord,
+  isPenaltySuppressed,
   isTramUnlocked,
   loadGraphicsPresetPreference,
   loadKeyBindings,
@@ -55,12 +61,14 @@ import {
   nextAtmosphere,
   nextHeadlightMode,
   nextWiperMode,
+  resetCheatsForNewShift,
   resetSaveData,
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
   saveGameData,
   saveGraphicsPresetPreference,
   shouldLoadHeroExoticVehicle,
+  shouldPersistShiftProgress,
   shouldShowCollisionAvertedHint,
   stepControllerNotch,
   stepGlassDrops,
@@ -69,7 +77,9 @@ import {
   type AtmosphereId,
   type AtmospherePreset,
   type CareerState,
+  type CheatState,
   type CollisionEvent,
+  type DevConsoleCommandResult,
   type DpoLineDirection,
   type GraphicsPresetId,
   type HeadlightMode,
@@ -140,6 +150,7 @@ import { DriverReportModal } from '../ui/driverReportModal.ts';
 import { IncidentModal } from '../ui/incidentModal.ts';
 import { MainMenu, type MainMenuStartSelection } from '../ui/mainMenu.ts';
 import { LoadingScreen } from '../ui/loadingScreen.ts';
+import { DevConsoleOverlay, type DevConsoleQuickAction } from '../ui/devConsoleOverlay.ts';
 import {
   installTramQaApi,
   parseQaSeedParam,
@@ -286,6 +297,8 @@ export class OstravaSceneManager {
   private shiftTasksCompleted = 0;
   private readonly sideMirror: SideMirrorRenderer;
   private readonly photoMode: PhotoModeController;
+  private readonly devConsole: DevConsoleOverlay;
+  private cheatState: CheatState = createDefaultCheatState();
   private photoSavedMinimapVisible = true;
   private slowZoneActive = false;
   private hazardWarningActive = false;
@@ -885,6 +898,23 @@ export class OstravaSceneManager {
       onExitRequested: () => this.togglePhotoMode(),
     });
 
+    this.devConsole = new DevConsoleOverlay(container, {
+      onExecute: async (cmd) => {
+        await this.runDevConsoleCommand(cmd, true);
+      },
+      onQuickAction: async (action) => {
+        await this.handleDevQuickAction(action);
+      },
+      getStopNames: () => this.getActiveStopNamesForConsole(),
+      onOpenChange: (open) => {
+        if (open) {
+          this.sandingHeld = false;
+          this.setEmergencyBrake(false);
+        }
+        this.devConsole.updateState(this.cheatState, this.hud.isCleanCabMode());
+      },
+    });
+
     this.applyGraphicsPreset(this.graphicsPreset);
     this.applyAtmosphere(this.atmosphere);
 
@@ -909,6 +939,7 @@ export class OstravaSceneManager {
       {
         teleportToStop: (stopNameOrIndex) => this.teleportToStop(stopNameOrIndex),
         setTimeOfDay: (mode) => this.applyAtmosphere(mode),
+        runCommand: (cmd) => this.runDevConsoleCommand(cmd, false),
         getState: () => this.getQaStateSnapshot(),
       },
       Boolean(import.meta.env.DEV),
@@ -1326,6 +1357,9 @@ export class OstravaSceneManager {
     this.wasIzsStationaryBlocking = false;
     this.wheelSlipRadioAccumSec = 0;
     this.lastPraiseStopsServiced = 0;
+    this.cheatState = resetCheatsForNewShift(this.cheatState);
+    this.aiTraffic?.setEnabled(this.cheatState.trafficEnabled);
+    this.devConsole.updateState(this.cheatState, this.hud.isCleanCabMode());
     this.regenerateDynamicEventsForShift(shift.spawnPosition);
     this.hasStartedShift = true;
     this.mainMenu.markStarted();
@@ -1355,36 +1389,16 @@ export class OstravaSceneManager {
       shiftEventsCount: this.currentShiftPlan?.events.length ?? 0,
       shiftEventKinds: this.currentShiftPlan?.events.map((e) => e.kind) ?? [],
       heroCar: this.aiTrafficVisuals?.getHeroStats() ?? null,
+      cheats: { ...this.cheatState },
     };
   }
 
-  async teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null> {
-    if (!this.trackNetwork) return null;
-    const targetStop = resolveStopForTeleport(stopNameOrIndex, this.activeLineStops, this.stops);
-    if (!targetStop) return null;
+  private getActiveStopNamesForConsole(): string[] {
+    const pool = this.activeLineStops.length > 0 ? this.activeLineStops : this.stops;
+    return pool.map((s) => s.name);
+  }
 
-    const lineIdx = this.activeLineStops.findIndex(
-      (s) => s.id === targetStop.id || s.name === targetStop.name
-    );
-    const nextStop =
-      lineIdx >= 0 && lineIdx + 1 < this.activeLineStops.length
-        ? this.activeLineStops[lineIdx + 1]
-        : lineIdx > 0
-          ? this.activeLineStops[lineIdx - 1]
-          : null;
-
-    const matchedPlatform =
-      this.placedPlatforms.find((p) => p.stopId === targetStop.id) ??
-      this.placedPlatforms.find((p) => p.name === targetStop.name) ??
-      null;
-
-    const spawnPos = findPlatformAlignedSpawnForCandidates(
-      this.trackNetwork,
-      [{ stop: targetStop, platform: matchedPlatform }],
-      nextStop,
-      this.activeTramProfile.totalLengthMeters
-    );
-
+  private async applyTeleportToNetworkPosition(spawnPos: NetworkTramPosition): Promise<void> {
     this.exitOnFoot(false);
     this.tram.setDerailmentOffset(0, 0);
     this.derailCtl.reset();
@@ -1421,7 +1435,225 @@ export class OstravaSceneManager {
 
     await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
     this.syncAiRoads();
+  }
 
+  private async teleportToEvent(index: number): Promise<string | null> {
+    if (!this.trackNetwork || !this.currentShiftPlan) return null;
+    const ev = this.currentShiftPlan.events[index];
+    if (!ev) return null;
+
+    const edge = this.trackNetwork.getEdge(ev.edgeId);
+    let spawnPos: NetworkTramPosition;
+    if (edge && edge.points.length >= 2) {
+      let bestDistSq = Infinity;
+      let bestOffset = 0;
+      for (let i = 0; i < edge.points.length - 1; i++) {
+        const a = edge.points[i];
+        const b = edge.points[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const lenSq = dx * dx + dz * dz;
+        const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((ev.x - a.x) * dx + (ev.z - a.z) * dz) / lenSq)) : 0;
+        const px = a.x + dx * t;
+        const pz = a.z + dz * t;
+        const dSq = (ev.x - px) * (ev.x - px) + (ev.z - pz) * (ev.z - pz);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          const segLen = Math.sqrt(lenSq);
+          bestOffset = (edge.cumulativeLengths[i] ?? 0) + t * segLen;
+        }
+      }
+      const backedOffset = Math.max(0, Math.min(edge.length, bestOffset - 35));
+      spawnPos = {
+        edgeId: edge.id,
+        forward: 1,
+        offsetOnEdge: backedOffset,
+        passedEdges: [],
+      };
+    } else {
+      spawnPos = this.trackNetwork.findInitialSpawnPosition({ x: ev.x, z: ev.z });
+    }
+
+    await this.applyTeleportToNetworkPosition(spawnPos);
+    return `${ev.kind} (${ev.id}) @ ${Math.round(ev.distanceMeters)} m`;
+  }
+
+  private async runDevConsoleCommand(
+    rawInput: string,
+    writeToUi: boolean
+  ): Promise<DevConsoleCommandResult> {
+    const result = await executeDevCommand(rawInput, this.cheatState, {
+      getStops: () => this.getActiveStopNamesForConsole(),
+      teleportToStop: async (target) => {
+        const res = await this.teleportToStop(target);
+        return res ? res.stop : null;
+      },
+      setSpeedKmh: (kmh) => {
+        if (this.derailCtl.isActive()) {
+          this.tram.setDerailmentOffset(0, 0);
+          this.derailCtl.reset();
+        }
+        const speedMs = kmh / 3.6;
+        this.tramState = {
+          ...this.tramState,
+          speed: speedMs,
+          acceleration: 0,
+          braking: false,
+          emergencyBrake: false,
+        };
+        if (kmh < 0 && !this.reverseArmed) {
+          this.reverseArmed = true;
+        }
+      },
+      fillSand: () => {
+        this.tramState = { ...this.tramState, sandLevel01: 1.0 };
+      },
+      setTimePreset: (preset) => {
+        this.dynamicTimeOfDay = false;
+        this.applyAtmosphere(preset);
+      },
+      setTimeClock: (hours, minutes) => {
+        this.dynamicTimeOfDay = false;
+        const progress = clockTimeToDayProgress01(hours, minutes);
+        this.dynamicClock01 = progress;
+        const baseWeather =
+          this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
+        const resolved = interpolateAtmosphereByClock(progress, baseWeather);
+        this.timeOfDay = resolved.timeOfDayEquivalent;
+        this.mainMenu.setTimeOfDay(this.timeOfDay);
+        this.applyResolvedAtmosphere(resolved, true);
+      },
+      setWeather: (weather) => {
+        if (weather === 'clear') {
+          this.applyAtmosphere(this.timeOfDay);
+        } else if (weather === 'rain') {
+          this.applyAtmosphere('rain');
+        } else {
+          this.applyAtmosphere('winter');
+        }
+      },
+      setTrafficEnabled: (enabled) => {
+        this.aiTraffic?.setEnabled(enabled);
+        if (!enabled) {
+          this.izsWarningActive = false;
+          this.audio.updateIzsSiren(999, 0, false, 'ambulance');
+        }
+      },
+      clearNearbyTraffic: () => {
+        if (!this.aiTraffic || !this.lastPose) {
+          return { clearedTrams: 0, clearedCars: 0 };
+        }
+        return this.aiTraffic.clearNearbyTrafficForRecovery(this.lastPose.joint, 60, 80);
+      },
+      listEvents: () => ({
+        seed: this.currentShiftSeed,
+        events: (this.currentShiftPlan?.events ?? []).map((ev, index) => ({
+          index,
+          kind: ev.kind,
+          id: ev.id,
+          distanceMeters: ev.distanceMeters,
+        })),
+      }),
+      teleportToEvent: (index) => this.teleportToEvent(index),
+      getStatusLines: () => {
+        const hero = this.aiTrafficVisuals?.getHeroStats();
+        const heroLabel = hero
+          ? hero.loaded
+            ? `loaded=${hero.loaded} visible=${hero.visible} dist=${hero.distanceMeters !== null ? `${Math.round(hero.distanceMeters)} m` : 'n/a'} tris=${hero.triangles}`
+            : 'nenačteno'
+          : 'vypnuto';
+        return [
+          `Rychlost: ${(this.tramState.speed * 3.6).toFixed(1)} km/h | Limit: ${Math.round(this.tramState.speedLimitKmh)} km/h`,
+          `FPS: ${Math.round(this.smoothedFps)} | Draw Calls: ${this.lastDrawCalls} | Seed: ${this.currentShiftSeed}`,
+          `HeroCar: ${heroLabel}`,
+        ];
+      },
+    });
+
+    if (writeToUi) {
+      if (result.clearLog) {
+        this.devConsole.clearLog();
+      }
+      if (result.lines.length > 0) {
+        this.devConsole.appendLog(result.lines, !result.ok);
+      }
+    }
+    this.devConsole.updateState(this.cheatState, this.hud.isCleanCabMode());
+    return result;
+  }
+
+  private async handleDevQuickAction(action: DevConsoleQuickAction): Promise<void> {
+    switch (action) {
+      case 'next_stop': {
+        const nextName = this.timetable.getSnapshot().nextScheduledStopName;
+        const pool = this.getActiveStopNamesForConsole();
+        const target = nextName ?? pool[0];
+        if (!target) {
+          this.devConsole.appendLog(['Další zastávka nenalezena.'], true);
+          return;
+        }
+        await this.runDevConsoleCommand(`tp ${target}`, true);
+        return;
+      }
+      case 'toggle_god':
+        await this.runDevConsoleCommand('god', true);
+        return;
+      case 'toggle_noderail':
+        await this.runDevConsoleCommand('noderail', true);
+        return;
+      case 'toggle_fast150': {
+        if (this.cheatState.customMaxSpeedKmh === 150 && this.cheatState.powerBoost) {
+          await this.runDevConsoleCommand('vmax reset', true);
+          await this.runDevConsoleCommand('boost off', true);
+        } else {
+          await this.runDevConsoleCommand('vmax 150', true);
+          await this.runDevConsoleCommand('boost on', true);
+          await this.runDevConsoleCommand('noderail on', true);
+        }
+        return;
+      }
+      case 'toggle_day_night':
+        await this.runDevConsoleCommand(this.timeOfDay === 'night' ? 'time day' : 'time night', true);
+        return;
+      case 'toggle_traffic':
+        await this.runDevConsoleCommand(this.cheatState.trafficEnabled ? 'traffic off' : 'traffic on', true);
+        return;
+      case 'reset':
+        await this.runDevConsoleCommand('reset', true);
+        return;
+    }
+  }
+
+  async teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null> {
+    if (!this.trackNetwork) return null;
+    const targetStop = resolveStopForTeleport(stopNameOrIndex, this.activeLineStops, this.stops);
+    if (!targetStop) return null;
+
+    const lineIdx = this.activeLineStops.findIndex(
+      (s) => s.id === targetStop.id || s.name === targetStop.name
+    );
+    const nextStop =
+      lineIdx >= 0 && lineIdx + 1 < this.activeLineStops.length
+        ? this.activeLineStops[lineIdx + 1]
+        : lineIdx > 0
+          ? this.activeLineStops[lineIdx - 1]
+          : null;
+
+    const matchedPlatform =
+      this.placedPlatforms.find((p) => p.stopId === targetStop.id) ??
+      this.placedPlatforms.find((p) => p.name === targetStop.name) ??
+      null;
+
+    const spawnPos = findPlatformAlignedSpawnForCandidates(
+      this.trackNetwork,
+      [{ stop: targetStop, platform: matchedPlatform }],
+      nextStop,
+      this.activeTramProfile.totalLengthMeters
+    );
+
+    await this.applyTeleportToNetworkPosition(spawnPos);
+
+    const pose = this.lastPose!;
     return {
       stop: targetStop.name,
       x: Math.round(pose.joint.x * 100) / 100,
@@ -1474,7 +1706,13 @@ export class OstravaSceneManager {
       driverScore: tt.driverScore,
       distanceDrivenMeters: this.shiftStats.distanceMeters,
       elapsedShiftSec: tt.elapsedShiftSec,
+      cheatedThisShift: this.cheatState.cheatedThisShift,
     });
+
+    if (!shouldPersistShiftProgress(this.cheatState.cheatedThisShift)) {
+      this.driverReportModal.show(report, false);
+      return;
+    }
 
     const prevRecord = this.lineRecords[this.activeLineId];
     const isNew = isNewLineRecord(prevRecord, report);
@@ -2342,8 +2580,21 @@ export class OstravaSceneManager {
       return;
     }
 
+    const isDevConsoleHotkey =
+      ev.code === 'Backquote' || (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC');
+    if (isDevConsoleHotkey && !ev.repeat) {
+      ev.preventDefault();
+      this.devConsole.toggle();
+      return;
+    }
+
     if (ev.code === 'Escape') {
       if (!ev.repeat) {
+        if (this.devConsole.isOpen()) {
+          ev.preventDefault();
+          this.devConsole.close();
+          return;
+        }
         if (this.photoMode.isActive()) {
           this.togglePhotoMode();
           return;
@@ -2353,6 +2604,10 @@ export class OstravaSceneManager {
         }
         this.toggleMenu();
       }
+      return;
+    }
+
+    if (this.devConsole.isOpen()) {
       return;
     }
 
@@ -2439,6 +2694,7 @@ export class OstravaSceneManager {
     if (ev.code === kb.toggleHud) {
       ev.preventDefault();
       this.hud.toggleCleanCabMode();
+      this.devConsole.updateState(this.cheatState, this.hud.isCleanCabMode());
     } else if (ev.code === 'KeyJ') {
       ev.preventDefault();
       this.hud.toggleScheduleDrawer();
@@ -2514,6 +2770,9 @@ export class OstravaSceneManager {
   }
 
   private readonly onKeyUp = (ev: KeyboardEvent): void => {
+    if (this.devConsole.isOpen()) {
+      return;
+    }
     if (this.onFoot.isActive()) {
       this.onFoot.handleKeyUp(ev, this.keyBindings);
     }
@@ -2627,6 +2886,7 @@ export class OstravaSceneManager {
       doorsOpen: doorsOpenNow,
       passengerCount: this.tramState.passengerCount,
       maxSpeedLimitKmh: slowEval.active && slowEval.limitKmh !== null ? slowEval.limitKmh : undefined,
+      suppressOverspeedPenalty: isPenaltySuppressed(this.cheatState),
       adhesionMultiplier:
         notchSpec.value > 0 ? atmPreset.accelAdhesion : atmPreset.brakingAdhesion,
       sandingActive: sandingRequested,
@@ -2653,12 +2913,22 @@ export class OstravaSceneManager {
         });
       }
     } else {
+      if (this.cheatState.infiniteSand) {
+        this.tramState = { ...this.tramState, sandLevel01: 1.0 };
+      }
+      const effectiveOverrides = applyCheatPhysicsOverrides(
+        this.activeTramProfile.physicsOverrides,
+        this.cheatState
+      );
       this.tramState = this.trackNetwork.stepTram(
         this.tramState,
         currentControls,
         dt,
-        this.activeTramProfile.physicsOverrides
+        effectiveOverrides
       );
+      if (this.cheatState.infiniteSand) {
+        this.tramState = { ...this.tramState, sandLevel01: 1.0 };
+      }
       if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
         this.brakeAvertedCandidate = true;
       }
@@ -2750,7 +3020,7 @@ export class OstravaSceneManager {
       this.shiftStats.lastPos = { x: pose.joint.x, z: pose.joint.z };
       this.shiftStats.comfortSum += this.tramState.comfort;
       this.shiftStats.comfortSamples++;
-      if (this.slowZoneActive && this.tramState.overspeed) {
+      if (this.slowZoneActive && this.tramState.overspeed && !isPenaltySuppressed(this.cheatState)) {
         if (!this.shiftStats.wasOverspeedInSlowZone) {
           this.shiftStats.slowZoneViolations++;
           this.shiftStats.wasOverspeedInSlowZone = true;
@@ -2779,7 +3049,7 @@ export class OstravaSceneManager {
           currNose,
           this.tramState.speed
         );
-        if (violation) {
+        if (violation && !isPenaltySuppressed(this.cheatState)) {
           this.shiftStats.redLightViolations++;
           this.timetable.recordViolation(violation.pointsPenalty, violation.reason);
           this.audio.playDoorWarning();
@@ -2796,6 +3066,7 @@ export class OstravaSceneManager {
     const activeGfx = getGraphicsPreset(this.graphicsPreset);
 
     if (this.aiTraffic && this.signalManager) {
+      this.aiTraffic.setEnabled(this.cheatState.trafficEnabled);
       this.aiTraffic.step(dt, pose, this.signalManager);
       this.aiTrafficVisuals?.sync(
         this.aiTraffic.getCars(),
@@ -2846,7 +3117,7 @@ export class OstravaSceneManager {
           this.shiftStats.izsYieldBonuses++;
           this.timetable.awardBonusPoints(30);
           this.setTemporaryHint('Přednost vozidlu IZS (+30 b.)', 2200);
-        } else if (izsEval.violationTriggered) {
+        } else if (izsEval.violationTriggered && !isPenaltySuppressed(this.cheatState)) {
           this.shiftStats.izsViolations++;
           this.timetable.recordViolation(25, 'Neumožněna přednost vozidlu IZS');
           this.setTemporaryHint('Přestupek: blokování vozidla IZS (-25 b.)', 3000);
@@ -2879,16 +3150,18 @@ export class OstravaSceneManager {
         }
 
         // Exact OBB/SAT collision & derailment detection
-        const immunityActive = nowMs < this.collisionImmunityUntilMs;
+        const immunityActive = nowMs < this.collisionImmunityUntilMs || this.cheatState.godMode;
         if (!this.derailCtl.isActive() && !this.incidentModal.isVisible()) {
           const tramObbs = buildTramSectionObbs(pose, this.activeTramProfile.modelId);
-          const hit = detectTramCollisions(
-            tramObbs,
-            this.aiTraffic.getCars(),
-            this.aiTraffic.getTrams(),
-            this.hazards?.getHazards() ?? [],
-            immunityActive
-          );
+          const hit = this.cheatState.godMode
+            ? null
+            : detectTramCollisions(
+                tramObbs,
+                this.aiTraffic.getCars(),
+                this.aiTraffic.getTrams(),
+                this.hazards?.getHazards() ?? [],
+                immunityActive
+              );
           if (hit) {
             this.brakeAvertedCandidate = false;
             this.avertedNoticeShownForBrake = true;
@@ -2911,7 +3184,11 @@ export class OstravaSceneManager {
               cause: hit.cause,
               fineCzk: hit.fineCzk,
             });
-          } else if (!immunityActive && Math.abs(this.tramState.speed) > 0.25) {
+          } else if (
+            !immunityActive &&
+            !isDerailmentSuppressed(this.cheatState) &&
+            Math.abs(this.tramState.speed) > 0.25
+          ) {
             const curveR = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
             const derailEval = evaluateDerailment(
               Math.abs(this.tramState.speed) * 3.6,
@@ -2967,14 +3244,16 @@ export class OstravaSceneManager {
       this.tramState.position,
       this.stops
     );
+    const penaltyFree = isPenaltySuppressed(this.cheatState);
     const tt = this.timetable.step(
       dt,
       pose.joint,
       this.tramState.speed,
       orderedStops,
-      this.tramState.overspeed,
-      this.tramState.comfort,
-      formatKeyCodeLabel(this.keyBindings.toggleDoors)
+      penaltyFree ? false : this.tramState.overspeed,
+      penaltyFree ? 100 : this.tramState.comfort,
+      formatKeyCodeLabel(this.keyBindings.toggleDoors),
+      penaltyFree
     );
     if (tt.doorPhase !== this.lastDoorPhase) {
       this.lastDoorPhase = tt.doorPhase;
@@ -3381,7 +3660,7 @@ export class OstravaSceneManager {
     this.hud.update({
       speedKmh,
       speedLimitKmh: this.tramState.speedLimitKmh,
-      overspeed: this.tramState.overspeed,
+      overspeed: penaltyFree ? false : this.tramState.overspeed,
       inSwitchOrCurveZone: this.tramState.inSwitchOrCurveZone,
       upcomingSpeedLimit: this.tramState.upcomingSpeedLimit,
       speedLimitGraceActive: this.tramState.speedLimitGraceRemainingSec > 0,
@@ -3416,7 +3695,7 @@ export class OstravaSceneManager {
       upcomingSwitch,
       upcomingSignal,
       violationsCount: tt.violationsCount,
-      lastViolationText: tt.lastViolationText,
+      lastViolationText: penaltyFree ? '' : tt.lastViolationText,
       driveMode: this.driveMode,
       navigationTarget: this.selectedDestinationName,
       navigationInstruction,
@@ -3705,6 +3984,7 @@ export class OstravaSceneManager {
     this.audio.dispose();
     uninstallTramQaApi(window);
     this.loadingScreen.dispose();
+    this.devConsole.dispose();
     this.photoMode.dispose();
     this.cameraController.dispose();
     this.hud.dispose();

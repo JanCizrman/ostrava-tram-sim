@@ -101,8 +101,13 @@ export class DriverReportModal {
           <div style="font-size:0.94rem;font-weight:800;color:#f8fafc;">${report.lineLabel}</div>
           <div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;">Vůz: <b style="color:#cbd5e1;">${report.tramDisplayName}</b> • Ujeto ${km} km</div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
-            <span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:800;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;">Výplata do Dispečera: +${formatCzkAmount(report.payoutCzk)}</span>
-            ${isNewRecord ? '<span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:800;background:rgba(250,204,21,0.22);border:1px solid rgba(250,204,21,0.6);color:#fef08a;">🏆 Nový rekord linky!</span>' : ''}
+            ${
+              report.cheatedThisShift
+                ? `<span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:900;background:rgba(234,88,12,0.28);border:1px solid rgba(251,146,60,0.75);color:#fed7aa;">CHEAT / SANDBOX</span>
+                   <span style="padding:3px 9px;border-radius:999px;font-size:0.72rem;font-weight:700;background:rgba(51,65,85,0.55);border:1px solid rgba(148,163,184,0.45);color:#cbd5e1;">Rekordy, XP a výplata pozastaveny (Cheat režim)</span>`
+                : `<span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:800;background:rgba(16,185,129,0.2);border:1px solid rgba(52,211,153,0.5);color:#6ee7b7;">Výplata do Dispečera: +${formatCzkAmount(report.payoutCzk)}</span>
+                   ${isNewRecord ? '<span style="padding:3px 9px;border-radius:999px;font-size:0.74rem;font-weight:800;background:rgba(250,204,21,0.22);border:1px solid rgba(250,204,21,0.6);color:#fef08a;">🏆 Nový rekord linky!</span>' : ''}`
+            }
           </div>
         </div>
         <div style="width:76px;height:76px;border-radius:14px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:${gc.bg};border:2px solid ${gc.border};">

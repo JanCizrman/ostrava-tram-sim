@@ -1,3 +1,4 @@
+import type { CheatState, DevConsoleCommandResult } from '../core/devConsole.ts';
 import type { TimeOfDay } from '../core/lightingPresets.ts';
 import type { StopPoint } from '../core/trackGraph.ts';
 
@@ -20,6 +21,7 @@ export interface TramQaStateSnapshot {
   shiftEventsCount?: number;
   shiftEventKinds?: readonly string[];
   heroCar?: TramQaHeroCarState | null;
+  cheats?: CheatState;
 }
 
 export interface TramQaTeleportResult {
@@ -32,6 +34,7 @@ export interface TramQaTeleportResult {
 export interface TramQaApi {
   teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null>;
   setTimeOfDay(mode: TimeOfDay): void;
+  runCommand(cmd: string): Promise<DevConsoleCommandResult>;
   getState(): TramQaStateSnapshot;
 }
 

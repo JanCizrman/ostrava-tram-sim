@@ -403,7 +403,8 @@ export class ShiftTimetable {
     orderedStops: readonly RouteStopDistance[],
     overspeed: boolean,
     comfort: number,
-    doorKeyLabel = 'E'
+    doorKeyLabel = 'E',
+    noPenalty = false
   ): TimetableSnapshot {
     const clampedDt = Math.max(0, Math.min(0.25, dt));
     this.elapsedShiftSec += clampedDt;
@@ -462,8 +463,10 @@ export class ShiftTimetable {
         } else {
           this.delayedStopsServiced++;
         }
-        const punctualityPts = absDev <= 10 ? 5 : absDev <= 30 ? 2 : -4;
-        const comfortFactor = comfort >= 85 ? 2 : comfort >= 65 ? 0 : -4;
+        const rawPunctualityPts = absDev <= 10 ? 5 : absDev <= 30 ? 2 : -4;
+        const rawComfortFactor = comfort >= 85 ? 2 : comfort >= 65 ? 0 : -4;
+        const punctualityPts = noPenalty ? Math.max(0, rawPunctualityPts) : rawPunctualityPts;
+        const comfortFactor = noPenalty ? Math.max(0, rawComfortFactor) : rawComfortFactor;
         this.driverScore = Math.max(
           0,
           Math.min(200, this.driverScore + punctualityPts + comfortFactor)
@@ -480,7 +483,7 @@ export class ShiftTimetable {
     }
 
     // Mild continuous score decay during sustained overspeed
-    if (overspeed && clampedDt > 0) {
+    if (overspeed && clampedDt > 0 && !noPenalty) {
       this.driverScore = Math.max(0, this.driverScore - 2.0 * clampedDt);
     }
 

@@ -40,6 +40,7 @@ export interface WorldTrafficConfig {
  */
 export class WorldRoadTrafficController {
   private readonly manager: AiTrafficManager;
+  private enabled = true;
 
   constructor(
     network: TrackNetwork,
@@ -58,6 +59,14 @@ export class WorldRoadTrafficController {
     return this.manager;
   }
 
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
   setActiveRoads(roads: readonly OsmRoad[], center: Vec2): void {
     this.manager.setActiveRoads(roads, center);
   }
@@ -67,10 +76,16 @@ export class WorldRoadTrafficController {
     playerPose: ArticulatedPose,
     signalManager: TrafficSignalManager
   ): void {
+    if (!this.enabled) {
+      return;
+    }
     this.manager.step(dt, playerPose, signalManager);
   }
 
   getCars(): readonly AiCarState[] {
+    if (!this.enabled) {
+      return [];
+    }
     return this.manager.getCars();
   }
 

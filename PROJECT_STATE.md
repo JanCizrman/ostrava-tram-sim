@@ -125,18 +125,28 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Seedované dynamické události (`src/core/hazards.ts`, `src/world/hazards.ts`, `src/render/qaApi.ts`, `src/render/sceneManager.ts`):** `generateDynamicShiftEvents` generuje `2–4` události po celé délce linky (`>= 500 m` rozestup, `switch_fault` výhradně na reálných výhybkách, překážky u přejezdů, pomalá jízda `15 km/h`), s reprodukovatelným `?seed=<číslo>` v URL a napojením na `DispatchAudioManager`.
   - **Dokumentace a ověření (`CREDITS.md`, `README.md`, `tests/milestone24.test.ts`):** Zapsány licence a autoři všech 10 `.glb` souborů v `vehicles_custom/`, `43` testovacích souborů / `188` testů (`vitest`), `0` chyb `tsc`/`build`. `/browser` QA (`1920×1080`, profil `Střední`): `0 console.error`, `0 HTTP 404`, Draw Calls `321–322 / 400 (OK)` na `Mírovém náměstí` a `361–362 / 400 (OK)` na `Náměstí Republiky`.
 
-## Dev/QA API (`window.__tramQA`)
+- **Milník 25 (In-game vývojářská konzole a cheat režim — Sandbox/QA):**
+  - **Čistý modul cheatů a parser (`src/core/devConsole.ts`, `src/core/index.ts`):** Stav `CheatState` (`godMode`, `noDerail`, `noPenalty`, `customMaxSpeedKmh`, `powerBoost`, `infiniteSand`, `trafficEnabled`, `cheatedThisShift`), `applyCheatPhysicsOverrides` (`vmax` až `250 km/h`, `powerBoost` `2.5×` trakce / `2.2×` provozní brzda / `1.8×` magnetická brzda), `clockTimeToDayProgress01`, diakriticky tolerantní `autocompleteDevCommand` a `executeDevCommand` (`reset` vypíná cheaty, ale ponechává `cheatedThisShift = true` až do další čisté směny).
+  - **Napojení na fyziku, provoz a ochranu kariéry (`src/core/timetable.ts`, `src/core/driverReport.ts`, `src/ui/driverReportModal.ts`, `src/world/traffic.ts`, `src/render/qaApi.ts`, `src/render/sceneManager.ts`):** `godMode` blokuje kolize, poškození, incident modal i pokuty; `noDerail` vypíná vykolejení v obloucích a na výhybkách; `noPenalty` potlačuje srážky bodů (červená, rychlost, IZS, komfort, pomalá zóna) i červené varovné bannery; `infiniteSand` drží `sandLevel01 = 1`; `WorldRoadTrafficController.setEnabled(false)` skryje AI auta a pozastaví jejich respawn bez mazání sdílených bufferů; při `cheatedThisShift === true` Karta řidiče DPO zobrazuje štítek **`CHEAT / SANDBOX`** (`payoutCzk = 0`) a neukládají se rekordy linek, XP/hodnosti ani výplata do Dispečera.
+  - **DPO terminálové UI (`src/ui/devConsoleOverlay.ts`):** Otevírání přes `Backquote` (`~` pod `Esc`) nebo `Ctrl+Shift+C` (funguje i v `.exe` bez `?qa=1`), `Esc` konzoli zavře bez současného otevření Pause menu, blokace herních kláves při otevřené konzoli, historie `↑`/`↓`, `Tab` autocomplete, rychlé chipy (`Další zastávka`, `God Mode`, `Bez vykolejení`, `150 km/h + Boost`, `Den / Noc`, `Provoz ON/OFF`, `Reset`) a nenápadný rohový štítek `DEV/CHEAT` respektující čistou kabinu (`H`).
+  - **Ověření (`tests/milestone25.test.ts` + `/browser` QA `1920×1080`):** 44 testovacích souborů / 197 testů (`vitest`), `0` chyb `tsc`/`build`. Živé ověření v `/browser`: `Backquote` → `tp Mírové náměstí` → `god on`, `noderail on`, `boost on`, `vmax 150`, `traffic off` → `Esc` (Pause menu zůstalo skryté) → `speed 150` (`146–147 km/h` bez vykolejení a bez rozpadu článků) → `traffic on` (`130 km/h`, `68–72 FPS`, Draw Calls `225–258 / 400 (OK)`, `0 console.error`, `0 HTTP 404`).
+
+## Dev/QA API (`window.__tramQA`) a herní konzole
 
 Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.
-V konzoli spusťte `await window.__tramQA.teleportToStop('Mírové náměstí')` (případně index zastávky na aktivní lince) — souprava se vynuluje, přesune včetně obou článků i kamery a okamžitě dotáhne okolní chunky.
-Denní dobu přepnete přes `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')`.
-Aktuální telemetrii vrátí `window.__tramQA.getState()` (`{ stop, speedKmh, fps, drawCalls, passengers, shiftSeed, shiftEventsCount, shiftEventKinds, heroCar }`). Pro deterministické události směny přidejte `?seed=<číslo>` v URL.
+- `await window.__tramQA.teleportToStop('Mírové náměstí')` — přesun soupravy s okamžitým dotažením chunků.
+- `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')` — přepnutí denní doby.
+- `await window.__tramQA.runCommand(cmd)` — vykonání příkazu herní vývojářské konzole.
+- `window.__tramQA.getState()` — telemetrie (`{ stop, speedKmh, fps, drawCalls, passengers, shiftSeed, shiftEventsCount, shiftEventKinds, heroCar, cheats }`).
+
+**In-game vývojářská konzole (`Backquote` / `Ctrl+Shift+C`, zavření `Esc`, funkční i v `.exe`):**
+`help`, `list stops`, `tp <název_nebo_index>`, `god [on|off]`, `noderail [on|off]`, `nopenalty [on|off]`, `vmax <0-250|reset>`, `speed <kmh>`, `boost [on|off]`, `sand [inf|fill|off]`, `time <day|dusk|night|HH:MM>`, `weather <clear|rain|snow>`, `traffic [on|off|clear]`, `events`, `tpevent <index>`, `status`, `reset`, `clear`.
 
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (43 souborů, 188 testů): `npx vitest run --bail 1`
+- Jednotkové testy (44 souborů, 197 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

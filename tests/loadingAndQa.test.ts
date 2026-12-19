@@ -79,6 +79,7 @@ describe('window.__tramQA gating and helpers', () => {
       return { stop: stop.name, x: stop.x, z: stop.z, loadedChunks: 25 };
     },
     setTimeOfDay: () => {},
+    runCommand: async () => ({ ok: true, lines: [], stateChanged: false }),
     getState: () => ({
       stop: 'Hlavní nádraží',
       speedKmh: 0,
