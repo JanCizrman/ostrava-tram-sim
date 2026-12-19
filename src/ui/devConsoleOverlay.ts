@@ -27,7 +27,7 @@ const QUICK_CHIPS: readonly { id: DevConsoleQuickAction; label: string }[] = [
   { id: 'next_stop', label: 'Další zastávka' },
   { id: 'toggle_god', label: 'God Mode' },
   { id: 'toggle_noderail', label: 'Bez vykolejení' },
-  { id: 'toggle_fast150', label: '150 km/h + Boost' },
+  { id: 'toggle_fast150', label: '200 / -150 km/h + Boost' },
   { id: 'toggle_day_night', label: 'Den / Noc' },
   { id: 'toggle_traffic', label: 'Provoz ON/OFF' },
   { id: 'reset', label: 'Reset' },
@@ -204,7 +204,8 @@ export class DevConsoleOverlay {
     this.inputEl.autocomplete = 'off';
     this.inputEl.spellcheck = false;
     this.inputEl.setAttribute('data-role', 'dev-console-input');
-    this.inputEl.placeholder = 'Zadej příkaz (help, tp Mírové náměstí, vmax 150, god on)...';
+    this.inputEl.placeholder =
+      'Zadej příkaz (help, tp Mírové náměstí, vmax 200 150, vrev 150, god on)...';
     this.inputEl.style.cssText = [
       'flex:1 1 auto',
       'background:transparent',
@@ -423,7 +424,12 @@ export class DevConsoleOverlay {
 
     setActive('toggle_god', cheats.godMode);
     setActive('toggle_noderail', cheats.noDerail);
-    setActive('toggle_fast150', cheats.customMaxSpeedKmh === 150 && cheats.powerBoost);
+    setActive(
+      'toggle_fast150',
+      cheats.customMaxSpeedKmh === 200 &&
+        cheats.customMaxReverseSpeedKmh === 150 &&
+        cheats.powerBoost
+    );
     setActive('toggle_traffic', !cheats.trafficEnabled);
     const trafficBtn = this.chipEls.get('toggle_traffic');
     if (trafficBtn) {

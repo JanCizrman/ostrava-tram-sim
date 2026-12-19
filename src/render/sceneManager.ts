@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   ATMOSPHERE_PRESETS,
   DEFAULT_GRAPHICS_PRESET_ID,
+  DEFAULT_TRAM_CONFIG,
   GRAPHICS_PRESETS,
   GRAPHICS_STORAGE_KEY,
   DEFAULT_TRAM_WALK_LAYOUT,
@@ -1493,17 +1494,24 @@ export class OstravaSceneManager {
           this.tram.setDerailmentOffset(0, 0);
           this.derailCtl.reset();
         }
-        const speedMs = kmh / 3.6;
+        const eff = applyCheatPhysicsOverrides(
+          this.activeTramProfile.physicsOverrides,
+          this.cheatState
+        );
+        const maxFwdKmh = (eff.maxForwardSpeed ?? DEFAULT_TRAM_CONFIG.maxForwardSpeed) * 3.6;
+        const maxRevKmh = (eff.maxReverseSpeed ?? DEFAULT_TRAM_CONFIG.maxReverseSpeed) * 3.6;
+        const clampedKmh = Math.max(-maxRevKmh, Math.min(maxFwdKmh, kmh));
         this.tramState = {
           ...this.tramState,
-          speed: speedMs,
+          speed: clampedKmh / 3.6,
           acceleration: 0,
           braking: false,
           emergencyBrake: false,
         };
-        if (kmh < 0 && !this.reverseArmed) {
+        if (clampedKmh < 0 && !this.reverseArmed) {
           this.reverseArmed = true;
         }
+        return clampedKmh;
       },
       fillSand: () => {
         this.tramState = { ...this.tramState, sandLevel01: 1.0 };
@@ -1562,8 +1570,15 @@ export class OstravaSceneManager {
             ? `loaded=${hero.loaded} visible=${hero.visible} dist=${hero.distanceMeters !== null ? `${Math.round(hero.distanceMeters)} m` : 'n/a'} tris=${hero.triangles}`
             : 'nenačteno'
           : 'vypnuto';
+        const eff = applyCheatPhysicsOverrides(
+          this.activeTramProfile.physicsOverrides,
+          this.cheatState
+        );
+        const maxFwdKmh = Math.round((eff.maxForwardSpeed ?? DEFAULT_TRAM_CONFIG.maxForwardSpeed) * 3.6);
+        const maxRevKmh = Math.round((eff.maxReverseSpeed ?? DEFAULT_TRAM_CONFIG.maxReverseSpeed) * 3.6);
         return [
-          `Rychlost: ${(this.tramState.speed * 3.6).toFixed(1)} km/h | Limit: ${Math.round(this.tramState.speedLimitKmh)} km/h`,
+          `Rychlost: ${(this.tramState.speed * 3.6).toFixed(1)} km/h | Limit tratě: ${Math.round(this.tramState.speedLimitKmh)} km/h`,
+          `Max vpřed: ${maxFwdKmh} km/h | Max couvání: ${maxRevKmh} km/h`,
           `FPS: ${Math.round(this.smoothedFps)} | Draw Calls: ${this.lastDrawCalls} | Seed: ${this.currentShiftSeed}`,
           `HeroCar: ${heroLabel}`,
         ];
@@ -1602,11 +1617,15 @@ export class OstravaSceneManager {
         await this.runDevConsoleCommand('noderail', true);
         return;
       case 'toggle_fast150': {
-        if (this.cheatState.customMaxSpeedKmh === 150 && this.cheatState.powerBoost) {
+        if (
+          this.cheatState.customMaxSpeedKmh === 200 &&
+          this.cheatState.customMaxReverseSpeedKmh === 150 &&
+          this.cheatState.powerBoost
+        ) {
           await this.runDevConsoleCommand('vmax reset', true);
           await this.runDevConsoleCommand('boost off', true);
         } else {
-          await this.runDevConsoleCommand('vmax 150', true);
+          await this.runDevConsoleCommand('vmax 200 150', true);
           await this.runDevConsoleCommand('boost on', true);
           await this.runDevConsoleCommand('noderail on', true);
         }
@@ -2920,20 +2939,31 @@ export class OstravaSceneManager {
         this.activeTramProfile.physicsOverrides,
         this.cheatState
       );
-      this.tramState = this.trackNetwork.stepTram(
-        this.tramState,
-        currentControls,
-        dt,
-        effectiveOverrides
-      );
-      if (this.cheatState.infiniteSand) {
-        this.tramState = { ...this.tramState, sandLevel01: 1.0 };
+      const stepDistEstimate = Math.abs(this.tramState.speed) * dt;
+      const subSteps =
+        !dtPaused && dt > 0 ? Math.max(1, Math.min(8, Math.ceil(stepDistEstimate / 1.5))) : 1;
+      const subDt = dt / subSteps;
+      let nextPose: ArticulatedPose | null = null;
+      for (let s = 0; s < subSteps; s++) {
+        this.tramState = this.trackNetwork.stepTram(
+          this.tramState,
+          currentControls,
+          subDt,
+          effectiveOverrides
+        );
+        if (this.cheatState.infiniteSand) {
+          this.tramState = { ...this.tramState, sandLevel01: 1.0 };
+        }
+        if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
+          this.brakeAvertedCandidate = true;
+        }
+        nextPose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
+        this.lastPose = nextPose;
       }
-      if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
-        this.brakeAvertedCandidate = true;
-      }
-      pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, this.lastPose);
-      this.lastPose = pose;
+      pose =
+        nextPose ??
+        this.lastPose ??
+        this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
       this.tram.updateFromPose(pose);
     }
     const wiperStep = stepWipers(this.wiperState, dt);

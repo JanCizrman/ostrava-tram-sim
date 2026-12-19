@@ -92,11 +92,19 @@ describe('Milestone 25 — Dev console parser & commands', () => {
     expect(parseDevCommand('GOD on')).toEqual({ kind: 'god', mode: 'on' });
     expect(parseDevCommand('noderail')).toEqual({ kind: 'noderail', mode: 'toggle' });
     expect(parseDevCommand('nopenalty off')).toEqual({ kind: 'nopenalty', mode: 'off' });
-    expect(parseDevCommand('vmax 150')).toEqual({ kind: 'vmax', valueKmh: 150 });
-    expect(parseDevCommand('vmax 0')).toEqual({ kind: 'vmax', valueKmh: null });
-    expect(parseDevCommand('vmax reset')).toEqual({ kind: 'vmax', valueKmh: null });
-    expect(parseDevCommand('vmax 999').kind).toBe('error');
-    expect(parseDevCommand('speed 120')).toEqual({ kind: 'speed', valueKmh: 120 });
+    expect(parseDevCommand('vmax 200')).toEqual({ kind: 'vmax', valueKmh: 200, resetReverse: false });
+    expect(parseDevCommand('vmax 200 150')).toEqual({ kind: 'vmax', valueKmh: 200, reverseKmh: 150 });
+    expect(parseDevCommand('vmax 0')).toEqual({ kind: 'vmax', valueKmh: null, resetReverse: false });
+    expect(parseDevCommand('vmax reset')).toEqual({ kind: 'vmax', valueKmh: null, resetReverse: true });
+    expect(parseDevCommand('vmax 301').kind).toBe('error');
+    expect(parseDevCommand('vrev 150')).toEqual({ kind: 'vrev', valueKmh: 150 });
+    expect(parseDevCommand('vrev 0')).toEqual({ kind: 'vrev', valueKmh: null });
+    expect(parseDevCommand('vrev reset')).toEqual({ kind: 'vrev', valueKmh: null });
+    expect(parseDevCommand('vrev 201').kind).toBe('error');
+    expect(parseDevCommand('speed 200')).toEqual({ kind: 'speed', valueKmh: 200 });
+    expect(parseDevCommand('speed -150')).toEqual({ kind: 'speed', valueKmh: -150 });
+    expect(parseDevCommand('speed -201').kind).toBe('error');
+    expect(parseDevCommand('speed 301').kind).toBe('error');
     expect(parseDevCommand('boost on')).toEqual({ kind: 'boost', mode: 'on' });
     expect(parseDevCommand('sand inf')).toEqual({ kind: 'sand', mode: 'inf' });
     expect(parseDevCommand('sand fill')).toEqual({ kind: 'sand', mode: 'fill' });
@@ -124,6 +132,7 @@ describe('Milestone 25 — Dev console parser & commands', () => {
   it('autocompletes commands and diacritics-insensitive stop names', () => {
     const stops = ['Hlavní nádraží', 'Stodolní', 'Náměstí Republiky', 'Mírové náměstí'];
     expect(autocompleteDevCommand('nod', stops)).toBe('noderail');
+    expect(autocompleteDevCommand('vr', stops)).toBe('vrev');
     expect(autocompleteDevCommand('tp mirov', stops)).toBe('tp Mírové náměstí');
     expect(autocompleteDevCommand('tp repub', stops)).toBe('tp Náměstí Republiky');
     expect(autocompleteDevCommand('tp neexistuje', stops)).toBeNull();
@@ -146,10 +155,10 @@ describe('Milestone 25 — Dev console parser & commands', () => {
     await executeDevCommand('god on', state, actions);
     await executeDevCommand('noderail on', state, actions);
     await executeDevCommand('nopenalty on', state, actions);
-    await executeDevCommand('vmax 150', state, actions);
+    await executeDevCommand('vmax 200 150', state, actions);
     await executeDevCommand('boost on', state, actions);
     await executeDevCommand('sand inf', state, actions);
-    await executeDevCommand('speed 140', state, actions);
+    await executeDevCommand('speed -150', state, actions);
     await executeDevCommand('traffic off', state, actions);
     await executeDevCommand('time 21:15', state, actions);
     await executeDevCommand('weather snow', state, actions);
@@ -157,12 +166,13 @@ describe('Milestone 25 — Dev console parser & commands', () => {
     expect(state.godMode).toBe(true);
     expect(state.noDerail).toBe(true);
     expect(state.noPenalty).toBe(true);
-    expect(state.customMaxSpeedKmh).toBe(150);
+    expect(state.customMaxSpeedKmh).toBe(200);
+    expect(state.customMaxReverseSpeedKmh).toBe(150);
     expect(state.powerBoost).toBe(true);
     expect(state.infiniteSand).toBe(true);
     expect(state.trafficEnabled).toBe(false);
     expect(hasActiveCheat(state)).toBe(true);
-    expect(actions.setSpeedKmh).toHaveBeenCalledWith(140);
+    expect(actions.setSpeedKmh).toHaveBeenCalledWith(-150);
     expect(actions.fillSand).toHaveBeenCalled();
     expect(actions.setTimeClock).toHaveBeenCalledWith(21, 15);
     expect(actions.setWeather).toHaveBeenCalledWith('snow');
@@ -182,13 +192,16 @@ describe('Milestone 25 — Dev console parser & commands', () => {
     const statusRes = await executeDevCommand('status', state, actions);
     expect(statusRes.ok).toBe(true);
     expect(statusRes.lines[0]).toContain('GOD');
-    expect(statusRes.lines[0]).toContain('VMAX=150');
+    expect(statusRes.lines[0]).toContain('VMAX=200');
+    expect(statusRes.lines[0]).toContain('VREV=150');
 
     const clearRes = await executeDevCommand('clear', state, actions);
     expect(clearRes.clearLog).toBe(true);
 
     const resetRes = await executeDevCommand('reset', state, actions);
     expect(resetRes.ok).toBe(true);
+    expect(state.customMaxSpeedKmh).toBeNull();
+    expect(state.customMaxReverseSpeedKmh).toBeNull();
     expect(hasActiveCheat(state)).toBe(false);
     expect(state.trafficEnabled).toBe(true);
     // cheatedThisShift MUST remain true until a new clean shift starts
@@ -206,17 +219,18 @@ describe('Milestone 25 — Dev console parser & commands', () => {
   });
 });
 
-describe('Milestone 25 — Physics at 150 km/h, godMode & noDerail', () => {
-  it('reaches ~150 km/h with vmax 150 + powerBoost and keeps articulated kinematics stable', () => {
+describe('Milestone 25 — Physics at 200 km/h fwd / -150 km/h rev, godMode & noDerail', () => {
+  it('reaches ~200 km/h forward and ~-150 km/h reverse with vmax 200 150 + powerBoost and keeps kinematics stable', () => {
     const cheats = createDefaultCheatState();
-    cheats.customMaxSpeedKmh = 150;
+    cheats.customMaxSpeedKmh = 200;
+    cheats.customMaxReverseSpeedKmh = 150;
     cheats.powerBoost = true;
     const overrides = applyCheatPhysicsOverrides(undefined, cheats);
 
-    let tram = createInitialTramState(0, 0);
-    for (let i = 0; i < 600; i++) {
-      tram = stepTramPhysics(
-        tram,
+    let tramFwd = createInitialTramState(0, 0);
+    for (let i = 0; i < 900; i++) {
+      tramFwd = stepTramPhysics(
+        tramFwd,
         {
           accelerate: true,
           brakeOrReverse: false,
@@ -225,42 +239,81 @@ describe('Milestone 25 — Physics at 150 km/h, godMode & noDerail', () => {
           suppressOverspeedPenalty: true,
         },
         0.05,
-        10000,
+        20000,
         overrides
       );
     }
 
-    const speedKmh = tram.speed * 3.6;
-    expect(speedKmh).toBeGreaterThan(145);
-    expect(speedKmh).toBeLessThanOrEqual(150.1);
+    const speedFwdKmh = tramFwd.speed * 3.6;
+    expect(speedFwdKmh).toBeGreaterThan(195);
+    expect(speedFwdKmh).toBeLessThanOrEqual(200.1);
 
-    // Simulate articulated pose along a sweeping curve at 150 km/h (dt = 0.05s -> 2.08m/frame)
+    let tramRev = createInitialTramState(5000, 0);
+    for (let i = 0; i < 900; i++) {
+      tramRev = stepTramPhysics(
+        tramRev,
+        {
+          accelerate: false,
+          brakeOrReverse: true,
+          emergencyBrake: false,
+          targetController: -1,
+          allowReverse: true,
+          suppressOverspeedPenalty: true,
+        },
+        0.05,
+        20000,
+        overrides
+      );
+    }
+
+    const speedRevKmh = tramRev.speed * 3.6;
+    expect(speedRevKmh).toBeLessThan(-145);
+    expect(speedRevKmh).toBeGreaterThanOrEqual(-150.1);
+
+    // Simulate articulated pose along a sweeping curve both forward (200 km/h) and reverse (-150 km/h) with <= 1.5m sub-step
     const radius = 80;
-    let prev = null;
-    for (let step = 0; step < 30; step++) {
-      const s = step * (41.67 * 0.05);
-      const sample = (dist: number) => {
-        const ang = dist / radius;
-        return { x: Math.sin(ang) * radius, z: radius - Math.cos(ang) * radius };
-      };
-      prev = solveArticulatedPose(
+    const sample = (dist: number) => {
+      const ang = dist / radius;
+      return { x: Math.sin(ang) * radius, z: radius - Math.cos(ang) * radius };
+    };
+    let prevFwd = null;
+    for (let step = 0; step < 40; step++) {
+      const s = step * 1.39; // ~200 km/h at 25 ms sub-step
+      prevFwd = solveArticulatedPose(
         {
           rear2: sample(s - 10.1),
           front2: sample(s - 3.9),
           rear1: sample(s + 3.9),
           front1: sample(s + 10.1),
         },
-        prev
+        prevFwd
       );
-      expect(Number.isFinite(prev.joint.x)).toBe(true);
-      expect(Number.isFinite(prev.frontSection.heading)).toBe(true);
-      expect(Math.abs(articulationAngle(prev))).toBeLessThan(0.65);
+      expect(Number.isFinite(prevFwd.joint.x)).toBe(true);
+      expect(Number.isFinite(prevFwd.frontSection.heading)).toBe(true);
+      expect(Math.abs(articulationAngle(prevFwd))).toBeLessThan(0.65);
+    }
+
+    let prevRev = prevFwd;
+    for (let step = 39; step >= 0; step--) {
+      const s = step * 1.04; // ~150 km/h reverse at 25 ms sub-step
+      prevRev = solveArticulatedPose(
+        {
+          rear2: sample(s - 10.1),
+          front2: sample(s - 3.9),
+          rear1: sample(s + 3.9),
+          front1: sample(s + 10.1),
+        },
+        prevRev
+      );
+      expect(Number.isFinite(prevRev.joint.x)).toBe(true);
+      expect(Number.isFinite(prevRev.frontSection.heading)).toBe(true);
+      expect(Math.abs(articulationAngle(prevRev))).toBeLessThan(0.65);
     }
   });
 
-  it('suppresses derailment and collisions when noDerail / godMode are active', () => {
-    const rawEval = evaluateDerailment(150, 15, true, 18, 'simulation');
-    expect(rawEval.derailed).toBe(true);
+  it('suppresses derailment and collisions for 200 km/h forward and -150 km/h reverse when noDerail / godMode are active', () => {
+    expect(evaluateDerailment(200, 15, true, 18, 'simulation').derailed).toBe(true);
+    expect(evaluateDerailment(-150, 15, true, 18, 'simulation').derailed).toBe(true);
 
     const cheats = createDefaultCheatState();
     cheats.noDerail = true;

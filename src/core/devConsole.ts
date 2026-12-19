@@ -7,6 +7,7 @@ export interface CheatState {
   noDerail: boolean;
   noPenalty: boolean;
   customMaxSpeedKmh: number | null;
+  customMaxReverseSpeedKmh: number | null;
   powerBoost: boolean;
   infiniteSand: boolean;
   trafficEnabled: boolean;
@@ -19,6 +20,7 @@ export function createDefaultCheatState(): CheatState {
     noDerail: false,
     noPenalty: false,
     customMaxSpeedKmh: null,
+    customMaxReverseSpeedKmh: null,
     powerBoost: false,
     infiniteSand: false,
     trafficEnabled: true,
@@ -32,6 +34,7 @@ export function hasActiveCheat(state: CheatState): boolean {
     state.noDerail ||
     state.noPenalty ||
     state.customMaxSpeedKmh !== null ||
+    state.customMaxReverseSpeedKmh !== null ||
     state.powerBoost ||
     state.infiniteSand ||
     !state.trafficEnabled
@@ -72,14 +75,18 @@ export function applyCheatPhysicsOverrides(
     result.maxForwardSpeed = Math.max(5, cheats.customMaxSpeedKmh) / 3.6;
   }
 
+  if (cheats.customMaxReverseSpeedKmh !== null) {
+    result.maxReverseSpeed = Math.max(5, cheats.customMaxReverseSpeedKmh) / 3.6;
+  }
+
   if (cheats.powerBoost) {
     const base = { ...DEFAULT_TRAM_CONFIG, ...baseOverrides };
-    result.maxTractionForceN = base.maxTractionForceN * 2.5;
-    result.maxServiceBrakeForceN = base.maxServiceBrakeForceN * 2.2;
-    result.magneticTrackBrakeForceN = base.magneticTrackBrakeForceN * 1.8;
-    result.maxAccel = base.maxAccel * 2.5;
-    result.serviceBrakeDecel = base.serviceBrakeDecel * 2.2;
-    result.emergencyBrakeDecel = base.emergencyBrakeDecel * 1.8;
+    result.maxTractionForceN = base.maxTractionForceN * 3.2;
+    result.maxServiceBrakeForceN = base.maxServiceBrakeForceN * 3.0;
+    result.magneticTrackBrakeForceN = base.magneticTrackBrakeForceN * 2.4;
+    result.maxAccel = base.maxAccel * 3.2;
+    result.serviceBrakeDecel = base.serviceBrakeDecel * 3.0;
+    result.emergencyBrakeDecel = base.emergencyBrakeDecel * 2.4;
   }
 
   return result;
@@ -129,9 +136,10 @@ export const DEV_CONSOLE_COMMANDS: readonly DevConsoleCommandSpec[] = [
   { name: 'god', usage: 'god [on|off]', description: 'Nesmrtelnost (bez kolizí, poškození a pokut)' },
   { name: 'noderail', usage: 'noderail [on|off]', description: 'Vypne vykolejení v obloucích a výhybkách' },
   { name: 'nopenalty', usage: 'nopenalty [on|off]', description: 'Vypne pokuty za rychlost, červenou, IZS i komfort' },
-  { name: 'vmax', usage: 'vmax <0-250|reset>', description: 'Maximální konstrukční rychlost (km/h)' },
-  { name: 'speed', usage: 'speed <kmh>', description: 'Okamžitá rychlost soupravy (-20 až 250 km/h)' },
-  { name: 'boost', usage: 'boost [on|off]', description: '2.5× silnější trakce a zesílená brzda' },
+  { name: 'vmax', usage: 'vmax <0-300|reset> [rev]', description: 'Max. rychlost vpřed (volitelně i couvání)' },
+  { name: 'vrev', usage: 'vrev <0-200|reset>', description: 'Max. rychlost couvání (km/h)' },
+  { name: 'speed', usage: 'speed <kmh>', description: 'Okamžitá rychlost (-200 až 300, dle limitů)' },
+  { name: 'boost', usage: 'boost [on|off]', description: '3.2× silnější trakce a zesílená brzda (oba směry)' },
   { name: 'sand', usage: 'sand [inf|fill|off]', description: 'Doplnění nebo nekonečný písek' },
   { name: 'time', usage: 'time <day|dusk|night|HH:MM>', description: 'Změna času dne / osvětlení' },
   { name: 'weather', usage: 'weather <clear|rain|snow>', description: 'Změna počasí a atmosféry' },
@@ -153,7 +161,8 @@ export type ParsedDevCommand =
   | { kind: 'god'; mode: ToggleArg }
   | { kind: 'noderail'; mode: ToggleArg }
   | { kind: 'nopenalty'; mode: ToggleArg }
-  | { kind: 'vmax'; valueKmh: number | null }
+  | { kind: 'vmax'; valueKmh: number | null; reverseKmh?: number | null; resetReverse?: boolean }
+  | { kind: 'vrev'; valueKmh: number | null }
   | { kind: 'speed'; valueKmh: number }
   | { kind: 'boost'; mode: ToggleArg }
   | { kind: 'sand'; mode: 'inf' | 'fill' | 'off' }
@@ -233,25 +242,58 @@ export function parseDevCommand(rawInput: string): ParsedDevCommand {
 
     case 'vmax': {
       if (!arg1) {
-        return { kind: 'error', message: 'Použij: vmax <0-250|reset>' };
+        return { kind: 'error', message: 'Použij: vmax <0-300|reset> [0-200|reset]' };
+      }
+      const arg2 = tokens[2]?.toLowerCase();
+      let fwd: number | null;
+      if (arg1 === 'reset' || arg1 === 'default' || arg1 === 'off') {
+        fwd = null;
+      } else {
+        const num = Number(arg1.replace(',', '.'));
+        if (!Number.isFinite(num) || num < 0 || num > 300) {
+          return { kind: 'error', message: 'Rozsah vmax je 0–300 km/h (0 nebo reset = výchozí profil).' };
+        }
+        fwd = num === 0 ? null : Math.round(num);
+      }
+
+      if (arg2 === undefined) {
+        return { kind: 'vmax', valueKmh: fwd, resetReverse: arg1 === 'reset' || arg1 === 'default' || arg1 === 'off' };
+      }
+
+      let rev: number | null;
+      if (arg2 === 'reset' || arg2 === 'default' || arg2 === 'off') {
+        rev = null;
+      } else {
+        const revNum = Number(arg2.replace(',', '.'));
+        if (!Number.isFinite(revNum) || revNum < 0 || revNum > 200) {
+          return { kind: 'error', message: 'Rozsah couvání v vmax je 0–200 km/h (0 nebo reset = výchozí limit).' };
+        }
+        rev = revNum === 0 ? null : Math.round(revNum);
+      }
+      return { kind: 'vmax', valueKmh: fwd, reverseKmh: rev };
+    }
+
+    case 'vrev': {
+      if (!arg1) {
+        return { kind: 'error', message: 'Použij: vrev <0-200|reset>' };
       }
       if (arg1 === 'reset' || arg1 === 'default' || arg1 === 'off') {
-        return { kind: 'vmax', valueKmh: null };
+        return { kind: 'vrev', valueKmh: null };
       }
       const num = Number(arg1.replace(',', '.'));
-      if (!Number.isFinite(num) || num < 0 || num > 250) {
-        return { kind: 'error', message: 'Rozsah vmax je 0–250 km/h (0 nebo reset = výchozí profil).' };
+      if (!Number.isFinite(num) || num < 0 || num > 200) {
+        return { kind: 'error', message: 'Rozsah vrev je 0–200 km/h (0 nebo reset = výchozí limit couvání).' };
       }
-      return { kind: 'vmax', valueKmh: num === 0 ? null : Math.round(num) };
+      return { kind: 'vrev', valueKmh: num === 0 ? null : Math.round(num) };
     }
 
     case 'speed': {
       if (!arg1) {
-        return { kind: 'error', message: 'Použij: speed <kmh> (-20 až 250)' };
+        return { kind: 'error', message: 'Použij: speed <kmh> (-200 až 300)' };
       }
       const num = Number(arg1.replace(',', '.'));
-      if (!Number.isFinite(num) || num < -20 || num > 250) {
-        return { kind: 'error', message: 'Rozsah speed je -20 až 250 km/h.' };
+      if (!Number.isFinite(num) || num < -200 || num > 300) {
+        return { kind: 'error', message: 'Rozsah speed je -200 až 300 km/h.' };
       }
       return { kind: 'speed', valueKmh: num };
     }
@@ -370,7 +412,7 @@ export function autocompleteDevCommand(input: string, stopNames: readonly string
 export interface DevConsoleActions {
   getStops(): readonly string[];
   teleportToStop(target: string | number): Promise<string | null>;
-  setSpeedKmh(kmh: number): void;
+  setSpeedKmh(kmh: number): number | void;
   fillSand(): void;
   setTimePreset(preset: TimeOfDay): void;
   setTimeClock(hours: number, minutes: number): void;
@@ -482,24 +524,58 @@ export async function executeDevCommand(
 
     case 'vmax': {
       state.customMaxSpeedKmh = parsed.valueKmh;
+      if (parsed.reverseKmh !== undefined) {
+        state.customMaxReverseSpeedKmh = parsed.reverseKmh;
+      } else if (parsed.resetReverse) {
+        state.customMaxReverseSpeedKmh = null;
+      }
+      if (state.customMaxSpeedKmh !== null || state.customMaxReverseSpeedKmh !== null) {
+        state.cheatedThisShift = true;
+      }
+      const fwdText =
+        parsed.valueKmh === null
+          ? 'Max. rychlost vpřed (vmax) vrácena na výchozí profil vozu.'
+          : `Max. rychlost vpřed (vmax) nastavena na ${parsed.valueKmh} km/h.`;
+      const revText =
+        parsed.reverseKmh !== undefined
+          ? parsed.reverseKmh === null
+            ? ' Couvání vráceno na výchozí limit.'
+            : ` Max. rychlost couvání (vrev): ${parsed.reverseKmh} km/h.`
+          : parsed.resetReverse
+            ? ' Couvání vráceno na výchozí limit.'
+            : '';
+      return {
+        ok: true,
+        lines: [`${fwdText}${revText}`],
+        stateChanged: true,
+      };
+    }
+
+    case 'vrev': {
+      state.customMaxReverseSpeedKmh = parsed.valueKmh;
       if (parsed.valueKmh !== null) state.cheatedThisShift = true;
       return {
         ok: true,
         lines: [
           parsed.valueKmh === null
-            ? 'Max. rychlost (vmax) vrácena na výchozí profil vozu.'
-            : `Max. rychlost (vmax) nastavena na ${parsed.valueKmh} km/h.`,
+            ? 'Max. rychlost couvání (vrev) vrácena na výchozí limit vozu.'
+            : `Max. rychlost couvání (vrev) nastavena na ${parsed.valueKmh} km/h.`,
         ],
         stateChanged: true,
       };
     }
 
     case 'speed': {
-      actions.setSpeedKmh(parsed.valueKmh);
+      const applied = actions.setSpeedKmh(parsed.valueKmh);
+      const effectiveKmh = typeof applied === 'number' ? applied : parsed.valueKmh;
       state.cheatedThisShift = true;
+      const clampedNote =
+        Math.abs(effectiveKmh - parsed.valueKmh) > 0.1
+          ? ` (oříznuto podle limitů z ${parsed.valueKmh.toFixed(0)} km/h)`
+          : '';
       return {
         ok: true,
-        lines: [`Rychlost soupravy nastavena na ${parsed.valueKmh.toFixed(0)} km/h.`],
+        lines: [`Rychlost soupravy nastavena na ${effectiveKmh.toFixed(0)} km/h${clampedNote}.`],
         stateChanged: true,
       };
     }
@@ -509,7 +585,7 @@ export async function executeDevCommand(
       if (state.powerBoost) state.cheatedThisShift = true;
       return {
         ok: true,
-        lines: [`Power Boost (2.5× trakce/brzda): ${state.powerBoost ? 'ZAP' : 'VYP'}`],
+        lines: [`Power Boost (3.2× trakce / 3.0× brzda): ${state.powerBoost ? 'ZAP' : 'VYP'}`],
         stateChanged: true,
       };
     }
@@ -616,6 +692,7 @@ export async function executeDevCommand(
       if (state.noDerail) activeFlags.push('NO_DERAIL');
       if (state.noPenalty) activeFlags.push('NO_PENALTY');
       if (state.customMaxSpeedKmh !== null) activeFlags.push(`VMAX=${state.customMaxSpeedKmh}`);
+      if (state.customMaxReverseSpeedKmh !== null) activeFlags.push(`VREV=${state.customMaxReverseSpeedKmh}`);
       if (state.powerBoost) activeFlags.push('BOOST');
       if (state.infiniteSand) activeFlags.push('INF_SAND');
       if (!state.trafficEnabled) activeFlags.push('TRAFFIC_OFF');
@@ -635,6 +712,7 @@ export async function executeDevCommand(
       state.noDerail = false;
       state.noPenalty = false;
       state.customMaxSpeedKmh = null;
+      state.customMaxReverseSpeedKmh = null;
       state.powerBoost = false;
       state.infiniteSand = false;
       state.trafficEnabled = true;
