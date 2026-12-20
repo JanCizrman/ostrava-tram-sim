@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { PedestrianAgent } from '../core/index.ts';
 import type { PlacedPlatform } from '../world/stopPlacement.ts';
-import { Y_PLATFORM_TOP, Y_SIDEWALK } from './surfaceLayers.ts';
+import { Y_PLATFORM_TOP, Y_ROAD_ASPHALT, Y_SIDEWALK } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 
 const MAX_PEDESTRIANS = 128;
@@ -29,6 +29,7 @@ export class PedestrianVisualManager {
   private readonly dummyPart = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
   private readonly platformByStopId = new Map<number, PlacedPlatform>();
+  private readonly allInstMeshes: readonly THREE.InstancedMesh[];
 
   setPlatforms(platforms: readonly PlacedPlatform[]): void {
     this.platformByStopId.clear();
@@ -38,6 +39,12 @@ export class PedestrianVisualManager {
   }
 
   private resolveAgentGroundY(agent: PedestrianAgent): number {
+    if (agent.state === 'crossing_road') {
+      return Y_ROAD_ASPHALT;
+    }
+    if (agent.state === 'crossing_wait') {
+      return Y_SIDEWALK;
+    }
     const plat = this.platformByStopId.get(agent.stopId);
     if (!plat) {
       return agent.state === 'waiting' || agent.state === 'alighting' ? Y_PLATFORM_TOP : Y_SIDEWALK;
@@ -120,6 +127,37 @@ export class PedestrianVisualManager {
     this.rightArmInst = makeInst(armGeo, clothMat, false, 'pedestrians-right-arms');
     this.leftLegInst = makeInst(legGeo, clothMat, false, 'pedestrians-left-legs');
     this.rightLegInst = makeInst(legGeo, clothMat, false, 'pedestrians-right-legs');
+    this.allInstMeshes = [
+      this.shadowInst,
+      this.torsoInst,
+      this.headInst,
+      this.hairInst,
+      this.leftArmInst,
+      this.rightArmInst,
+      this.leftLegInst,
+      this.rightLegInst,
+    ];
+  }
+
+  private setPartMatrix(
+    inst: THREE.InstancedMesh,
+    index: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    rx: number,
+    colorHex?: number
+  ): void {
+    this.dummyPart.position.set(lx, ly, lz);
+    this.dummyPart.rotation.set(rx, 0, 0);
+    this.dummyPart.scale.set(1, 1, 1);
+    this.dummyPart.updateMatrix();
+    this.dummyPart.matrix.premultiply(this.dummyRoot.matrix);
+    inst.setMatrixAt(index, this.dummyPart.matrix);
+    if (colorHex !== undefined) {
+      this.tmpColor.setHex(colorHex);
+      inst.setColorAt(index, this.tmpColor);
+    }
   }
 
   sync(agents: readonly PedestrianAgent[], nowSec: number): void {
@@ -132,7 +170,8 @@ export class PedestrianVisualManager {
         isRunning ||
         (a.state === 'walking_to_door' && a.delayRemainingSec <= 0) ||
         a.state === 'alighting' ||
-        a.state === 'leaving';
+        a.state === 'leaving' ||
+        a.state === 'crossing_road';
 
       const swingAmp = isRunning ? 0.92 : 0.58;
       const swing = isWalking ? Math.sin(a.walkPhase) * swingAmp : 0;
@@ -156,46 +195,18 @@ export class PedestrianVisualManager {
       this.dummyRoot.scale.setScalar(a.heightScale);
       this.dummyRoot.updateMatrix();
 
-      const setPart = (
-        inst: THREE.InstancedMesh,
-        lx: number,
-        ly: number,
-        lz: number,
-        rx: number,
-        colorHex?: number
-      ): void => {
-        this.dummyPart.position.set(lx, ly, lz);
-        this.dummyPart.rotation.set(rx, 0, 0);
-        this.dummyPart.scale.set(1, 1, 1);
-        this.dummyPart.updateMatrix();
-        this.dummyPart.matrix.premultiply(this.dummyRoot.matrix);
-        inst.setMatrixAt(i, this.dummyPart.matrix);
-        if (colorHex !== undefined) {
-          this.tmpColor.setHex(colorHex);
-          inst.setColorAt(i, this.tmpColor);
-        }
-      };
-
-      setPart(this.torsoInst, 0, 0.7, 0, 0, a.coatColor);
-      setPart(this.headInst, 0, 1.1, 0, 0);
-      setPart(this.hairInst, 0, 1.11, 0, 0);
-      setPart(this.leftArmInst, -0.215, 0.92, 0, isWalking ? -swing * 0.78 : armIdle, a.coatColor);
-      setPart(this.rightArmInst, 0.215, 0.92, 0, isWalking ? swing * 0.78 : -armIdle, a.coatColor);
-      setPart(this.leftLegInst, -0.085, 0.44, 0, swing, a.pantsColor);
-      setPart(this.rightLegInst, 0.085, 0.44, 0, -swing, a.pantsColor);
+      this.setPartMatrix(this.torsoInst, i, 0, 0.7, 0, 0, a.coatColor);
+      this.setPartMatrix(this.headInst, i, 0, 1.1, 0, 0);
+      this.setPartMatrix(this.hairInst, i, 0, 1.11, 0, 0);
+      this.setPartMatrix(this.leftArmInst, i, -0.215, 0.92, 0, isWalking ? -swing * 0.78 : armIdle, a.coatColor);
+      this.setPartMatrix(this.rightArmInst, i, 0.215, 0.92, 0, isWalking ? swing * 0.78 : -armIdle, a.coatColor);
+      this.setPartMatrix(this.leftLegInst, i, -0.085, 0.44, 0, swing, a.pantsColor);
+      this.setPartMatrix(this.rightLegInst, i, 0.085, 0.44, 0, -swing, a.pantsColor);
     }
 
-    const all = [
-      this.shadowInst,
-      this.torsoInst,
-      this.headInst,
-      this.hairInst,
-      this.leftArmInst,
-      this.rightArmInst,
-      this.leftLegInst,
-      this.rightLegInst,
-    ];
-    for (const inst of all) {
+    const all = this.allInstMeshes;
+    for (let i = 0; i < all.length; i++) {
+      const inst = all[i];
       inst.count = count;
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;

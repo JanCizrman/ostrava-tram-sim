@@ -1,10 +1,14 @@
 import {
   AiTrafficManager,
   type AiCarState,
+  type AiTrafficStatsSnapshot,
   type AiTramState,
   type ArticulatedPose,
+  type CrossingPedestrianLike,
   type StopPoint,
+  type TimeOfDay,
   type TrackNetwork,
+  type TrafficDensityMode,
   type TrafficSignalManager,
   type Vec2,
 } from '../core/index.ts';
@@ -27,6 +31,8 @@ export const OSTRAVA_CAR_PALETTE: readonly number[] = [
   0x0f766e,
   0xca8a04,
 ];
+
+const EMPTY_CARS: readonly AiCarState[] = [];
 
 export interface WorldTrafficConfig {
   readonly targetCarCount?: number;
@@ -71,20 +77,41 @@ export class WorldRoadTrafficController {
     this.manager.setActiveRoads(roads, center);
   }
 
+  setDensityMode(mode: TrafficDensityMode): void {
+    this.manager.setDensityMode(mode);
+  }
+
+  getDensityMode(): TrafficDensityMode {
+    return this.manager.getDensityMode();
+  }
+
+  setTimeContext(timeOfDay: TimeOfDay, dayProgress01: number | null = null): void {
+    this.manager.setTimeContext(timeOfDay, dayProgress01);
+  }
+
+  getTrafficStats(): AiTrafficStatsSnapshot {
+    return this.manager.getTrafficStats();
+  }
+
+  notifyPlayerBell(playerPos: Vec2, maxRadiusMeters = 28, playerHeading?: number): number {
+    return this.manager.notifyPlayerBell(playerPos, maxRadiusMeters, playerHeading);
+  }
+
   step(
     dt: number,
     playerPose: ArticulatedPose,
-    signalManager: TrafficSignalManager
+    signalManager: TrafficSignalManager,
+    pedestrians?: readonly CrossingPedestrianLike[]
   ): void {
     if (!this.enabled) {
       return;
     }
-    this.manager.step(dt, playerPose, signalManager);
+    this.manager.step(dt, playerPose, signalManager, pedestrians);
   }
 
   getCars(): readonly AiCarState[] {
     if (!this.enabled) {
-      return [];
+      return EMPTY_CARS;
     }
     return this.manager.getCars();
   }

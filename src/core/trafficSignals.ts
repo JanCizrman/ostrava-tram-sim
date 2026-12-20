@@ -869,16 +869,26 @@ export class TrafficSignalManager {
     return this.intersections;
   }
 
-  getRoadApproachesNear(x: number, z: number, radiusMeters: number): RoadSignalApproach[] {
+  fillRoadApproachesNear(
+    x: number,
+    z: number,
+    radiusMeters: number,
+    out: RoadSignalApproach[]
+  ): number {
+    out.length = 0;
     const rSq = radiusMeters * radiusMeters;
-    const out: RoadSignalApproach[] = [];
-    for (const ix of this.intersections) {
+    const outerRadius = radiusMeters + 45;
+    const outerRSq = outerRadius * outerRadius;
+    for (let i = 0; i < this.intersections.length; i++) {
+      const ix = this.intersections[i];
       const dx = ix.x - x;
       const dz = ix.z - z;
-      if (dx * dx + dz * dz > (radiusMeters + 45) * (radiusMeters + 45)) {
+      if (dx * dx + dz * dz > outerRSq) {
         continue;
       }
-      for (const app of ix.roadApproaches) {
+      const apps = ix.roadApproaches;
+      for (let j = 0; j < apps.length; j++) {
+        const app = apps[j];
         const adx = app.x - x;
         const adz = app.z - z;
         if (adx * adx + adz * adz <= rSq) {
@@ -886,6 +896,12 @@ export class TrafficSignalManager {
         }
       }
     }
+    return out.length;
+  }
+
+  getRoadApproachesNear(x: number, z: number, radiusMeters: number): RoadSignalApproach[] {
+    const out: RoadSignalApproach[] = [];
+    this.fillRoadApproachesNear(x, z, radiusMeters, out);
     return out;
   }
 

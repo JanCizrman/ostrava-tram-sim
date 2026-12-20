@@ -1,4 +1,5 @@
 import type { Vec2 } from './trackGraph.ts';
+import type { ControlledIntersection, RoadLightAspect } from './trafficSignals.ts';
 import type { ArticulatedPose } from './tramPhysics.ts';
 
 export type PedestrianState =
@@ -8,7 +9,19 @@ export type PedestrianState =
   | 'missed_stopped'
   | 'boarded'
   | 'alighting'
-  | 'leaving';
+  | 'leaving'
+  | 'crossing_wait'
+  | 'crossing_road';
+
+export interface CrosswalkInfo {
+  readonly id: string;
+  readonly intersectionId: string;
+  readonly x: number;
+  readonly z: number;
+  readonly crossDirX: number;
+  readonly crossDirZ: number;
+  readonly halfWidth: number;
+}
 
 export interface PedestrianPlatformInfo {
   readonly stopId: number;
@@ -55,6 +68,7 @@ export interface PedestrianStepInput {
   readonly doorsOpen: boolean;
   readonly activeStopId: number | null;
   readonly pose: ArticulatedPose;
+  readonly getRoadAspect?: (intersectionId: string) => RoadLightAspect;
 }
 
 export interface PedestrianStepResult {
@@ -66,7 +80,35 @@ export interface PedestrianStepResult {
 
 const ACTIVATE_RADIUS_M = 180;
 const DEACTIVATE_RADIUS_M = 215;
+const CROSSWALK_ACTIVATE_RADIUS_M = 145;
+const CROSSWALK_DEACTIVATE_RADIUS_M = 175;
+const MAX_CROSSWALK_PEDESTRIANS = 16;
 const APPROACH_TURN_RADIUS_M = 45;
+
+export function buildCrosswalksFromIntersections(
+  intersections: readonly ControlledIntersection[]
+): CrosswalkInfo[] {
+  const out: CrosswalkInfo[] = [];
+  for (let i = 0; i < intersections.length; i++) {
+    const ix = intersections[i];
+    const limit = Math.min(2, ix.roadApproaches.length);
+    for (let j = 0; j < limit; j++) {
+      const app = ix.roadApproaches[j];
+      const crossDirX = -app.travelDirZ;
+      const crossDirZ = app.travelDirX;
+      out.push({
+        id: `${ix.id}-cw-${j}`,
+        intersectionId: ix.id,
+        x: app.x - app.travelDirX * 1.5,
+        z: app.z - app.travelDirZ * 1.5,
+        crossDirX,
+        crossDirZ,
+        halfWidth: 4.2,
+      });
+    }
+  }
+  return out;
+}
 const DOOR_LOCAL_Z: readonly number[] = [-2.4, 2.2];
 const DOOR_THRESHOLD_OFFSET_X = 1.26;
 const COAT_PALETTE: readonly number[] = [
@@ -150,11 +192,21 @@ interface AlightSchedule {
   doorCursor: number;
 }
 
+interface CrosswalkAgentMeta {
+  crosswalk: CrosswalkInfo;
+  side: -1 | 1;
+}
+
 export class PedestrianSimulation {
   private readonly platforms = new Map<number, PedestrianPlatformInfo>();
   private readonly activeStops = new Set<number>();
   private readonly servicedVisitStops = new Set<number>();
+  private crosswalks: CrosswalkInfo[] = [];
+  private readonly activeCrosswalkIds = new Set<string>();
+  private readonly crosswalkMetaByAgentId = new Map<number, CrosswalkAgentMeta>();
+  private activeCrosswalkPedCount = 0;
   private agents: PedestrianAgent[] = [];
+  private readonly survivorsScratch: PedestrianAgent[] = [];
   private nextAgentId = 1;
   private alightSchedule: AlightSchedule | null = null;
 
@@ -162,11 +214,22 @@ export class PedestrianSimulation {
     this.platforms.clear();
     this.activeStops.clear();
     this.servicedVisitStops.clear();
+    this.activeCrosswalkIds.clear();
+    this.crosswalkMetaByAgentId.clear();
+    this.activeCrosswalkPedCount = 0;
     this.agents = [];
     this.alightSchedule = null;
     for (const p of platforms) {
       this.platforms.set(p.stopId, p);
     }
+  }
+
+  registerCrosswalks(crosswalks: readonly CrosswalkInfo[]): void {
+    this.crosswalks = [...crosswalks];
+    this.activeCrosswalkIds.clear();
+    this.crosswalkMetaByAgentId.clear();
+    this.activeCrosswalkPedCount = 0;
+    this.agents = this.agents.filter((a) => a.stopId >= 0);
   }
 
   getActiveAgents(): readonly PedestrianAgent[] {
@@ -191,6 +254,31 @@ export class PedestrianSimulation {
       }
       if (dist > 45 && this.servicedVisitStops.has(plat.stopId)) {
         this.servicedVisitStops.delete(plat.stopId);
+      }
+    }
+
+    // 1b. Activate / deactivate nearby crosswalks (zero-alloc scan)
+    for (let i = 0; i < this.crosswalks.length; i++) {
+      const cw = this.crosswalks[i];
+      const dist = Math.hypot(cw.x - input.tramPos.x, cw.z - input.tramPos.z);
+      if (
+        dist <= CROSSWALK_ACTIVATE_RADIUS_M &&
+        !this.activeCrosswalkIds.has(cw.id) &&
+        this.activeCrosswalkPedCount < MAX_CROSSWALK_PEDESTRIANS
+      ) {
+        this.activeCrosswalkIds.add(cw.id);
+        this.spawnCrosswalkPedestrians(cw, i);
+      } else if (dist > CROSSWALK_DEACTIVATE_RADIUS_M && this.activeCrosswalkIds.has(cw.id)) {
+        this.activeCrosswalkIds.delete(cw.id);
+        for (let j = this.agents.length - 1; j >= 0; j--) {
+          const ag = this.agents[j];
+          const meta = this.crosswalkMetaByAgentId.get(ag.id);
+          if (meta && meta.crosswalk.id === cw.id) {
+            this.crosswalkMetaByAgentId.delete(ag.id);
+            this.agents.splice(j, 1);
+            this.activeCrosswalkPedCount = Math.max(0, this.activeCrosswalkPedCount - 1);
+          }
+        }
       }
     }
 
@@ -264,9 +352,57 @@ export class PedestrianSimulation {
       }
     }
 
-    // 4. Advance all pedestrian agents
-    const survivors: PedestrianAgent[] = [];
-    for (const a of this.agents) {
+    // 4. Advance all pedestrian agents (reusing survivorsScratch)
+    const survivors = this.survivorsScratch;
+    survivors.length = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (a.state === 'crossing_wait' || a.state === 'crossing_road') {
+        const meta = this.crosswalkMetaByAgentId.get(a.id);
+        if (!meta) continue;
+        const cw = meta.crosswalk;
+        if (a.state === 'crossing_wait') {
+          a.delayRemainingSec = Math.max(0, a.delayRemainingSec - clampedDt);
+          const roadAspect = input.getRoadAspect
+            ? input.getRoadAspect(cw.intersectionId)
+            : 'red';
+          const tramNear =
+            Math.hypot(input.tramPos.x - cw.x, input.tramPos.z - cw.z) <= 28;
+          if (
+            a.delayRemainingSec <= 0 &&
+            (roadAspect === 'red' || (!tramNear && !input.getRoadAspect))
+          ) {
+            const destSide: -1 | 1 = meta.side === 1 ? -1 : 1;
+            meta.side = destSide;
+            a.targetX = cw.x + cw.crossDirX * cw.halfWidth * destSide;
+            a.targetZ = cw.z + cw.crossDirZ * cw.halfWidth * destSide;
+            a.state = 'crossing_road';
+            a.yaw = Math.atan2(a.targetX - a.x, a.targetZ - a.z);
+          }
+          survivors.push(a);
+          continue;
+        }
+        // crossing_road
+        const dx = a.targetX - a.x;
+        const dz = a.targetZ - a.z;
+        const dist = Math.hypot(dx, dz);
+        const stepDist = a.walkSpeedMs * clampedDt;
+        if (dist <= Math.max(0.25, stepDist)) {
+          a.x = a.targetX;
+          a.z = a.targetZ;
+          a.state = 'crossing_wait';
+          a.delayRemainingSec = 5.0 + (a.id % 6);
+          a.yaw = Math.atan2(cw.x - a.x, cw.z - a.z);
+        } else {
+          a.x += (dx / dist) * stepDist;
+          a.z += (dz / dist) * stepDist;
+          a.yaw = Math.atan2(dx, dz);
+          a.walkPhase += clampedDt * 8.2;
+        }
+        survivors.push(a);
+        continue;
+      }
+
       const plat = this.platforms.get(a.stopId);
       if (!plat) continue;
 
@@ -360,13 +496,50 @@ export class PedestrianSimulation {
       }
     }
 
-    this.agents = survivors;
+    // Swap contents in place without allocating a new array each frame
+    this.agents.length = survivors.length;
+    for (let i = 0; i < survivors.length; i++) {
+      this.agents[i] = survivors[i];
+    }
     return {
       boardedDelta,
       runnerBoardedDelta,
       alightedDelta,
       activeCount: this.agents.length,
     };
+  }
+
+  private spawnCrosswalkPedestrians(cw: CrosswalkInfo, idx: number): void {
+    const count = idx % 3 === 0 ? 2 : 1;
+    const rng = seededRandom((idx + 1) * 9187 + cw.id.length * 131);
+    for (let k = 0; k < count; k++) {
+      if (this.activeCrosswalkPedCount >= MAX_CROSSWALK_PEDESTRIANS) break;
+      const side: -1 | 1 = (idx + k) % 2 === 0 ? 1 : -1;
+      const offsetAlong = (k === 0 ? 0 : 0.75) * (side === 1 ? 1 : -1);
+      const startX = cw.x + cw.crossDirX * cw.halfWidth * side - cw.crossDirZ * offsetAlong * 0.4;
+      const startZ = cw.z + cw.crossDirZ * cw.halfWidth * side + cw.crossDirX * offsetAlong * 0.4;
+      const id = this.nextAgentId++;
+      this.agents.push({
+        id,
+        stopId: -1000 - idx,
+        coatColor: COAT_PALETTE[Math.floor(rng() * COAT_PALETTE.length)],
+        pantsColor: PANTS_PALETTE[Math.floor(rng() * PANTS_PALETTE.length)],
+        heightScale: 0.94 + rng() * 0.12,
+        walkSpeedMs: 1.25 + rng() * 0.3,
+        state: 'crossing_wait',
+        x: startX,
+        z: startZ,
+        yaw: Math.atan2(cw.x - startX, cw.z - startZ),
+        walkPhase: rng() * Math.PI * 2,
+        opacity: 1,
+        delayRemainingSec: 2.0 + rng() * 3.0,
+        targetX: startX,
+        targetZ: startZ,
+        leaveDistRemaining: 0,
+      });
+      this.crosswalkMetaByAgentId.set(id, { crosswalk: cw, side });
+      this.activeCrosswalkPedCount++;
+    }
   }
 
   private spawnWaitingCrowd(plat: PedestrianPlatformInfo): void {

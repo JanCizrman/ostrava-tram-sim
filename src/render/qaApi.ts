@@ -1,14 +1,29 @@
+import type { AiTrafficStatsSnapshot } from '../core/aiTraffic.ts';
 import type { CheatState, DevConsoleCommandResult } from '../core/devConsole.ts';
+import type { FrameProfilerSnapshot } from '../core/frameProfiler.ts';
 import type { TimeOfDay } from '../core/lightingPresets.ts';
 import type { StopPoint } from '../core/trackGraph.ts';
+
+export interface TramQaHeroAiCarInfo {
+  slot: number;
+  visible: boolean;
+  distanceMeters: number | null;
+  x: number;
+  z: number;
+}
 
 export interface TramQaHeroCarState {
   loaded: boolean;
   visible: boolean;
   distanceMeters: number | null;
+  rawMeshCount: number;
   meshCount: number;
   materialCount: number;
   triangles: number;
+  aiActiveCount: number;
+  aiVisibleCount: number;
+  debugCloneCount: number;
+  aiCars: readonly TramQaHeroAiCarInfo[];
 }
 
 export interface TramQaStateSnapshot {
@@ -21,7 +36,9 @@ export interface TramQaStateSnapshot {
   shiftEventsCount?: number;
   shiftEventKinds?: readonly string[];
   heroCar?: TramQaHeroCarState | null;
+  traffic?: AiTrafficStatsSnapshot;
   cheats?: CheatState;
+  frameProfiler?: FrameProfilerSnapshot;
 }
 
 export interface TramQaTeleportResult {

@@ -1,3 +1,4 @@
+import type { TrafficDensityMode } from './aiTraffic.ts';
 import type { ShiftEventKind } from './hazards.ts';
 import type { TimeOfDay } from './lightingPresets.ts';
 import { DEFAULT_TRAM_CONFIG, type TramConfig } from './tramPhysics.ts';
@@ -11,6 +12,7 @@ export interface CheatState {
   powerBoost: boolean;
   infiniteSand: boolean;
   trafficEnabled: boolean;
+  trafficDensityMode: TrafficDensityMode;
   cheatedThisShift: boolean;
 }
 
@@ -24,6 +26,7 @@ export function createDefaultCheatState(): CheatState {
     powerBoost: false,
     infiniteSand: false,
     trafficEnabled: true,
+    trafficDensityMode: 'auto',
     cheatedThisShift: false,
   };
 }
@@ -143,10 +146,11 @@ export const DEV_CONSOLE_COMMANDS: readonly DevConsoleCommandSpec[] = [
   { name: 'sand', usage: 'sand [inf|fill|off]', description: 'Doplnění nebo nekonečný písek' },
   { name: 'time', usage: 'time <day|dusk|night|HH:MM>', description: 'Změna času dne / osvětlení' },
   { name: 'weather', usage: 'weather <clear|rain|snow>', description: 'Změna počasí a atmosféry' },
-  { name: 'traffic', usage: 'traffic [on|off|clear]', description: 'AI auta zap/vyp nebo odklizení z okolí' },
+  { name: 'traffic', usage: 'traffic [on|off|clear|density <auto|low|normal|rush>]', description: 'AI provoz zap/vyp, odklizení nebo hustota (den/noc)' },
+  { name: 'porsche', usage: 'porsche [počet|clear|ai|status]', description: 'Spawn debug klonů Porsche (1–50), smazání, AI nebo stav' },
   { name: 'events', usage: 'events', description: 'Výpis shiftSeed a mimořádných událostí na lince' },
   { name: 'tpevent', usage: 'tpevent <index>', description: 'Teleport těsně před událost na trati' },
-  { name: 'status', usage: 'status', description: 'Stav cheatů, rychlost, FPS, Draw Calls, seed a heroCar' },
+  { name: 'status', usage: 'status | stats', description: 'Stav cheatů, rychlost, FPS, Draw Calls, seed a heroCar (alias: stats)' },
   { name: 'reset', usage: 'reset', description: 'Vypne cheaty (cheatedThisShift zůstává)' },
   { name: 'clear', usage: 'clear', description: 'Vymaže historii výpisu konzole' },
 ];
@@ -170,6 +174,11 @@ export type ParsedDevCommand =
   | { kind: 'time_clock'; hours: number; minutes: number; label: string }
   | { kind: 'weather'; weather: DevWeatherMode }
   | { kind: 'traffic'; mode: 'toggle' | 'on' | 'off' | 'clear' }
+  | { kind: 'traffic_density'; density: TrafficDensityMode }
+  | { kind: 'porsche_spawn'; count: number }
+  | { kind: 'porsche_clear' }
+  | { kind: 'porsche_release' }
+  | { kind: 'porsche_status' }
   | { kind: 'events' }
   | { kind: 'tpevent'; index: number }
   | { kind: 'status' }
@@ -357,7 +366,42 @@ export function parseDevCommand(rawInput: string): ParsedDevCommand {
       if (arg1 === 'on' || arg1 === '1' || arg1 === 'zap') return { kind: 'traffic', mode: 'on' };
       if (arg1 === 'off' || arg1 === '0' || arg1 === 'vyp') return { kind: 'traffic', mode: 'off' };
       if (arg1 === 'clear' || arg1 === 'clean') return { kind: 'traffic', mode: 'clear' };
-      return { kind: 'error', message: 'Použij: traffic [on|off|clear]' };
+      if (arg1 === 'density') {
+        const dArg = tokens[2]?.toLowerCase();
+        if (dArg === 'auto' || dArg === 'low' || dArg === 'normal' || dArg === 'rush') {
+          return { kind: 'traffic_density', density: dArg };
+        }
+        return { kind: 'error', message: 'Použij: traffic density <auto|low|normal|rush>' };
+      }
+      return { kind: 'error', message: 'Použij: traffic [on|off|clear|density <auto|low|normal|rush>]' };
+    }
+
+    case 'spawn': {
+      if (arg1 !== 'porsche') {
+        return { kind: 'error', message: 'Použij: spawn porsche [1-50|clear|ai|status]' };
+      }
+      const pArg = tokens[2]?.toLowerCase();
+      if (!pArg) return { kind: 'porsche_spawn', count: 1 };
+      if (pArg === 'clear' || pArg === 'clean') return { kind: 'porsche_clear' };
+      if (pArg === 'ai' || pArg === 'release') return { kind: 'porsche_release' };
+      if (pArg === 'status') return { kind: 'porsche_status' };
+      const cnt = Number(pArg);
+      if (!Number.isInteger(cnt) || cnt < 1 || cnt > 50) {
+        return { kind: 'error', message: 'Použij: porsche [1-50|clear|ai|status]' };
+      }
+      return { kind: 'porsche_spawn', count: cnt };
+    }
+
+    case 'porsche': {
+      if (!arg1) return { kind: 'porsche_spawn', count: 1 };
+      if (arg1 === 'clear' || arg1 === 'clean') return { kind: 'porsche_clear' };
+      if (arg1 === 'ai' || arg1 === 'release') return { kind: 'porsche_release' };
+      if (arg1 === 'status') return { kind: 'porsche_status' };
+      const cnt = Number(arg1);
+      if (!Number.isInteger(cnt) || cnt < 1 || cnt > 50) {
+        return { kind: 'error', message: 'Použij: porsche [1-50|clear|ai|status]' };
+      }
+      return { kind: 'porsche_spawn', count: cnt };
     }
 
     case 'events':
@@ -371,6 +415,7 @@ export function parseDevCommand(rawInput: string): ParsedDevCommand {
     }
 
     case 'status':
+    case 'stats':
       return { kind: 'status' };
 
     case 'reset':
@@ -403,8 +448,35 @@ export function autocompleteDevCommand(input: string, stopNames: readonly string
     return found ? `tp ${found}` : null;
   }
 
+  const trafficDensityMatch = /^traffic\s+density\s+(.*)$/i.exec(leading);
+  if (trafficDensityMatch) {
+    const query = trafficDensityMatch[1].toLowerCase().trim();
+    const modes: readonly TrafficDensityMode[] = ['auto', 'low', 'normal', 'rush'];
+    if (!query) return 'traffic density auto';
+    const found = modes.find((m) => m.startsWith(query));
+    return found ? `traffic density ${found}` : null;
+  }
+
+  const trafficMatch = /^traffic\s+(.*)$/i.exec(leading);
+  if (trafficMatch) {
+    const query = trafficMatch[1].toLowerCase().trim();
+    const subs = ['density', 'on', 'off', 'clear'];
+    if (!query) return 'traffic density';
+    const found = subs.find((s) => s.startsWith(query));
+    return found ? `traffic ${found}` : null;
+  }
+
+  const porscheMatch = /^porsche\s+(.*)$/i.exec(leading);
+  if (porscheMatch) {
+    const query = porscheMatch[1].toLowerCase().trim();
+    const subs = ['clear', 'ai', 'status', 'release'];
+    if (!query) return 'porsche clear';
+    const found = subs.find((s) => s.startsWith(query));
+    return found ? `porsche ${found}` : null;
+  }
+
   const low = leading.toLowerCase();
-  const candidates = DEV_CONSOLE_COMMANDS.map((c) => c.name);
+  const candidates = [...DEV_CONSOLE_COMMANDS.map((c) => c.name), 'stats'];
   const match = candidates.find((name) => name.startsWith(low));
   return match ?? null;
 }
@@ -418,7 +490,12 @@ export interface DevConsoleActions {
   setTimeClock(hours: number, minutes: number): void;
   setWeather(weather: DevWeatherMode): void;
   setTrafficEnabled(enabled: boolean): void;
+  setTrafficDensity?(mode: TrafficDensityMode): void;
   clearNearbyTraffic(): { clearedTrams: number; clearedCars: number };
+  spawnPorsche(count: number): { ok: boolean; message: string };
+  clearPorscheClones(): string;
+  releasePorsche(): string;
+  getPorscheStatusLines(): readonly string[];
   listEvents(): {
     seed: number;
     events: readonly { index: number; kind: ShiftEventKind; id: string; distanceMeters: number }[];
@@ -647,6 +724,16 @@ export async function executeDevCommand(
       };
     }
 
+    case 'traffic_density': {
+      state.trafficDensityMode = parsed.density;
+      actions.setTrafficDensity?.(parsed.density);
+      return {
+        ok: true,
+        lines: [`Hustota AI provozu nastavena na: ${parsed.density}`],
+        stateChanged: true,
+      };
+    }
+
     case 'events': {
       const info = actions.listEvents();
       if (info.events.length === 0) {
@@ -665,6 +752,44 @@ export async function executeDevCommand(
               `  [${ev.index}] ${formatShiftEventKindLabel(ev.kind)} (${ev.id}) — ${Math.round(ev.distanceMeters)} m`
           ),
         ],
+        stateChanged: false,
+      };
+    }
+
+    case 'porsche_spawn': {
+      const res = actions.spawnPorsche(parsed.count);
+      if (res.ok) {
+        state.cheatedThisShift = true;
+      }
+      return {
+        ok: res.ok,
+        lines: [res.message],
+        stateChanged: res.ok,
+      };
+    }
+
+    case 'porsche_clear': {
+      const message = actions.clearPorscheClones();
+      return {
+        ok: true,
+        lines: [message],
+        stateChanged: false,
+      };
+    }
+
+    case 'porsche_release': {
+      const message = actions.releasePorsche();
+      return {
+        ok: true,
+        lines: [message],
+        stateChanged: false,
+      };
+    }
+
+    case 'porsche_status': {
+      return {
+        ok: true,
+        lines: actions.getPorscheStatusLines(),
         stateChanged: false,
       };
     }
@@ -716,7 +841,11 @@ export async function executeDevCommand(
       state.powerBoost = false;
       state.infiniteSand = false;
       state.trafficEnabled = true;
+      state.trafficDensityMode = 'auto';
       actions.setTrafficEnabled(true);
+      actions.setTrafficDensity?.('auto');
+      actions.clearPorscheClones();
+      actions.releasePorsche();
       return {
         ok: true,
         lines: [

@@ -7,6 +7,8 @@ import {
   GRAPHICS_STORAGE_KEY,
   DEFAULT_TRAM_WALK_LAYOUT,
   FIRST_AID_STEP_LABELS,
+  ChunkWorkScheduler,
+  FrameProfiler,
   LoadingStateMachine,
   OnFootTaskManager,
   PedestrianSimulation,
@@ -17,6 +19,7 @@ import {
   TramAudioEngine,
   applyCareerXp,
   applyCheatPhysicsOverrides,
+  buildCrosswalksFromIntersections,
   buildTramSectionObbs,
   calculateTakeoverRewardCzk,
   canLeaveCab,
@@ -79,6 +82,7 @@ import {
   type AtmospherePreset,
   type CareerState,
   type CheatState,
+  type ChunkFocusPose,
   type CollisionEvent,
   type DevConsoleCommandResult,
   type DpoLineDirection,
@@ -104,7 +108,7 @@ import {
   type Vec2,
   type WiperState,
 } from '../core/index.ts';
-import { WorldChunkManager } from '../world/chunkManager.ts';
+import { WorldChunkManager, getChunkKey, worldToChunkCoords } from '../world/chunkManager.ts';
 import { WorldHazardManager } from '../world/hazards.ts';
 import { OstravaLandmarksManager } from '../world/landmarks.ts';
 import type { OsmChunk, OsmRoad, OsmTrack } from '../world/osmTypes.ts';
@@ -114,8 +118,10 @@ import { WorldRoadTrafficController } from '../world/traffic.ts';
 import { AiTrafficVisualManager } from './aiTrafficVisuals.ts';
 import { TramCameraController } from './cameraController.ts';
 import {
-  buildChunkGroup,
+  createIncrementalChunkBuildJob,
+  createIncrementalChunkDisposeJob,
   disposeChunkGroup,
+  getChunkPrewarmMaterialSpecs,
   initRealPbrMaterials,
   setChunkAtmosphere,
 } from './chunkMeshBuilder.ts';
@@ -162,6 +168,7 @@ import {
   type TramQaTeleportResult,
 } from './qaApi.ts';
 import {
+  getCachedHeroVehicleAsset,
   getCachedVehicleModelLibrary,
   initHeroVehicleModel,
   initVehicleModels,
@@ -240,6 +247,28 @@ export class OstravaSceneManager {
   private readonly scene: THREE.Scene;
   private readonly worldGroup = new THREE.Group();
   private readonly chunkGroups = new Map<string, THREE.Group>();
+  private readonly frameProfiler = new FrameProfiler(180, 33, 10_000);
+  private readonly chunkScheduler = new ChunkWorkScheduler<THREE.Group>({
+    buildBudgetMs: 2.6,
+    disposeBudgetMs: 1.5,
+    chunkSize: 512,
+  });
+  private immediateSyncChunkKey: string | null = null;
+  private aiRoadsDirty = false;
+  private lastAiRoadsSyncMs = 0;
+  private skipNextProfilerFrame = true;
+  private lastProfilerRafMs = 0;
+  private cachedTotalTrackLengthMeters = 0;
+  private readonly chunkFocusScratch: ChunkFocusPose = { x: 0, z: 0, heading: 0, speedMs: 0 };
+  private readonly currNoseScratch: { x: number; z: number } = { x: 0, z: 0 };
+  private readonly playerVelScratch: { x: number; z: number } = { x: 0, z: 0 };
+  private readonly lampTopDistSq = new Float64Array(8);
+  private readonly lampTopX = new Float64Array(8);
+  private readonly lampTopZ = new Float64Array(8);
+  private tramSimDebugSnapshot: NonNullable<Window['__TRAM_SIM__']> | null = null;
+  private tramSimNearestSwitchScratch: NonNullable<
+    NonNullable<Window['__TRAM_SIM__']>['nearestSwitch']
+  > = { id: '', distanceMeters: 0, direction: '', branchIndex: 0, locked: false };
   private readonly groundMesh: THREE.Mesh;
   private readonly groundMat: THREE.MeshStandardMaterial;
   private readonly groundVariationUniform = { value: 1.0 };
@@ -305,7 +334,7 @@ export class OstravaSceneManager {
   private hazardWarningActive = false;
   private readonly pedestrianSim = new PedestrianSimulation();
   private pedestrianVisuals: PedestrianVisualManager | null = null;
-  private prevNosePos: Vec2 | null = null;
+  private prevNosePos: { x: number; z: number } | null = null;
   private allTracks: OsmTrack[] = [];
   private allRoads: OsmRoad[] = [];
   private stops: readonly StopPoint[] = [];
@@ -368,7 +397,10 @@ export class OstravaSceneManager {
   private izsWarningActive = false;
   private dynamicTimeOfDay = false;
   private dynamicClock01 = 0.1;
+  private explicitClock01: number | null = null;
   private lastDynamicEnvRebuildMs = -Infinity;
+  private readonly getRoadAspectForPed = (intersectionId: string) =>
+    this.signalManager?.getRoadAspectForIntersection(intersectionId) ?? 'red';
   private sandingHeld = false;
   private sandingBurstUntilMs = 0;
   private blinkerState: 'none' | 'left' | 'right' | 'hazard' = 'none';
@@ -1056,6 +1088,9 @@ export class OstravaSceneManager {
 
     this.reportLoading('network', 'Sestavování kolejové sítě a výhybek…', 0.85);
     this.trackNetwork = TrackNetwork.fromRawTracks(networkTracks);
+    this.cachedTotalTrackLengthMeters = Math.round(
+      this.trackNetwork.getEdges().reduce((sum, edge) => sum + edge.length, 0)
+    );
     this.networkReadyResolve?.();
     this.placedPlatforms = computeStopPlatforms(this.stops, this.allTracks);
 
@@ -1103,16 +1138,29 @@ export class OstravaSceneManager {
         stops: this.stops,
       }
     );
+    this.aiTraffic.setTimeContext(
+      this.timeOfDay,
+      this.dynamicTimeOfDay ? this.dynamicClock01 : this.explicitClock01
+    );
+    this.aiTraffic.setDensityMode(this.cheatState.trafficDensityMode);
     this.aiTrams = new WorldAiTramController(this.aiTraffic.getManager(), this.stops);
     this.aiTrafficVisuals = new AiTrafficVisualManager();
     const cachedVehicles = getCachedVehicleModelLibrary();
     if (cachedVehicles) {
       this.aiTrafficVisuals.applyVehicleModelLibrary(cachedVehicles);
     }
+    const cachedHero = getCachedHeroVehicleAsset();
+    if (cachedHero) {
+      this.aiTrafficVisuals.setHeroVehicleAsset(cachedHero);
+    }
+    this.aiTrafficVisuals.setHeroEnabled(shouldLoadHeroExoticVehicle(this.graphicsPreset));
     this.scene.add(this.aiTrafficVisuals.group);
     this.aiTrafficVisuals.sync(this.aiTraffic.getCars(), this.aiTraffic.getTrams(), initialPose.joint);
 
     this.pedestrianSim.registerPlatforms(this.placedPlatforms);
+    this.pedestrianSim.registerCrosswalks(
+      buildCrosswalksFromIntersections(this.signalManager.getIntersections())
+    );
     this.pedestrianVisuals = new PedestrianVisualManager();
     this.pedestrianVisuals.setPlatforms(this.placedPlatforms);
     this.scene.add(this.pedestrianVisuals.group);
@@ -1179,11 +1227,10 @@ export class OstravaSceneManager {
       await this.withTimeout(this.vehicleModelsPromise, 6000);
     }
 
+    this.reportLoading('chunks', 'Kompilace sdílených shaderů…', 0.15);
+    this.prewarmSharedShaders();
     this.reportLoading('chunks', 'Načítání okolí startovní zastávky…', 0.3);
-    await this.withTimeout(
-      this.chunkManager.updatePosition(initialPose.joint.x, initialPose.joint.z),
-      8000
-    );
+    await this.syncImmediateCenterChunkAndStreamRest(initialPose.joint.x, initialPose.joint.z);
     this.reportLoading('chunks', `Načteno bloků: ${this.chunkGroups.size}`, 1);
 
     this.reportLoading('audio', 'Načítání manifestů hlášení a vysílačky…', 0.4);
@@ -1366,8 +1413,7 @@ export class OstravaSceneManager {
     this.mainMenu.markStarted();
 
     this.reportLoading('chunks', `Generování okolí zastávky ${shift.originName}…`, 0.3);
-    await this.withTimeout(this.chunkManager.updatePosition(pose.joint.x, pose.joint.z), 8000);
-    this.syncAiRoads();
+    await this.syncImmediateCenterChunkAndStreamRest(pose.joint.x, pose.joint.z);
     this.reportLoading('audio', 'Kontrola hlášení a vysílačky DPO…', 0.6);
     await this.withTimeout(this.audio.preloadManifests(), 2500);
     this.reportLoading('ready', `Linka ${shift.lineNumber} připravena`, 1);
@@ -1390,7 +1436,9 @@ export class OstravaSceneManager {
       shiftEventsCount: this.currentShiftPlan?.events.length ?? 0,
       shiftEventKinds: this.currentShiftPlan?.events.map((e) => e.kind) ?? [],
       heroCar: this.aiTrafficVisuals?.getHeroStats() ?? null,
+      traffic: this.aiTraffic?.getTrafficStats(),
       cheats: { ...this.cheatState },
+      frameProfiler: this.frameProfiler.getSnapshot(performance.now()),
     };
   }
 
@@ -1434,8 +1482,7 @@ export class OstravaSceneManager {
     this.envManager.updatePosition(pose.joint.x, pose.joint.z);
     this.landmarks?.updateVisibility(pose.joint);
 
-    await this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
-    this.syncAiRoads();
+    await this.syncImmediateCenterChunkAndStreamRest(pose.joint.x, pose.joint.z);
   }
 
   private async teleportToEvent(index: number): Promise<string | null> {
@@ -1518,18 +1565,21 @@ export class OstravaSceneManager {
       },
       setTimePreset: (preset) => {
         this.dynamicTimeOfDay = false;
+        this.explicitClock01 = null;
         this.applyAtmosphere(preset);
       },
       setTimeClock: (hours, minutes) => {
         this.dynamicTimeOfDay = false;
         const progress = clockTimeToDayProgress01(hours, minutes);
         this.dynamicClock01 = progress;
+        this.explicitClock01 = progress;
         const baseWeather =
           this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
         const resolved = interpolateAtmosphereByClock(progress, baseWeather);
         this.timeOfDay = resolved.timeOfDayEquivalent;
         this.mainMenu.setTimeOfDay(this.timeOfDay);
         this.applyResolvedAtmosphere(resolved, true);
+        this.aiTraffic?.setTimeContext(this.timeOfDay, progress);
       },
       setWeather: (weather) => {
         if (weather === 'clear') {
@@ -1547,11 +1597,117 @@ export class OstravaSceneManager {
           this.audio.updateIzsSiren(999, 0, false, 'ambulance');
         }
       },
+      setTrafficDensity: (mode) => {
+        this.aiTraffic?.setDensityMode(mode);
+      },
       clearNearbyTraffic: () => {
         if (!this.aiTraffic || !this.lastPose) {
           return { clearedTrams: 0, clearedCars: 0 };
         }
         return this.aiTraffic.clearNearbyTrafficForRecovery(this.lastPose.joint, 60, 80);
+      },
+      spawnPorsche: (count) => {
+        if (!shouldLoadHeroExoticVehicle(this.graphicsPreset)) {
+          return {
+            ok: false,
+            message:
+              'Porsche (heroCar) je na grafickém profilu Nízká vypnuté. Přepni grafiku na Střední nebo Vysoká.',
+          };
+        }
+        if (!this.aiTrafficVisuals || !this.aiTrafficVisuals.getHeroObject()) {
+          return {
+            ok: false,
+            message: this.heroModelLoadStarted
+              ? 'Model Porsche se ještě načítá (nebo se nenačetl). Zkus to za chvíli znovu.'
+              : 'Model Porsche není načtený.',
+          };
+        }
+
+        let originX: number;
+        let originZ: number;
+        let heading: number;
+        let lateralBaseOffset: number;
+        if (this.onFoot.isActive() && this.onFoot.getPlayerState().location === 'outside') {
+          const ps = this.onFoot.getPlayerState();
+          originX = ps.x;
+          originZ = ps.z;
+          heading = ps.yaw;
+          lateralBaseOffset = -3.2;
+        } else if (this.lastPose) {
+          originX = this.lastPose.cabEye.x;
+          originZ = this.lastPose.cabEye.z;
+          heading = this.lastPose.frontSection.heading;
+          lateralBaseOffset = 4.8;
+        } else {
+          return { ok: false, message: 'Pozice hráče ještě není k dispozici.' };
+        }
+
+        const added = this.aiTrafficVisuals.spawnHeroClones(
+          originX,
+          originZ,
+          heading,
+          lateralBaseOffset,
+          count
+        );
+        if (added === 0) {
+          return {
+            ok: false,
+            message: 'Porsche se nepodařilo spawnout (model je vypnutý nebo nenačtený).',
+          };
+        }
+        const totalClones = this.aiTrafficVisuals.getHeroCloneCount();
+        const stats = this.aiTrafficVisuals.getHeroStats();
+        const totalTris = stats ? (totalClones * stats.triangles).toLocaleString('cs-CZ') : 'n/a';
+        return {
+          ok: true,
+          message: `Přidáno ${added}× Porsche (debug klony celkem: ${totalClones}, cca ${totalTris} tris, sdílené GPU buffery).`,
+        };
+      },
+      clearPorscheClones: () => {
+        const removed = this.aiTrafficVisuals?.clearHeroClones() ?? 0;
+        const stats = this.aiTrafficVisuals?.getHeroStats();
+        const aiCount = stats?.aiActiveCount ?? 0;
+        return removed > 0
+          ? `Odstraněno ${removed} debug klonů Porsche (sdílené geometrie zachovány, ${aiCount}/2 AI Porsche zůstávají v provozu).`
+          : `Žádné debug klony Porsche nebyly spawnuté (${aiCount}/2 AI Porsche zůstávají v provozu).`;
+      },
+      releasePorsche: () => {
+        const wasParked = this.aiTrafficVisuals?.releaseHeroToAi() ?? false;
+        return wasParked
+          ? 'Zaparkované AI Porsche uvolněno zpět pod řízení AI provozu (2/2 AI).'
+          : 'Obě AI Porsche již byla pod řízením AI provozu.';
+      },
+      getPorscheStatusLines: () => {
+        if (!shouldLoadHeroExoticVehicle(this.graphicsPreset)) {
+          return [
+            'Porsche (heroCar): vypnuto na profilu Nízká (přepni na Střední nebo Vysoká).',
+          ];
+        }
+        const stats = this.aiTrafficVisuals?.getHeroStats();
+        if (!stats) {
+          return [
+            this.heroModelLoadStarted
+              ? 'Porsche (heroCar): načítá se (nebo se nenačetlo).'
+              : 'Porsche (heroCar): nenačteno.',
+          ];
+        }
+        const clones = stats.debugCloneCount;
+        const estTris = (clones * stats.triangles).toLocaleString('cs-CZ');
+        const parked = this.aiTrafficVisuals?.isHeroParked() ?? false;
+        const nearestLabel =
+          stats.distanceMeters !== null ? `${stats.distanceMeters.toFixed(1)} m` : 'n/a';
+        const lines = [
+          `Porsche (heroCar): načteno | 1 kus: ${stats.meshCount} Draw Calls (před sloučením ${stats.rawMeshCount}), ${stats.materialCount} mat, ${stats.triangles.toLocaleString('cs-CZ')} tris`,
+          `AI provoz: ${stats.aiActiveCount}/2 aktivních, ${stats.aiVisibleCount} viditelných | nejbližší=${nearestLabel} | Debug klony: ${clones} (cca ${estTris} tris)`,
+        ];
+        for (const car of stats.aiCars) {
+          const dLabel = car.distanceMeters !== null ? `${car.distanceMeters.toFixed(1)} m` : 'n/a';
+          const modeLabel = car.slot === 0 && parked ? 'zaparkované (debug)' : 'AI provoz';
+          lines.push(
+            `  AI #${car.slot + 1}: ${modeLabel} | visible=${car.visible} | pozice=(x=${car.x.toFixed(1)}, z=${car.z.toFixed(1)}) | vzdálenost=${dLabel}`
+          );
+        }
+        return lines;
       },
       listEvents: () => ({
         seed: this.currentShiftSeed,
@@ -1567,7 +1723,7 @@ export class OstravaSceneManager {
         const hero = this.aiTrafficVisuals?.getHeroStats();
         const heroLabel = hero
           ? hero.loaded
-            ? `loaded=${hero.loaded} visible=${hero.visible} dist=${hero.distanceMeters !== null ? `${Math.round(hero.distanceMeters)} m` : 'n/a'} tris=${hero.triangles}`
+            ? `ai=${hero.aiActiveCount}/2 vis=${hero.aiVisibleCount} dist=${hero.distanceMeters !== null ? `${Math.round(hero.distanceMeters)} m` : 'n/a'} dc=${hero.meshCount}/${hero.rawMeshCount} tris=${hero.triangles}`
             : 'nenačteno'
           : 'vypnuto';
         const eff = applyCheatPhysicsOverrides(
@@ -1576,12 +1732,21 @@ export class OstravaSceneManager {
         );
         const maxFwdKmh = Math.round((eff.maxForwardSpeed ?? DEFAULT_TRAM_CONFIG.maxForwardSpeed) * 3.6);
         const maxRevKmh = Math.round((eff.maxReverseSpeed ?? DEFAULT_TRAM_CONFIG.maxReverseSpeed) * 3.6);
-        return [
+        const fp = this.frameProfiler.getSnapshot(performance.now());
+        const ts = this.aiTraffic?.getTrafficStats();
+        const lines = [
           `Rychlost: ${(this.tramState.speed * 3.6).toFixed(1)} km/h | Limit tratě: ${Math.round(this.tramState.speedLimitKmh)} km/h`,
           `Max vpřed: ${maxFwdKmh} km/h | Max couvání: ${maxRevKmh} km/h`,
-          `FPS: ${Math.round(this.smoothedFps)} | Draw Calls: ${this.lastDrawCalls} | Seed: ${this.currentShiftSeed}`,
-          `HeroCar: ${heroLabel}`,
+          `FPS: ${Math.round(fp.fps)} (${fp.avgFrameMs.toFixed(1)} ms avg) | Max3s: ${fp.maxFrameMs3s.toFixed(1)} ms | P95: ${fp.p95FrameMs3s.toFixed(1)} ms | Hitches(10s): ${fp.hitches10s}`,
+          `CPU(ms): build=${fp.chunkBuildMs.toFixed(2)} (pk ${fp.peakChunkBuildMs.toFixed(2)}) disp=${fp.chunkDisposeMs.toFixed(2)} (pk ${fp.peakChunkDisposeMs.toFixed(2)}) ai=${fp.aiMs.toFixed(2)} render=${fp.renderMs.toFixed(2)} | Queue: ${fp.chunkQueue.build}/${fp.chunkQueue.dispose}`,
+          `Draw Calls: ${this.lastDrawCalls} | Seed: ${this.currentShiftSeed} | HeroCar: ${heroLabel}`,
         ];
+        if (ts) {
+          lines.push(
+            `AI provoz: activeAI=${ts.activeAI} targetAI=${ts.targetAI} (${ts.densityMode}) | waitingRed=${ts.waitingRed} | antiGridlock=${ts.antiGridlockHolds} | pedYield=${ts.yieldingPedestrians}`
+          );
+        }
+        return lines;
       },
     });
 
@@ -1636,6 +1801,15 @@ export class OstravaSceneManager {
         return;
       case 'toggle_traffic':
         await this.runDevConsoleCommand(this.cheatState.trafficEnabled ? 'traffic off' : 'traffic on', true);
+        return;
+      case 'porsche_add_1':
+        await this.runDevConsoleCommand('porsche 1', true);
+        return;
+      case 'porsche_add_5':
+        await this.runDevConsoleCommand('porsche 5', true);
+        return;
+      case 'porsche_clear':
+        await this.runDevConsoleCommand('porsche clear', true);
         return;
       case 'reset':
         await this.runDevConsoleCommand('reset', true);
@@ -1933,10 +2107,12 @@ export class OstravaSceneManager {
 
   private applyAtmosphere(atm: AtmosphereId): void {
     this.atmosphere = atm;
+    this.explicitClock01 = null;
     const preset = getAtmospherePreset(atm);
     this.timeOfDay = preset.timeOfDayEquivalent;
     this.mainMenu.setTimeOfDay(this.timeOfDay);
     this.applyResolvedAtmosphere(preset, true);
+    this.aiTraffic?.setTimeContext(this.timeOfDay, null);
     if (atm === 'winter' && !this.christmasLights) {
       this.christmasLights = true;
       this.tram.setChristmasLightsEnabled(true);
@@ -2120,30 +2296,49 @@ export class OstravaSceneManager {
   }
 
   private updateStreetPointLights(px: number, pz: number, nightFactor: number): void {
-    if (nightFactor <= 0.1) {
-      for (const pl of this.streetPointLights) pl.intensity = 0;
+    const lightCount = this.streetPointLights.length;
+    if (nightFactor <= 0.1 || lightCount === 0) {
+      for (let i = 0; i < lightCount; i++) this.streetPointLights[i].intensity = 0;
       return;
     }
-    const candidates: { x: number; z: number; distSq: number }[] = [];
+
+    const slots = Math.min(lightCount, this.lampTopDistSq.length);
+    const topDist = this.lampTopDistSq;
+    const topX = this.lampTopX;
+    const topZ = this.lampTopZ;
+    for (let i = 0; i < slots; i++) {
+      topDist[i] = Infinity;
+    }
+    const maxDistSq = 130 * 130;
+
     for (const group of this.chunkGroups.values()) {
       const lamps = group.userData.lampPositions as readonly Vec2[] | undefined;
       if (!lamps) continue;
-      for (const lamp of lamps) {
+      for (let k = 0; k < lamps.length; k++) {
+        const lamp = lamps[k];
         const dx = lamp.x - px;
         const dz = lamp.z - pz;
         const dSq = dx * dx + dz * dz;
-        if (dSq < 130 * 130) {
-          candidates.push({ x: lamp.x, z: lamp.z, distSq: dSq });
+        if (dSq >= maxDistSq || dSq >= topDist[slots - 1]) continue;
+
+        let insertAt = slots - 1;
+        while (insertAt > 0 && dSq < topDist[insertAt - 1]) {
+          topDist[insertAt] = topDist[insertAt - 1];
+          topX[insertAt] = topX[insertAt - 1];
+          topZ[insertAt] = topZ[insertAt - 1];
+          insertAt--;
         }
+        topDist[insertAt] = dSq;
+        topX[insertAt] = lamp.x;
+        topZ[insertAt] = lamp.z;
       }
     }
-    candidates.sort((a, b) => a.distSq - b.distSq);
+
     const intensity = 20 * nightFactor;
-    for (let i = 0; i < this.streetPointLights.length; i++) {
+    for (let i = 0; i < lightCount; i++) {
       const pl = this.streetPointLights[i];
-      const c = candidates[i];
-      if (c) {
-        pl.position.set(c.x, 5.7, c.z);
+      if (i < slots && topDist[i] < maxDistSq) {
+        pl.position.set(topX[i], 5.7, topZ[i]);
         pl.intensity = intensity;
       } else {
         pl.intensity = 0;
@@ -2183,41 +2378,157 @@ export class OstravaSceneManager {
     this.aiTraffic.setActiveRoads(merged, pose.joint);
   }
 
-  private handleChunkLoaded(key: string, chunk: OsmChunk): void {
-    if (this.chunkGroups.has(key) || this.disposed) {
+  private prewarmSharedShaders(): void {
+    if (this.disposed) return;
+    const specs = getChunkPrewarmMaterialSpecs();
+    if (specs.length === 0) return;
+
+    const prewarmGroup = new THREE.Group();
+    prewarmGroup.name = '__shader_prewarm__';
+    const prewarmGeom = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    const vertCount = prewarmGeom.getAttribute('position').count;
+    prewarmGeom.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(vertCount * 3).fill(1), 3));
+    prewarmGeom.setAttribute(
+      'aBuildingMeta',
+      new THREE.Float32BufferAttribute(new Float32Array(vertCount * 3).fill(1), 3)
+    );
+    const createdInstanced: THREE.InstancedMesh[] = [];
+    const identity = new THREE.Matrix4();
+
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i];
+      if (spec.instanced) {
+        const inst = new THREE.InstancedMesh(prewarmGeom, spec.material, 1);
+        inst.setMatrixAt(0, identity);
+        inst.frustumCulled = false;
+        createdInstanced.push(inst);
+        prewarmGroup.add(inst);
+      } else {
+        const mesh = new THREE.Mesh(prewarmGeom, spec.material);
+        mesh.frustumCulled = false;
+        prewarmGroup.add(mesh);
+      }
+    }
+
+    prewarmGroup.position.set(0, -5000, 0);
+    this.scene.add(prewarmGroup);
+    try {
+      this.renderer.compile(this.scene, this.cameraController.camera);
+    } catch {
+      // Never block startup if WebGL driver rejects pre-warm compile
+    } finally {
+      this.scene.remove(prewarmGroup);
+      for (let i = 0; i < createdInstanced.length; i++) {
+        createdInstanced[i].dispose();
+      }
+      prewarmGeom.dispose();
+    }
+  }
+
+  private attachCompletedChunk(key: string, group: THREE.Group): void {
+    if (this.disposed || this.chunkGroups.has(key) || !this.chunkManager.hasLoadedChunk(key)) {
+      disposeChunkGroup(group);
       return;
     }
-    const localTracks = this.filterNearChunk(this.allTracks, chunk, 200);
-    const loadedRoads = this.chunkManager.getLoadedRoads();
-    const roadById = new Map<number, (typeof this.allRoads)[number]>();
-    for (const r of chunk.roads) roadById.set(r.id, r);
-    for (const r of this.allRoads) roadById.set(r.id, r);
-    for (const r of loadedRoads) roadById.set(r.id, r);
-    const localRoads = this.filterNearChunk(Array.from(roadById.values()), chunk, 200);
-    const gfx = getGraphicsPreset(this.graphicsPreset);
-    const group = buildChunkGroup(
-      key,
-      chunk,
-      localTracks,
-      localRoads,
-      gfx.treesEnabled,
-      this.placedPlatforms,
-      this.landmarks?.getPlacedFootprints() ?? []
-    );
     this.chunkGroups.set(key, group);
     this.worldGroup.add(group);
+    this.aiRoadsDirty = true;
+  }
+
+  private createChunkBuildJobForKey(key: string, chunk: OsmChunk) {
+    const gfx = getGraphicsPreset(this.graphicsPreset);
+    return createIncrementalChunkBuildJob({
+      key,
+      chunk,
+      treesEnabled: gfx.treesEnabled,
+      allPlatforms: this.placedPlatforms,
+      landmarkFootprints: this.landmarks?.getPlacedFootprints() ?? [],
+      buildingBatchSize: 24,
+      getLocalTracks: () => this.filterNearChunk(this.allTracks, chunk, 200),
+      getLocalRoads: () => {
+        const loadedRoads = this.chunkManager.getLoadedRoads();
+        const roadById = new Map<number, (typeof this.allRoads)[number]>();
+        for (const r of chunk.roads) roadById.set(r.id, r);
+        for (const r of this.allRoads) roadById.set(r.id, r);
+        for (const r of loadedRoads) roadById.set(r.id, r);
+        return this.filterNearChunk(Array.from(roadById.values()), chunk, 200);
+      },
+    });
+  }
+
+  private async syncImmediateCenterChunkAndStreamRest(x: number, z: number): Promise<void> {
+    const chunkSize = this.chunkManager.getChunkSizeMeters();
+    const { cx, cz } = worldToChunkCoords(x, z, chunkSize);
+    const centerKey = getChunkKey(cx, cz);
+
+    // Cancel stale build jobs that are already far away from the new focus window
+    this.chunkScheduler.pruneBuildsOutside((k) => {
+      if (k === centerKey) return true;
+      const [kcxStr, kczStr] = k.split('_');
+      const kcx = Number(kcxStr);
+      const kcz = Number(kczStr);
+      return Math.abs(kcx - cx) <= 2 && Math.abs(kcz - cz) <= 2;
+    });
+
+    this.immediateSyncChunkKey = centerKey;
+    try {
+      await this.withTimeout(
+        this.chunkManager.updatePosition(x, z, { awaitCenterOnly: true }),
+        8000
+      );
+      if (!this.chunkGroups.has(centerKey)) {
+        if (this.chunkScheduler.hasPendingBuild(centerKey)) {
+          const completed = this.chunkScheduler.completeBuildSynchronously(centerKey);
+          if (completed) {
+            this.attachCompletedChunk(centerKey, completed);
+          }
+        } else {
+          const centerChunk = this.chunkManager.getLoadedChunk(centerKey);
+          if (centerChunk) {
+            const job = this.createChunkBuildJobForKey(centerKey, centerChunk);
+            while (!job.step()) {
+              // Build only the immediate chunk under the tram synchronously
+            }
+            this.attachCompletedChunk(centerKey, job.finalize());
+          }
+        }
+      }
+    } finally {
+      this.immediateSyncChunkKey = null;
+    }
+
     this.syncAiRoads();
+    this.aiRoadsDirty = false;
+    this.lastAiRoadsSyncMs = performance.now();
+    this.skipNextProfilerFrame = true;
+  }
+
+  private handleChunkLoaded(key: string, chunk: OsmChunk): void {
+    if (this.chunkGroups.has(key) || this.disposed || !this.chunkManager.hasLoadedChunk(key)) {
+      return;
+    }
+    const job = this.createChunkBuildJobForKey(key, chunk);
+    if (key === this.immediateSyncChunkKey) {
+      while (!job.step()) {
+        // Immediate center chunk fast-path for startup and tp
+      }
+      this.attachCompletedChunk(key, job.finalize());
+      this.immediateSyncChunkKey = null;
+      return;
+    }
+    this.chunkScheduler.enqueueBuild(job);
   }
 
   private handleChunkUnloaded(key: string): void {
+    this.chunkScheduler.cancelBuild(key);
     const group = this.chunkGroups.get(key);
     if (!group) {
       return;
     }
     this.worldGroup.remove(group);
-    disposeChunkGroup(group);
     this.chunkGroups.delete(key);
-    this.syncAiRoads();
+    this.chunkScheduler.enqueueDispose(createIncrementalChunkDisposeJob(key, group, 6));
+    this.aiRoadsDirty = true;
   }
 
   private readonly onFirstGesture = (): void => {
@@ -2316,6 +2627,13 @@ export class OstravaSceneManager {
     this.gameplaySession.onBell();
     if (this.lastPose && this.aiTrams) {
       this.aiTrams.triggerPlayerBellGreeting(this.lastPose.frontSection);
+    }
+    if (this.lastPose && this.aiTraffic) {
+      this.aiTraffic.notifyPlayerBell(
+        this.lastPose.frontSection,
+        28,
+        this.lastPose.frontSection.heading
+      );
     }
     if (this.lastPose && this.hazards && this.tramState) {
       const clearRes = this.hazards.notifyBell(
@@ -2811,8 +3129,11 @@ export class OstravaSceneManager {
 
     const rawDt = (nowMs - this.lastTimeMs) / 1000;
     this.lastTimeMs = nowMs;
+    const rawFrameDeltaMs = this.lastProfilerRafMs > 0 ? nowMs - this.lastProfilerRafMs : 0;
+    this.lastProfilerRafMs = nowMs;
     const menuOpen = this.mainMenu.isVisible();
     if (this.activeGameMode === 'dispecer') {
+      this.skipNextProfilerFrame = true;
       this.audio.update({
         dt: 0.016,
         speedMs: 0,
@@ -2835,6 +3156,10 @@ export class OstravaSceneManager {
       this.driverReportModal.isVisible() ||
       this.incidentModal.isVisible();
     const dt = dtPaused ? 0 : rawDt;
+    let aiMs = 0;
+    let chunkBuildMs = 0;
+    let chunkDisposeMs = 0;
+    let renderMs = 0;
     if (rawDt > 0.001 && rawDt < 0.5) {
       const instantFps = 1 / rawDt;
       this.smoothedFps = this.smoothedFps * 0.9 + instantFps * 0.1;
@@ -2851,6 +3176,7 @@ export class OstravaSceneManager {
         this.lastDynamicEnvRebuildMs = nowMs;
       }
       this.applyResolvedAtmosphere(atmPreset, rebuildEnv);
+      this.aiTraffic?.setTimeContext(atmPreset.timeOfDayEquivalent, this.dynamicClock01);
     }
     const doorsOpenNow = this.lastDoorPhase !== 'closed';
     if (doorsOpenNow) {
@@ -2932,7 +3258,7 @@ export class OstravaSceneManager {
         });
       }
     } else {
-      if (this.cheatState.infiniteSand) {
+      if (this.cheatState.infiniteSand && this.tramState.sandLevel01 !== 1.0) {
         this.tramState = { ...this.tramState, sandLevel01: 1.0 };
       }
       const effectiveOverrides = applyCheatPhysicsOverrides(
@@ -2951,7 +3277,7 @@ export class OstravaSceneManager {
           subDt,
           effectiveOverrides
         );
-        if (this.cheatState.infiniteSand) {
+        if (this.cheatState.infiniteSand && this.tramState.sandLevel01 !== 1.0) {
           this.tramState = { ...this.tramState, sandLevel01: 1.0 };
         }
         if (this.tramState.collisionAverted && !this.avertedNoticeShownForBrake) {
@@ -3072,7 +3398,9 @@ export class OstravaSceneManager {
 
     if (this.signalManager) {
       this.signalManager.step(dt, this.trackNetwork.getSwitches());
-      const currNose: Vec2 = { x: pose.cabEye.x, z: pose.cabEye.z };
+      const currNose = this.currNoseScratch;
+      currNose.x = pose.cabEye.x;
+      currNose.z = pose.cabEye.z;
       if (this.prevNosePos) {
         const violation = this.signalManager.checkRedLightViolation(
           this.prevNosePos,
@@ -3089,15 +3417,21 @@ export class OstravaSceneManager {
           );
         }
       }
-      this.prevNosePos = currNose;
+      if (!this.prevNosePos) {
+        this.prevNosePos = { x: currNose.x, z: currNose.z };
+      } else {
+        this.prevNosePos.x = currNose.x;
+        this.prevNosePos.z = currNose.z;
+      }
       this.signalVisuals?.sync(this.signalManager, pose.joint);
     }
 
     const activeGfx = getGraphicsPreset(this.graphicsPreset);
 
     if (this.aiTraffic && this.signalManager) {
+      const aiStartMs = performance.now();
       this.aiTraffic.setEnabled(this.cheatState.trafficEnabled);
-      this.aiTraffic.step(dt, pose, this.signalManager);
+      this.aiTraffic.step(dt, pose, this.signalManager, this.pedestrianSim.getActiveAgents());
       this.aiTrafficVisuals?.sync(
         this.aiTraffic.getCars(),
         this.aiTraffic.getTrams(),
@@ -3116,10 +3450,9 @@ export class OstravaSceneManager {
       }
 
       if (!dtPaused) {
-        const playerVel = {
-          x: Math.sin(pose.frontSection.heading) * this.tramState.speed,
-          z: Math.cos(pose.frontSection.heading) * this.tramState.speed,
-        };
+        const playerVel = this.playerVelScratch;
+        playerVel.x = Math.sin(pose.frontSection.heading) * this.tramState.speed;
+        playerVel.z = Math.cos(pose.frontSection.heading) * this.tramState.speed;
         const izsEval = evaluatePlayerIzsInteraction(
           pose.joint,
           this.tramState.speed,
@@ -3268,6 +3601,7 @@ export class OstravaSceneManager {
           }
         }
       }
+      aiMs = performance.now() - aiStartMs;
     }
 
     const orderedStops = this.trackNetwork.getOrderedActiveRouteStops(
@@ -3335,6 +3669,7 @@ export class OstravaSceneManager {
       doorsOpen: tt.doorPhase === 'open',
       activeStopId: tt.activeStopId,
       pose,
+      getRoadAspect: this.getRoadAspectForPed,
     });
     const totalBoarded = pedRes.boardedDelta + pedRes.runnerBoardedDelta;
     const pedNetDelta = totalBoarded - pedRes.alightedDelta;
@@ -3356,10 +3691,12 @@ export class OstravaSceneManager {
         : tt.passengerCount;
     this.pedestrianVisuals?.sync(this.pedestrianSim.getActiveAgents(), nowMs * 0.001);
 
-    this.tramState = {
-      ...this.tramState,
-      passengerCount: livePassengerCount,
-    };
+    if (this.tramState.passengerCount !== livePassengerCount) {
+      this.tramState = {
+        ...this.tramState,
+        passengerCount: livePassengerCount,
+      };
+    }
     this.tram.updateInteriorOccupancy(livePassengerCount, this.activeTramProfile.capacity);
 
     const upcomingSwitch = this.trackNetwork.findUpcomingSwitch(this.tramState.position);
@@ -3491,6 +3828,30 @@ export class OstravaSceneManager {
     const midDistSq = activeGfx.midDetailDistance * activeGfx.midDetailDistance;
 
     void this.chunkManager.updatePosition(pose.joint.x, pose.joint.z);
+    this.chunkFocusScratch.x = pose.joint.x;
+    this.chunkFocusScratch.z = pose.joint.z;
+    this.chunkFocusScratch.heading = pose.frontSection.heading;
+    this.chunkFocusScratch.speedMs = this.tramState.speed;
+
+    const buildTick = this.chunkScheduler.tickBuild(
+      this.chunkFocusScratch,
+      (k, g) => this.attachCompletedChunk(k, g),
+      2.6
+    );
+    chunkBuildMs = buildTick.elapsedMs;
+
+    const disposeTick = this.chunkScheduler.tickDispose(1.5);
+    chunkDisposeMs = disposeTick.elapsedMs;
+
+    if (
+      this.aiRoadsDirty &&
+      ((nowMs - this.lastAiRoadsSyncMs >= 250 && buildTick.stepsRun === 0) ||
+        nowMs - this.lastAiRoadsSyncMs >= 750)
+    ) {
+      this.syncAiRoads();
+      this.aiRoadsDirty = false;
+      this.lastAiRoadsSyncMs = nowMs;
+    }
     const isNightGlowActive = atmPreset.nightFactor > 0.08;
     for (const chunkGrp of this.chunkGroups.values()) {
       const center = chunkGrp.userData.chunkCenter as Vec2 | undefined;
@@ -3739,6 +4100,7 @@ export class OstravaSceneManager {
       fps: this.smoothedFps,
       drawCalls: this.lastDrawCalls,
       triangles: this.lastTriangles,
+      frameProfiler: this.frameProfiler.updateSnapshotView(nowMs),
       headlightMode: this.headlightMode,
       minimapVisible: this.minimap.isVisible(),
       tramDisplayName: this.activeTramProfile.displayName,
@@ -3770,13 +4132,14 @@ export class OstravaSceneManager {
       this.cameraController.camera.position.x,
       this.cameraController.camera.position.z
     );
+    const renderStartMs = performance.now();
     if (!suppressMirror) {
-      const heroObj = this.aiTrafficVisuals?.getHeroObject();
+      const excluded = this.aiTrafficVisuals?.getHeroMirrorExcludedObjects();
       this.sideMirror.renderIfDue(
         this.renderer,
         this.scene,
         nowMs,
-        heroObj ? [heroObj] : undefined
+        excluded && excluded.length > 0 ? excluded : undefined
       );
     }
     this.renderer.info.reset();
@@ -3789,65 +4152,130 @@ export class OstravaSceneManager {
       Math.max(1, window.innerHeight),
       suppressMirror
     );
+    renderMs = performance.now() - renderStartMs;
 
-    const totalTrackLen = this.trackNetwork
-      .getEdges()
-      .reduce((sum, edge) => sum + edge.length, 0);
+    const qCounts = this.chunkScheduler.getQueueCounts();
+    if (this.skipNextProfilerFrame || rawFrameDeltaMs <= 0 || rawFrameDeltaMs > 2000 || dtPaused) {
+      if (!dtPaused) {
+        this.skipNextProfilerFrame = false;
+      }
+    } else {
+      this.frameProfiler.recordFrame(
+        nowMs,
+        rawFrameDeltaMs,
+        chunkBuildMs,
+        chunkDisposeMs,
+        aiMs,
+        renderMs,
+        qCounts.build,
+        qCounts.dispose
+      );
+    }
 
-    window.__TRAM_SIM__ = {
-      speedKmh: Math.round(speedKmh * 10) / 10,
-      speedLimitKmh: this.tramState.speedLimitKmh,
-      overspeed: this.tramState.overspeed,
-      controller: Math.round(this.tramState.controller * 100) / 100,
-      controllerNotchIndex: this.controllerNotchIndex,
-      controllerNotchCode: notchSpec.code,
-      comfort: Math.round(this.tramState.comfort),
-      passengerCount: livePassengerCount,
-      driverScore: tt.driverScore,
-      stopCyclePhase: tt.stopCyclePhase,
-      formattedDeviation: tt.formattedDeviation,
-      nextScheduledStopName: tt.nextScheduledStopName,
-      nextScheduledStopDistanceMeters: tt.nextScheduledStopDistanceMeters,
-      stopName,
-      cameraMode,
-      loadedChunks,
-      trackLengthMeters: Math.round(totalTrackLen),
-      doorsOpen: tt.doorsOpen,
-      announcementText: announcement.announcementText,
-      switchCount: this.trackNetwork.getSwitches().length,
-      nearestSwitch: upcomingSwitch
-        ? {
-            id: upcomingSwitch.switchId,
-            distanceMeters: upcomingSwitch.distanceMeters,
-            direction: upcomingSwitch.direction,
-            branchIndex: upcomingSwitch.activeBranchIndex,
-            locked: upcomingSwitch.locked,
-          }
-        : null,
-      upcomingSignal,
-      violationsCount: tt.violationsCount,
-      intersectionCount: this.signalManager?.getIntersections().length ?? 0,
-      aiCarCount: this.aiTraffic?.getCars().length ?? 0,
-      aiTramCount: this.aiTraffic?.getTrams().length ?? 0,
-      pedestriansCount: this.pedestrianSim.getActiveAgents().length,
-      driveMode: this.driveMode,
-      navigationTarget: this.selectedDestinationName,
-      navigationInstruction,
-      activeLine: this.activeLineNumber,
-      buseText: `${this.activeLineNumber} ${this.activeBuseDestination}`,
-      timeOfDay: this.timeOfDay,
-      atmosphere: this.atmosphere,
-      graphicsPreset: this.graphicsPreset,
-      christmasLights: this.christmasLights,
-      audioMuted: this.audio.isMuted(),
-      drawCalls: this.lastDrawCalls,
-      triangles: this.lastTriangles,
-      fps: Math.round(this.smoothedFps),
-      headlightMode: this.headlightMode,
-      minimapVisible: this.minimap.isVisible(),
-      cleanCabMode: this.hud.isCleanCabMode(),
-      menuOpen,
-    };
+    let nearestSwitchOut: typeof this.tramSimNearestSwitchScratch | null = null;
+    if (upcomingSwitch) {
+      this.tramSimNearestSwitchScratch.id = upcomingSwitch.switchId;
+      this.tramSimNearestSwitchScratch.distanceMeters = upcomingSwitch.distanceMeters;
+      this.tramSimNearestSwitchScratch.direction = upcomingSwitch.direction;
+      this.tramSimNearestSwitchScratch.branchIndex = upcomingSwitch.activeBranchIndex;
+      this.tramSimNearestSwitchScratch.locked = upcomingSwitch.locked;
+      nearestSwitchOut = this.tramSimNearestSwitchScratch;
+    }
+
+    if (!this.tramSimDebugSnapshot) {
+      this.tramSimDebugSnapshot = {
+        speedKmh: 0,
+        speedLimitKmh: 0,
+        overspeed: false,
+        controller: 0,
+        controllerNotchIndex: 0,
+        controllerNotchCode: '',
+        comfort: 0,
+        passengerCount: 0,
+        driverScore: 0,
+        stopCyclePhase: '',
+        formattedDeviation: '',
+        nextScheduledStopName: null,
+        nextScheduledStopDistanceMeters: null,
+        stopName: '',
+        cameraMode: '',
+        loadedChunks: 0,
+        trackLengthMeters: 0,
+        doorsOpen: false,
+        announcementText: '',
+        switchCount: 0,
+        nearestSwitch: null,
+        upcomingSignal: null,
+        violationsCount: 0,
+        intersectionCount: 0,
+        aiCarCount: 0,
+        aiTramCount: 0,
+        pedestriansCount: 0,
+        driveMode: this.driveMode,
+        navigationTarget: null,
+        navigationInstruction: '',
+        activeLine: '',
+        buseText: '',
+        timeOfDay: this.timeOfDay,
+        atmosphere: this.atmosphere,
+        graphicsPreset: this.graphicsPreset,
+        christmasLights: false,
+        audioMuted: false,
+        drawCalls: 0,
+        triangles: 0,
+        fps: 0,
+        headlightMode: this.headlightMode,
+        minimapVisible: false,
+        cleanCabMode: false,
+        menuOpen: false,
+      };
+      window.__TRAM_SIM__ = this.tramSimDebugSnapshot;
+    }
+    const simSnap = this.tramSimDebugSnapshot;
+    simSnap.speedKmh = Math.round(speedKmh * 10) / 10;
+    simSnap.speedLimitKmh = this.tramState.speedLimitKmh;
+    simSnap.overspeed = this.tramState.overspeed;
+    simSnap.controller = Math.round(this.tramState.controller * 100) / 100;
+    simSnap.controllerNotchIndex = this.controllerNotchIndex;
+    simSnap.controllerNotchCode = notchSpec.code;
+    simSnap.comfort = Math.round(this.tramState.comfort);
+    simSnap.passengerCount = livePassengerCount;
+    simSnap.driverScore = tt.driverScore;
+    simSnap.stopCyclePhase = tt.stopCyclePhase;
+    simSnap.formattedDeviation = tt.formattedDeviation;
+    simSnap.nextScheduledStopName = tt.nextScheduledStopName;
+    simSnap.nextScheduledStopDistanceMeters = tt.nextScheduledStopDistanceMeters;
+    simSnap.stopName = stopName;
+    simSnap.cameraMode = cameraMode;
+    simSnap.loadedChunks = loadedChunks;
+    simSnap.trackLengthMeters = this.cachedTotalTrackLengthMeters;
+    simSnap.doorsOpen = tt.doorsOpen;
+    simSnap.announcementText = announcement.announcementText;
+    simSnap.switchCount = this.trackNetwork.getSwitches().length;
+    simSnap.nearestSwitch = nearestSwitchOut;
+    simSnap.upcomingSignal = upcomingSignal;
+    simSnap.violationsCount = tt.violationsCount;
+    simSnap.intersectionCount = this.signalManager?.getIntersections().length ?? 0;
+    simSnap.aiCarCount = this.aiTraffic?.getCars().length ?? 0;
+    simSnap.aiTramCount = this.aiTraffic?.getTrams().length ?? 0;
+    simSnap.pedestriansCount = this.pedestrianSim.getActiveAgents().length;
+    simSnap.driveMode = this.driveMode;
+    simSnap.navigationTarget = this.selectedDestinationName;
+    simSnap.navigationInstruction = navigationInstruction;
+    simSnap.activeLine = this.activeLineNumber;
+    simSnap.buseText = `${this.activeLineNumber} ${this.activeBuseDestination}`;
+    simSnap.timeOfDay = this.timeOfDay;
+    simSnap.atmosphere = this.atmosphere;
+    simSnap.graphicsPreset = this.graphicsPreset;
+    simSnap.christmasLights = this.christmasLights;
+    simSnap.audioMuted = this.audio.isMuted();
+    simSnap.drawCalls = this.lastDrawCalls;
+    simSnap.triangles = this.lastTriangles;
+    simSnap.fps = Math.round(this.smoothedFps);
+    simSnap.headlightMode = this.headlightMode;
+    simSnap.minimapVisible = this.minimap.isVisible();
+    simSnap.cleanCabMode = this.hud.isCleanCabMode();
+    simSnap.menuOpen = menuOpen;
   };
 
   private completeOnFootTaskReward(task: OnFootTask): void {
@@ -4043,6 +4471,8 @@ export class OstravaSceneManager {
     this.weatherParticles.dispose();
     this.envManager.dispose();
     this.postProcessing.dispose();
+    this.chunkScheduler.cancelAllBuilds();
+    this.chunkScheduler.drainDisposeSynchronously();
     for (const group of this.chunkGroups.values()) {
       disposeChunkGroup(group);
     }

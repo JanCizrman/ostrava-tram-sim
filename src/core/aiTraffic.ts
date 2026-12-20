@@ -1,13 +1,82 @@
+import type { TimeOfDay } from './lightingPresets.ts';
 import type { StopPoint, Vec2 } from './trackGraph.ts';
 import type { NetworkTramPosition, TrackNetwork } from './trackNetwork.ts';
 import type { ArticulatedPose } from './tramPhysics.ts';
-import type { RoadLike, RoadSignalApproach, TrafficSignalManager } from './trafficSignals.ts';
-import { assignSingleHeroExoticCar } from './vehicleModelsMath.ts';
+import type {
+  RoadLightAspect,
+  RoadLike,
+  RoadSignalApproach,
+  TrafficSignalManager,
+} from './trafficSignals.ts';
+import {
+  HERO_EXOTIC_AI_LIMIT,
+  HERO_EXOTIC_MIN_SEPARATION_METERS,
+  assignHeroExoticCars,
+} from './vehicleModelsMath.ts';
 
 export type AiCarKind = 'sedan' | 'hatchback' | 'van' | 'bus';
 export type AiTramModelId = 't3_solo' | 'vario_lf' | 'stadler_nova';
 export type AiBlinkerState = 'none' | 'left' | 'right';
 export type EmergencyVehicleKind = 'ambulance' | 'police';
+export type DriverProfile = 'calm' | 'normal' | 'brisk';
+export type TrafficDensityMode = 'auto' | 'low' | 'normal' | 'rush';
+
+export interface DriverProfileSpec {
+  readonly speedFactor: number;
+  readonly headwaySec: number;
+  readonly minGapMeters: number;
+  readonly maxAccel: number;
+  readonly comfortableDecel: number;
+  readonly reactionDelaySec: number;
+}
+
+export const DRIVER_PROFILE_SPECS: Record<DriverProfile, DriverProfileSpec> = {
+  calm: {
+    speedFactor: 0.89,
+    headwaySec: 1.75,
+    minGapMeters: 3.6,
+    maxAccel: 1.9,
+    comfortableDecel: 2.9,
+    reactionDelaySec: 0.55,
+  },
+  normal: {
+    speedFactor: 1.0,
+    headwaySec: 1.45,
+    minGapMeters: 3.0,
+    maxAccel: 2.3,
+    comfortableDecel: 3.3,
+    reactionDelaySec: 0.3,
+  },
+  brisk: {
+    speedFactor: 1.07,
+    headwaySec: 1.22,
+    minGapMeters: 2.6,
+    maxAccel: 2.75,
+    comfortableDecel: 3.8,
+    reactionDelaySec: 0.14,
+  },
+};
+
+export interface CrossingPedestrianLike {
+  readonly x: number;
+  readonly z: number;
+  readonly state?: string;
+  readonly active?: boolean;
+}
+
+export interface AiTrafficStatsSnapshot {
+  readonly activeAI: number;
+  readonly targetAI: number;
+  readonly densityMode: TrafficDensityMode;
+  readonly waitingRed: number;
+  readonly antiGridlockHolds: number;
+  readonly yieldingPedestrians: number;
+}
+
+export const BRAKE_LIGHT_DECEL_THRESHOLD = 0.65;
+export const STOP_LINE_MARGIN_METERS = 1.1;
+export const ANTI_GRIDLOCK_RESERVE_METERS = 3.0;
+export const DEADLOCK_TIMEOUT_SEC = 8.5;
 
 export interface AiVehicleDimensions {
   readonly width: number;
@@ -44,6 +113,17 @@ export interface AiCarState {
   emergencyKind?: EmergencyVehicleKind | null;
   sirenPhase?: number;
   isHeroExotic?: boolean;
+  driverProfile?: DriverProfile;
+  plannedNextLaneId?: string | null;
+  postTurnBlinker?: AiBlinkerState;
+  postTurnBlinkerDistMeters?: number;
+  stuckTimerSec?: number;
+  deadlockBypassTimerSec?: number;
+  greenReactionTimerSec?: number;
+  bellYieldTimerSec?: number;
+  waitingRed?: boolean;
+  antiGridlockHold?: boolean;
+  yieldingPedestrian?: boolean;
 }
 
 export interface AiTramState {
@@ -146,6 +226,257 @@ function getRoadHalfWidthLocal(highway: string): number {
     default:
       return 2.6;
   }
+}
+
+const EMPTY_LANE_IDS: readonly string[] = [];
+
+export function assignDriverProfile(
+  carId: number,
+  kind: AiCarKind,
+  isHeroExotic = false,
+  isEmergency = false
+): DriverProfile {
+  if (isHeroExotic || isEmergency) {
+    return 'brisk';
+  }
+  const bucket = Math.abs(carId * 37 + 11) % 4;
+  if (kind === 'bus') {
+    return bucket === 0 ? 'normal' : 'calm';
+  }
+  if (bucket === 0) return 'calm';
+  if (bucket === 3) return 'brisk';
+  return 'normal';
+}
+
+export function shouldStopForTrafficLight(
+  aspect: RoadLightAspect,
+  distToStopLineMeters: number,
+  speedMs: number,
+  comfortableDecel = 3.6
+): boolean {
+  if (distToStopLineMeters < -0.4 || distToStopLineMeters > 38) {
+    return false;
+  }
+  if (aspect === 'red' || aspect === 'red_amber') {
+    return true;
+  }
+  if (aspect === 'amber') {
+    const v = Math.max(0, speedMs);
+    const decel = Math.max(1.5, comfortableDecel);
+    const stoppingDist = (v * v) / (2 * decel) + v * 0.35;
+    return distToStopLineMeters >= stoppingDist * 0.85;
+  }
+  return false;
+}
+
+export function computeStopLineBrakingSpeed(
+  distToStopLineMeters: number,
+  comfortableDecel = 3.3,
+  marginMeters = STOP_LINE_MARGIN_METERS
+): number {
+  const effectiveDist = distToStopLineMeters - marginMeters;
+  if (effectiveDist <= 0.15) {
+    return 0;
+  }
+  const decel = Math.max(1.5, comfortableDecel);
+  return Math.sqrt(Math.max(0, 2 * decel * effectiveDist));
+}
+
+export function hasClearIntersectionExit(
+  exitOccupancyMeters: number | null,
+  vehicleLengthMeters: number,
+  reserveMeters = ANTI_GRIDLOCK_RESERVE_METERS
+): boolean {
+  if (exitOccupancyMeters === null) {
+    return true;
+  }
+  return exitOccupancyMeters >= vehicleLengthMeters + reserveMeters;
+}
+
+/**
+ * Classifies turn direction using project coordinate convention where
+ * forward = (tx, tz) and right = (-tz, tx).
+ */
+export function classifyTurnDirection(
+  endTx: number,
+  endTz: number,
+  nextTx: number,
+  nextTz: number
+): AiBlinkerState {
+  const forwardDot = endTx * nextTx + endTz * nextTz;
+  const rightDot = -endTz * nextTx + endTx * nextTz;
+  if (Math.abs(rightDot) >= 0.28 || forwardDot < 0.94) {
+    return rightDot > 0 ? 'right' : 'left';
+  }
+  return 'none';
+}
+
+export function shouldYieldForLeftTurn(
+  turnDir: AiBlinkerState,
+  distToTurnMeters: number,
+  oncomingCarDistMeters: number | null,
+  oncomingTramDistMeters: number | null
+): boolean {
+  if (turnDir !== 'left' || distToTurnMeters > 12) {
+    return false;
+  }
+  if (oncomingTramDistMeters !== null && oncomingTramDistMeters <= 45) {
+    return true;
+  }
+  if (oncomingCarDistMeters !== null && oncomingCarDistMeters <= 36) {
+    return true;
+  }
+  return false;
+}
+
+export function computeCurvatureTargetSpeed(
+  turnAngleRad: number,
+  distanceToCurveMeters: number,
+  maxSpeedMs: number
+): number {
+  const absAngle = Math.abs(turnAngleRad);
+  if (absAngle < 0.18) {
+    return maxSpeedMs;
+  }
+  let curveSpeed: number;
+  if (absAngle >= 1.35) {
+    curveSpeed = 4.8; // ~17.3 km/h for sharp 80–90° turns
+  } else if (absAngle >= 0.85) {
+    const t = (absAngle - 0.85) / (1.35 - 0.85);
+    curveSpeed = 7.0 + (4.8 - 7.0) * t;
+  } else if (absAngle >= 0.45) {
+    const t = (absAngle - 0.45) / (0.85 - 0.45);
+    curveSpeed = 9.8 + (7.0 - 9.8) * t;
+  } else {
+    const t = (absAngle - 0.18) / (0.45 - 0.18);
+    curveSpeed = maxSpeedMs + (Math.min(maxSpeedMs, 9.8) - maxSpeedMs) * t;
+  }
+  const approachDist = Math.max(0, distanceToCurveMeters - 3.0);
+  const approachSpeed = Math.sqrt(curveSpeed * curveSpeed + 2 * 2.2 * approachDist);
+  return Math.min(maxSpeedMs, Math.max(curveSpeed, approachSpeed));
+}
+
+function wrapAngleRad(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function smoothVehicleHeading(
+  currentHeading: number,
+  targetHeading: number,
+  speedMs: number,
+  wheelbaseMeters: number,
+  dt: number
+): number {
+  const clampedDt = Math.max(0, Math.min(0.25, dt));
+  if (clampedDt <= 0) {
+    return currentHeading;
+  }
+  const delta = wrapAngleRad(targetHeading - currentHeading);
+  if (Math.abs(delta) < 1e-4) {
+    return targetHeading;
+  }
+  const maxYawRate = Math.max(
+    0.85,
+    (Math.max(1.2, speedMs) / Math.max(2.0, wheelbaseMeters)) * 1.45
+  );
+  const maxStep = maxYawRate * clampedDt;
+  const smoothFactor = 1 - Math.exp(-clampedDt * (4.5 + Math.max(0, speedMs) * 0.45));
+  let step = delta * smoothFactor;
+  if (step > maxStep) step = maxStep;
+  else if (step < -maxStep) step = -maxStep;
+  return wrapAngleRad(currentHeading + step);
+}
+
+export function computePedestrianYieldDistance(
+  carX: number,
+  carZ: number,
+  fwdX: number,
+  fwdZ: number,
+  carHalfW: number,
+  carHalfL: number,
+  pedestrians: readonly CrossingPedestrianLike[]
+): number | null {
+  const latThreshold = carHalfW + 1.8;
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+  let bestDist: number | null = null;
+  for (let i = 0; i < pedestrians.length; i++) {
+    const ped = pedestrians[i];
+    if (ped.active === false) continue;
+    const st = ped.state;
+    if (st !== undefined) {
+      if (st === 'boarded' || st === 'waiting' || st === 'crossing_wait' || st === 'missed_stopped') {
+        continue;
+      }
+    }
+    const dx = ped.x - carX;
+    const dz = ped.z - carZ;
+    const alongFromFront = dx * fwdX + dz * fwdZ - carHalfL;
+    if (alongFromFront < -0.5 || alongFromFront > 24) continue;
+    const lat = Math.abs(dx * rightX + dz * rightZ);
+    if (lat <= latThreshold) {
+      const clamped = Math.max(0, alongFromFront);
+      if (bestDist === null || clamped < bestDist) {
+        bestDist = clamped;
+      }
+    }
+  }
+  return bestDist;
+}
+
+export function evaluateDeadlockRelease(
+  carId: number,
+  stuckTimerSec: number,
+  blockingCarId: number | null,
+  blockingCarStuckSec: number,
+  timeoutSec = DEADLOCK_TIMEOUT_SEC
+): boolean {
+  if (stuckTimerSec < timeoutSec) {
+    return false;
+  }
+  if (blockingCarId !== null) {
+    return blockingCarStuckSec >= 4.0 && carId < blockingCarId;
+  }
+  return stuckTimerSec >= timeoutSec + 1.0;
+}
+
+export function computeEffectiveTargetCarCount(
+  poolSize: number,
+  densityMode: TrafficDensityMode,
+  timeOfDay: TimeOfDay,
+  dayProgress01?: number | null
+): number {
+  if (poolSize <= 0) return 0;
+  let factor: number;
+  if (densityMode === 'rush') {
+    factor = 1.0;
+  } else if (densityMode === 'normal') {
+    factor = 0.78;
+  } else if (densityMode === 'low') {
+    factor = 0.35;
+  } else if (dayProgress01 !== undefined && dayProgress01 !== null && Number.isFinite(dayProgress01)) {
+    const hour = (((dayProgress01 * 24 + 12) % 24) + 24) % 24;
+    if ((hour >= 7 && hour < 9.5) || (hour >= 15 && hour < 18)) {
+      factor = 0.98;
+    } else if (hour >= 9.5 && hour < 15) {
+      factor = 0.89;
+    } else if ((hour >= 5.5 && hour < 7) || (hour >= 18 && hour < 21.5)) {
+      factor = 0.65;
+    } else {
+      factor = 0.36;
+    }
+  } else if (timeOfDay === 'day') {
+    factor = 0.93;
+  } else if (timeOfDay === 'dusk') {
+    factor = 0.65;
+  } else {
+    factor = 0.36;
+  }
+  const minCount = Math.min(poolSize, 4);
+  return Math.max(minCount, Math.min(poolSize, Math.round(poolSize * factor)));
 }
 
 /**
@@ -461,8 +792,14 @@ interface IndexedTrackSeg {
   readonly tz: number;
 }
 
+function packCellKey(cx: number, cz: number): number {
+  return ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
+}
+
 class TrackSpatialIndex {
-  private readonly cells = new Map<string, IndexedTrackSeg[]>();
+  private readonly cells = new Map<number, IndexedTrackSeg[]>();
+  private visitedStamp: Int32Array;
+  private queryStamp = 0;
 
   constructor(network: TrackNetwork) {
     let segId = 0;
@@ -490,7 +827,7 @@ class TrackSpatialIndex {
         const maxCz = Math.floor(Math.max(a.z, b.z) / TRACK_GRID_CELL_SIZE);
         for (let cx = minCx; cx <= maxCx; cx++) {
           for (let cz = minCz; cz <= maxCz; cz++) {
-            const key = `${cx}:${cz}`;
+            const key = packCellKey(cx, cz);
             const list = this.cells.get(key);
             if (list) list.push(seg);
             else this.cells.set(key, [seg]);
@@ -498,6 +835,16 @@ class TrackSpatialIndex {
         }
       }
     }
+    this.visitedStamp = new Int32Array(Math.max(1, segId));
+  }
+
+  private nextStamp(): number {
+    this.queryStamp++;
+    if (this.queryStamp >= 0x7fffffff) {
+      this.visitedStamp.fill(0);
+      this.queryStamp = 1;
+    }
+    return this.queryStamp;
   }
 
   queryParallelClearance(
@@ -515,15 +862,17 @@ class TrackSpatialIndex {
     let minDist = Infinity;
     let nearestTrackX = px;
     let nearestTrackZ = pz;
-    const visited = new Set<number>();
+    const stamp = this.nextStamp();
+    const visited = this.visitedStamp;
 
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
-        const list = this.cells.get(`${cx}:${cz}`);
+        const list = this.cells.get(packCellKey(cx, cz));
         if (!list) continue;
-        for (const seg of list) {
-          if (visited.has(seg.id)) continue;
-          visited.add(seg.id);
+        for (let s = 0; s < list.length; s++) {
+          const seg = list[s];
+          if (visited[seg.id] === stamp) continue;
+          visited[seg.id] = stamp;
 
           const align = Math.abs(roadTx * seg.tx + roadTz * seg.tz);
           if (align < PARALLEL_ALIGN_COS_THRESHOLD) continue;
@@ -556,15 +905,17 @@ class TrackSpatialIndex {
     const minCz = Math.floor((pz - radius) / TRACK_GRID_CELL_SIZE);
     const maxCz = Math.floor((pz + radius) / TRACK_GRID_CELL_SIZE);
     let minDist = Infinity;
-    const visited = new Set<number>();
+    const stamp = this.nextStamp();
+    const visited = this.visitedStamp;
 
     for (let cx = minCx; cx <= maxCx; cx++) {
       for (let cz = minCz; cz <= maxCz; cz++) {
-        const list = this.cells.get(`${cx}:${cz}`);
+        const list = this.cells.get(packCellKey(cx, cz));
         if (!list) continue;
-        for (const seg of list) {
-          if (visited.has(seg.id)) continue;
-          visited.add(seg.id);
+        for (let s = 0; s < list.length; s++) {
+          const seg = list[s];
+          if (visited[seg.id] === stamp) continue;
+          visited[seg.id] = stamp;
           const abx = seg.bx - seg.ax;
           const abz = seg.bz - seg.az;
           const lenSq = abx * abx + abz * abz;
@@ -842,10 +1193,15 @@ export function buildLaneTransitions(lanes: readonly DrivableLane[]): Map<string
   return transitions;
 }
 
-function sampleLane(
-  lane: DrivableLane,
-  distance: number
-): { x: number; z: number; tx: number; tz: number; heading: number } {
+interface LaneSampleMutable {
+  x: number;
+  z: number;
+  tx: number;
+  tz: number;
+  heading: number;
+}
+
+function sampleLaneInto(lane: DrivableLane, distance: number, out: LaneSampleMutable): LaneSampleMutable {
   const clamped = Math.max(0, Math.min(lane.totalLength, distance));
   const cum = lane.cumulativeLengths;
   let lo = 0;
@@ -869,13 +1225,20 @@ function sampleLane(
   const tx = dx / len;
   const tz = dz / len;
 
-  return {
-    x,
-    z,
-    tx,
-    tz,
-    heading: Math.atan2(tx, tz),
-  };
+  out.x = x;
+  out.z = z;
+  out.tx = tx;
+  out.tz = tz;
+  out.heading = Math.atan2(tx, tz);
+  return out;
+}
+
+function sampleLane(
+  lane: DrivableLane,
+  distance: number
+): { x: number; z: number; tx: number; tz: number; heading: number } {
+  const out: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  return sampleLaneInto(lane, distance, out);
 }
 
 export class AiTrafficManager {
@@ -888,7 +1251,71 @@ export class AiTrafficManager {
   private readonly trams: AiTramState[] = [];
   private stops: readonly StopPoint[] = [];
   private readonly targetCarCount: number;
+  private readonly basePoolCarCount: number;
+  private effectiveTargetCarCount: number;
+  private densityMode: TrafficDensityMode = 'auto';
+  private currentTimeOfDay: TimeOfDay = 'day';
+  private currentDayProgress01: number | null = null;
   private nextCarId = 1;
+
+  // Reusable hot-path scratch buffers (zero per-frame allocations in step())
+  private readonly playerHullScratch: { x: number; z: number }[] = [
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+  ];
+  private readonly allTramHullScratch: { x: number; z: number }[] = [];
+  private allTramHullCount = 0;
+  private readonly despawnCarIdsScratch = new Set<number>();
+  private readonly nearbyRoadSignalsScratch: RoadSignalApproach[] = [];
+  private readonly candidateLanesScratch: DrivableLane[] = [];
+  private readonly wellSeparatedLanesScratch: DrivableLane[] = [];
+  private readonly otherHeroScratch: AiCarState[] = [];
+  private readonly bellRepliesScratch: AiTramState[] = [];
+  private readonly laneSampleScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly prevEndSampleScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly nextStartSampleScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly lookaheadSampleAScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly lookaheadSampleBScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly lookaheadSampleCScratch: LaneSampleMutable = { x: 0, z: 0, tx: 0, tz: 0, heading: 0 };
+  private readonly trafficStatsScratch = {
+    activeAI: 0,
+    targetAI: 0,
+    densityMode: 'auto' as TrafficDensityMode,
+    waitingRed: 0,
+    antiGridlockHolds: 0,
+    yieldingPedestrians: 0,
+  };
+  private readonly spawnKindsScratch: readonly AiCarKind[] = [
+    'sedan',
+    'hatchback',
+    'sedan',
+    'van',
+    'bus',
+    'hatchback',
+  ];
+
+  private fillTramCheckPoints(pose: ArticulatedPose, out: { x: number; z: number }[], offset: number): void {
+    const fSin = Math.sin(pose.frontSection.heading);
+    const fCos = Math.cos(pose.frontSection.heading);
+    const rSin = Math.sin(pose.rearSection.heading);
+    const rCos = Math.cos(pose.rearSection.heading);
+    while (out.length < offset + 5) {
+      out.push({ x: 0, z: 0 });
+    }
+    out[offset].x = pose.frontSection.x + fSin * 5.2;
+    out[offset].z = pose.frontSection.z + fCos * 5.2;
+    out[offset + 1].x = pose.frontSection.x;
+    out[offset + 1].z = pose.frontSection.z;
+    out[offset + 2].x = pose.joint.x;
+    out[offset + 2].z = pose.joint.z;
+    out[offset + 3].x = pose.rearSection.x;
+    out[offset + 3].z = pose.rearSection.z;
+    out[offset + 4].x = pose.rearSection.x - rSin * 5.2;
+    out[offset + 4].z = pose.rearSection.z - rCos * 5.2;
+  }
 
   constructor(
     network: TrackNetwork,
@@ -899,6 +1326,9 @@ export class AiTrafficManager {
     this.network = network;
     this.trackIndex = new TrackSpatialIndex(network);
     this.targetCarCount = options.targetCarCount ?? 26;
+    this.basePoolCarCount = this.targetCarCount;
+    this.effectiveTargetCarCount = this.targetCarCount;
+    this.trafficStatsScratch.targetAI = this.effectiveTargetCarCount;
     this.stops = options.stops ?? [];
     const targetTramCount = options.targetTramCount ?? 4;
 
@@ -906,13 +1336,47 @@ export class AiTrafficManager {
     this.spawnInitialTrams(playerFocus, targetTramCount);
   }
 
+  private recomputeEffectiveTargetCarCount(): void {
+    this.effectiveTargetCarCount = computeEffectiveTargetCarCount(
+      this.basePoolCarCount,
+      this.densityMode,
+      this.currentTimeOfDay,
+      this.currentDayProgress01
+    );
+    this.trafficStatsScratch.targetAI = this.effectiveTargetCarCount;
+    this.trafficStatsScratch.densityMode = this.densityMode;
+  }
+
+  setDensityMode(mode: TrafficDensityMode): void {
+    this.densityMode = mode;
+    this.recomputeEffectiveTargetCarCount();
+  }
+
+  getDensityMode(): TrafficDensityMode {
+    return this.densityMode;
+  }
+
+  setTimeContext(timeOfDay: TimeOfDay, dayProgress01: number | null = null): void {
+    this.currentTimeOfDay = timeOfDay;
+    this.currentDayProgress01 = dayProgress01;
+    this.recomputeEffectiveTargetCarCount();
+  }
+
+  getTrafficStats(): AiTrafficStatsSnapshot {
+    this.trafficStatsScratch.activeAI = this.cars.length;
+    this.trafficStatsScratch.targetAI = this.effectiveTargetCarCount;
+    this.trafficStatsScratch.densityMode = this.densityMode;
+    return this.trafficStatsScratch;
+  }
+
   setStops(stops: readonly StopPoint[]): void {
     this.stops = stops;
   }
 
-  notifyPlayerBell(playerPos: Vec2, maxRadiusMeters = 35): number {
+  notifyPlayerBell(playerPos: Vec2, maxRadiusMeters = 35, playerHeading?: number): number {
     let triggered = 0;
-    for (const tram of this.trams) {
+    for (let i = 0; i < this.trams.length; i++) {
+      const tram = this.trams[i];
       const dist = Math.hypot(
         tram.pose.frontSection.x - playerPos.x,
         tram.pose.frontSection.z - playerPos.z
@@ -923,12 +1387,31 @@ export class AiTrafficManager {
         triggered++;
       }
     }
+    const carRadius = Math.min(maxRadiusMeters, 28);
+    const carRadiusSq = carRadius * carRadius;
+    const hasHeading = playerHeading !== undefined && Number.isFinite(playerHeading);
+    const fSin = hasHeading ? Math.sin(playerHeading) : 0;
+    const fCos = hasHeading ? Math.cos(playerHeading) : 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const car = this.cars[i];
+      if (car.isEmergency) continue;
+      const dx = car.x - playerPos.x;
+      const dz = car.z - playerPos.z;
+      if (dx * dx + dz * dz > carRadiusSq) continue;
+      if (hasHeading) {
+        const along = dx * fSin + dz * fCos;
+        if (along < -8) continue;
+      }
+      car.bellYieldTimerSec = 2.8;
+    }
     return triggered;
   }
 
   consumeAiTramBellReplies(): AiTramState[] {
-    const replies: AiTramState[] = [];
-    for (const tram of this.trams) {
+    const replies = this.bellRepliesScratch;
+    replies.length = 0;
+    for (let i = 0; i < this.trams.length; i++) {
+      const tram = this.trams[i];
       if (tram.bellReplyReady) {
         tram.bellReplyReady = false;
         replies.push(tram);
@@ -1008,8 +1491,9 @@ export class AiTrafficManager {
           ? 12.5
           : 9.8;
 
+      const carId = this.nextCarId++;
       this.cars.push({
-        id: this.nextCarId++,
+        id: carId,
         roadId: lane.roadId,
         laneId: lane.laneId,
         kind,
@@ -1026,9 +1510,26 @@ export class AiTrafficManager {
         isEmergency,
         emergencyKind,
         sirenPhase: 0,
+        driverProfile: assignDriverProfile(carId, kind, false, isEmergency),
+        plannedNextLaneId: null,
+        postTurnBlinker: 'none',
+        postTurnBlinkerDistMeters: 0,
+        stuckTimerSec: 0,
+        deadlockBypassTimerSec: 0,
+        greenReactionTimerSec: 0,
+        bellYieldTimerSec: 0,
+        waitingRed: false,
+        antiGridlockHold: false,
+        yieldingPedestrian: false,
       });
     }
-    assignSingleHeroExoticCar(this.cars);
+    assignHeroExoticCars(this.cars, HERO_EXOTIC_AI_LIMIT, HERO_EXOTIC_MIN_SEPARATION_METERS);
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.isHeroExotic) {
+        c.driverProfile = assignDriverProfile(c.id, c.kind, true, Boolean(c.isEmergency));
+      }
+    }
   }
 
   clearCarFromAccident(carId: number, playerPos: Vec2): void {
@@ -1181,34 +1682,108 @@ export class AiTrafficManager {
     isWide: boolean,
     excludeLaneId: string | null,
     seed: number,
-    minClearanceAtStart = 18
+    minClearanceAtStart = 18,
+    separationFromCars?: readonly AiCarState[]
   ): DrivableLane | null {
-    const candidates = this.drivableLanes.filter((lane) => {
-      if (excludeLaneId && lane.laneId === excludeLaneId) return false;
-      if (isWide && !lane.allowsWideVehicles) return false;
-      if (lane.totalLength < 16) return false;
+    const candidates = this.candidateLanesScratch;
+    candidates.length = 0;
+    for (let i = 0; i < this.drivableLanes.length; i++) {
+      const lane = this.drivableLanes[i];
+      if (excludeLaneId && lane.laneId === excludeLaneId) continue;
+      if (isWide && !lane.allowsWideVehicles) continue;
+      if (lane.totalLength < 16) continue;
       const start = lane.points[0];
       const d = Math.hypot(start.x - playerPos.x, start.z - playerPos.z);
-      if (d < 95 || d > 480) return false;
-      const blockedAtStart = this.cars.some(
-        (other) => other.laneId === lane.laneId && other.distanceAlongRoad < minClearanceAtStart
-      );
-      return !blockedAtStart;
-    });
+      if (d < 95 || d > 480) continue;
+      let blockedAtStart = false;
+      for (let j = 0; j < this.cars.length; j++) {
+        const other = this.cars[j];
+        if (other.laneId === lane.laneId && other.distanceAlongRoad < minClearanceAtStart) {
+          blockedAtStart = true;
+          break;
+        }
+      }
+      if (!blockedAtStart) {
+        candidates.push(lane);
+      }
+    }
     if (candidates.length === 0) return null;
+
+    if (separationFromCars && separationFromCars.length > 0) {
+      const wellSeparated = this.wellSeparatedLanesScratch;
+      wellSeparated.length = 0;
+      for (let i = 0; i < candidates.length; i++) {
+        const lane = candidates[i];
+        const start = lane.points[0];
+        let ok = true;
+        for (let j = 0; j < separationFromCars.length; j++) {
+          const other = separationFromCars[j];
+          if (
+            other.roadId === lane.roadId ||
+            Math.hypot(start.x - other.x, start.z - other.z) < HERO_EXOTIC_MIN_SEPARATION_METERS
+          ) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) wellSeparated.push(lane);
+      }
+      if (wellSeparated.length > 0) {
+        return wellSeparated[Math.abs(seed) % wellSeparated.length];
+      }
+      // Fallback: pick the candidate farthest from other hero cars
+      let farthest = candidates[0];
+      let bestMinDist = -1;
+      for (let i = 0; i < candidates.length; i++) {
+        const lane = candidates[i];
+        const start = lane.points[0];
+        let minDist = Infinity;
+        for (let j = 0; j < separationFromCars.length; j++) {
+          const other = separationFromCars[j];
+          const dist = Math.hypot(start.x - other.x, start.z - other.z);
+          if (dist < minDist) minDist = dist;
+        }
+        if (minDist > bestMinDist) {
+          bestMinDist = minDist;
+          farthest = lane;
+        }
+      }
+      return farthest;
+    }
+
     return candidates[Math.abs(seed) % candidates.length];
+  }
+
+  private getOtherHeroCars(excludeCarId: number): AiCarState[] {
+    const out = this.otherHeroScratch;
+    out.length = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.isHeroExotic && c.id !== excludeCarId) {
+        out.push(c);
+      }
+    }
+    return out;
   }
 
   private tryRespawnCarOffCamera(car: AiCarState, playerPos: Vec2, seed: number): boolean {
     const isWide = car.kind === 'bus' || car.kind === 'van';
-    const lane = this.findOffCameraEntryLane(playerPos, isWide, car.laneId, seed, 18);
+    const otherHeroes = car.isHeroExotic ? this.getOtherHeroCars(car.id) : undefined;
+    const lane = this.findOffCameraEntryLane(playerPos, isWide, car.laneId, seed, 18, otherHeroes);
     if (!lane) return false;
     car.roadId = lane.roadId;
     car.laneId = lane.laneId;
     car.direction = lane.direction;
     car.distanceAlongRoad = 2;
     car.speedMs = car.maxSpeedMs * 0.5;
-    const sample = sampleLane(lane, car.distanceAlongRoad);
+    car.plannedNextLaneId = null;
+    car.postTurnBlinker = 'none';
+    car.postTurnBlinkerDistMeters = 0;
+    car.stuckTimerSec = 0;
+    car.deadlockBypassTimerSec = 0;
+    car.greenReactionTimerSec = 0;
+    car.bellYieldTimerSec = 0;
+    const sample = sampleLaneInto(lane, car.distanceAlongRoad, this.laneSampleScratch);
     car.x = sample.x;
     car.z = sample.z;
     car.heading = sample.heading;
@@ -1217,55 +1792,140 @@ export class AiTrafficManager {
 
   private relocateCarNearPlayer(car: AiCarState, playerPos: Vec2, seed: number): void {
     const isWide = car.kind === 'bus' || car.kind === 'van';
-    const candidates = this.drivableLanes.filter((lane) => {
-      if (isWide && !lane.allowsWideVehicles) return false;
+    const candidates = this.candidateLanesScratch;
+    candidates.length = 0;
+    for (let i = 0; i < this.drivableLanes.length; i++) {
+      const lane = this.drivableLanes[i];
+      if (isWide && !lane.allowsWideVehicles) continue;
       const d = Math.hypot(lane.midX - playerPos.x, lane.midZ - playerPos.z);
-      return d >= 110 && d <= 480;
-    });
-    const fallback =
-      candidates.length > 0
-        ? candidates
-        : this.drivableLanes.filter((lane) => !isWide || lane.allowsWideVehicles);
-    if (fallback.length === 0) return;
+      if (d >= 110 && d <= 480) {
+        candidates.push(lane);
+      }
+    }
+    if (candidates.length === 0) {
+      for (let i = 0; i < this.drivableLanes.length; i++) {
+        const lane = this.drivableLanes[i];
+        if (!isWide || lane.allowsWideVehicles) {
+          candidates.push(lane);
+        }
+      }
+    }
+    if (candidates.length === 0) return;
 
-    const lane = fallback[Math.abs(seed) % fallback.length];
+    let lane: DrivableLane;
+    if (car.isHeroExotic) {
+      const otherHeroes = this.getOtherHeroCars(car.id);
+      if (otherHeroes.length > 0) {
+        const separated = this.wellSeparatedLanesScratch;
+        separated.length = 0;
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i];
+          let ok = true;
+          for (let j = 0; j < otherHeroes.length; j++) {
+            const other = otherHeroes[j];
+            if (
+              other.roadId === cand.roadId ||
+              Math.hypot(cand.midX - other.x, cand.midZ - other.z) < HERO_EXOTIC_MIN_SEPARATION_METERS
+            ) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) separated.push(cand);
+        }
+        if (separated.length > 0) {
+          lane = separated[Math.abs(seed) % separated.length];
+        } else {
+          lane = candidates[0];
+          let bestMinDist = -1;
+          for (let i = 0; i < candidates.length; i++) {
+            const cand = candidates[i];
+            let minDist = Infinity;
+            for (let j = 0; j < otherHeroes.length; j++) {
+              const other = otherHeroes[j];
+              const dist = Math.hypot(cand.midX - other.x, cand.midZ - other.z);
+              if (dist < minDist) minDist = dist;
+            }
+            if (minDist > bestMinDist) {
+              bestMinDist = minDist;
+              lane = cand;
+            }
+          }
+        }
+      } else {
+        lane = candidates[Math.abs(seed) % candidates.length];
+      }
+    } else {
+      lane = candidates[Math.abs(seed) % candidates.length];
+    }
+
     car.roadId = lane.roadId;
     car.laneId = lane.laneId;
     car.direction = lane.direction;
     car.distanceAlongRoad = Math.min(2, lane.totalLength * 0.15);
     car.speedMs = 6.0;
-    const sample = sampleLane(lane, car.distanceAlongRoad);
+    car.plannedNextLaneId = null;
+    car.postTurnBlinker = 'none';
+    car.postTurnBlinkerDistMeters = 0;
+    car.stuckTimerSec = 0;
+    car.deadlockBypassTimerSec = 0;
+    car.greenReactionTimerSec = 0;
+    car.bellYieldTimerSec = 0;
+    const sample = sampleLaneInto(lane, car.distanceAlongRoad, this.laneSampleScratch);
     car.x = sample.x;
     car.z = sample.z;
     car.heading = sample.heading;
   }
 
+  private pickNextLaneForCar(car: AiCarState, lane: DrivableLane): DrivableLane | null {
+    const nextIds = this.laneTransitions.get(lane.laneId) ?? EMPTY_LANE_IDS;
+    if (nextIds.length === 0) {
+      return null;
+    }
+    const isWide = car.kind === 'bus' || car.kind === 'van';
+    // Prefer already planned lane if still valid
+    if (car.plannedNextLaneId) {
+      for (let i = 0; i < nextIds.length; i++) {
+        if (nextIds[i] === car.plannedNextLaneId) {
+          const existing = this.lanesById.get(car.plannedNextLaneId);
+          if (existing && (!isWide || existing.allowsWideVehicles)) {
+            return existing;
+          }
+          break;
+        }
+      }
+    }
+    // Deterministic selection across valid continuations
+    const startIdx = Math.abs(car.id * 7 + lane.roadId) % nextIds.length;
+    for (let k = 0; k < nextIds.length; k++) {
+      const candId = nextIds[(startIdx + k) % nextIds.length];
+      const cand = this.lanesById.get(candId);
+      if (!cand) continue;
+      if (isWide && !cand.allowsWideVehicles) continue;
+      return cand;
+    }
+    return null;
+  }
+
   step(
     dt: number,
     playerPose: ArticulatedPose,
-    signalManager: TrafficSignalManager
+    signalManager: TrafficSignalManager,
+    pedestrians?: readonly CrossingPedestrianLike[]
   ): void {
     const clampedDt = Math.max(0, Math.min(0.15, dt));
     if (clampedDt <= 0) return;
 
-    const tramCheckPoints = (pose: ArticulatedPose): Vec2[] => {
-      const fSin = Math.sin(pose.frontSection.heading);
-      const fCos = Math.cos(pose.frontSection.heading);
-      const rSin = Math.sin(pose.rearSection.heading);
-      const rCos = Math.cos(pose.rearSection.heading);
-      return [
-        { x: pose.frontSection.x + fSin * 5.2, z: pose.frontSection.z + fCos * 5.2 },
-        { x: pose.frontSection.x, z: pose.frontSection.z },
-        { x: pose.joint.x, z: pose.joint.z },
-        { x: pose.rearSection.x, z: pose.rearSection.z },
-        { x: pose.rearSection.x - rSin * 5.2, z: pose.rearSection.z - rCos * 5.2 },
-      ];
-    };
-
-    const allTramHullPoints: Vec2[] = [
-      ...tramCheckPoints(playerPose),
-      ...this.trams.flatMap((t) => tramCheckPoints(t.pose)),
-    ];
+    this.fillTramCheckPoints(playerPose, this.playerHullScratch, 0);
+    const playerPts = this.playerHullScratch;
+    let hullOffset = 0;
+    this.fillTramCheckPoints(playerPose, this.allTramHullScratch, hullOffset);
+    hullOffset += 5;
+    for (let t = 0; t < this.trams.length; t++) {
+      this.fillTramCheckPoints(this.trams[t].pose, this.allTramHullScratch, hullOffset);
+      hullOffset += 5;
+    }
+    this.allTramHullCount = hullOffset;
 
     // 1. Step AI Trams
     for (let i = 0; i < this.trams.length; i++) {
@@ -1318,7 +1978,6 @@ export class AiTrafficManager {
       const fwdZ = Math.cos(tram.pose.frontSection.heading);
       const noseX = tram.pose.frontSection.x + fwdX * 5.4;
       const noseZ = tram.pose.frontSection.z + fwdZ * 5.4;
-      const playerPts = tramCheckPoints(playerPose);
       let obstacleDist: number | null = null;
       let playerGapDist: number | null = null;
 
@@ -1483,203 +2142,642 @@ export class AiTrafficManager {
       tram.pose = this.network.computeArticulatedPose(tram.position, tram.pose);
     }
 
-    // 2. Step AI Cars
-    const nearbyRoadSignals: RoadSignalApproach[] = signalManager.getRoadApproachesNear(
-      playerPose.joint.x,
-      playerPose.joint.z,
-      650
-    );
+    // 2. Step AI Cars (zero-allocation hot path)
+    const nearbyRoadSignals = this.nearbyRoadSignalsScratch;
+    if (typeof signalManager.fillRoadApproachesNear === 'function') {
+      signalManager.fillRoadApproachesNear(
+        playerPose.joint.x,
+        playerPose.joint.z,
+        650,
+        nearbyRoadSignals
+      );
+    } else {
+      nearbyRoadSignals.length = 0;
+      const fetched = signalManager.getRoadApproachesNear(
+        playerPose.joint.x,
+        playerPose.joint.z,
+        650
+      );
+      for (let s = 0; s < fetched.length; s++) {
+        nearbyRoadSignals.push(fetched[s]);
+      }
+    }
 
-    const despawnCarIds = new Set<number>();
+    const despawnCarIds = this.despawnCarIdsScratch;
+    despawnCarIds.clear();
+
+    let waitingRedCount = 0;
+    let antiGridlockHoldCount = 0;
+    let yieldingPedestrianCount = 0;
+    let densityRetiredThisStep = 0;
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
-      let lane = this.lanesById.get(car.laneId);
+      const distToPlayer = Math.hypot(car.x - playerPose.joint.x, car.z - playerPose.joint.z);
+
+      // Smooth off-camera density retirement when scaling down (e.g. night/low)
       if (
-        !lane ||
-        Math.hypot(car.x - playerPose.joint.x, car.z - playerPose.joint.z) > 680
+        this.cars.length - despawnCarIds.size > this.effectiveTargetCarCount &&
+        densityRetiredThisStep < 3 &&
+        !car.isHeroExotic &&
+        !car.isEmergency &&
+        distToPlayer > 220
       ) {
+        despawnCarIds.add(car.id);
+        densityRetiredThisStep++;
+        continue;
+      }
+
+      let lane = this.lanesById.get(car.laneId);
+      if (!lane || distToPlayer > 680) {
         this.relocateCarNearPlayer(car, playerPose.joint, i * 17 + Math.floor(car.x));
         lane = this.lanesById.get(car.laneId);
         if (!lane) continue;
       }
 
-      const sample = sampleLane(lane, car.distanceAlongRoad);
+      const profileKey: DriverProfile =
+        car.driverProfile ??
+        assignDriverProfile(car.id, car.kind, Boolean(car.isHeroExotic), Boolean(car.isEmergency));
+      car.driverProfile = profileKey;
+      const profile = DRIVER_PROFILE_SPECS[profileKey];
+      const effectiveMaxSpeedMs = car.isEmergency
+        ? car.maxSpeedMs
+        : Math.max(4.5, car.maxSpeedMs * profile.speedFactor);
+
+      const sample = sampleLaneInto(lane, car.distanceAlongRoad, this.laneSampleScratch);
       const fwdX = sample.tx;
       const fwdZ = sample.tz;
-      const carHalfW = AI_VEHICLE_SPECS[car.kind].width * 0.5;
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const carSpec = AI_VEHICLE_SPECS[car.kind];
+      const carHalfW = carSpec.width * 0.5;
+      const carHalfL = carSpec.length * 0.5;
+      const distToLaneEnd = Math.max(0, lane.totalLength - car.distanceAlongRoad);
 
-      // Red traffic light ahead
+      // Planned next lane & turn classification (cached per car near intersection)
+      let plannedNextLane: DrivableLane | null = null;
+      let plannedTurn: AiBlinkerState = 'none';
+      if (distToLaneEnd <= 40) {
+        plannedNextLane = this.pickNextLaneForCar(car, lane);
+        car.plannedNextLaneId = plannedNextLane ? plannedNextLane.laneId : null;
+        if (plannedNextLane) {
+          const prevEnd = sampleLaneInto(lane, lane.totalLength, this.prevEndSampleScratch);
+          const nextStart = sampleLaneInto(plannedNextLane, 0.5, this.nextStartSampleScratch);
+          plannedTurn = classifyTurnDirection(prevEnd.tx, prevEnd.tz, nextStart.tx, nextStart.tz);
+        }
+      } else {
+        car.plannedNextLaneId = null;
+      }
+
+      // Curvature look-ahead (~8–34 m ahead, spanning into plannedNextLane)
+      let curvatureTargetSpeedMs = effectiveMaxSpeedMs;
+      let maxLookAngle = 0;
+      let minLookDist = 34;
+      const sampleA = this.lookaheadSampleAScratch;
+      const sampleB = this.lookaheadSampleBScratch;
+      const sampleC = this.lookaheadSampleCScratch;
+      let prevTx = fwdX;
+      let prevTz = fwdZ;
+      const laSteps0 = 8;
+      const laSteps1 = 16;
+      const laSteps2 = 24;
+      const laSteps3 = 34;
+      for (let sIdx = 0; sIdx < 4; sIdx++) {
+        const ahead = sIdx === 0 ? laSteps0 : sIdx === 1 ? laSteps1 : sIdx === 2 ? laSteps2 : laSteps3;
+        const targetDist = car.distanceAlongRoad + ahead;
+        let laSample: LaneSampleMutable;
+        if (targetDist <= lane.totalLength) {
+          laSample = sampleLaneInto(lane, targetDist, sIdx % 2 === 0 ? sampleA : sampleB);
+        } else if (plannedNextLane) {
+          const overflow = targetDist - lane.totalLength;
+          laSample = sampleLaneInto(
+            plannedNextLane,
+            Math.min(plannedNextLane.totalLength, overflow),
+            sampleC
+          );
+        } else {
+          break;
+        }
+        const dot = Math.max(-1, Math.min(1, prevTx * laSample.tx + prevTz * laSample.tz));
+        const stepAngle = Math.acos(dot);
+        if (stepAngle > maxLookAngle) {
+          maxLookAngle = stepAngle;
+          minLookDist = ahead;
+        }
+        prevTx = laSample.tx;
+        prevTz = laSample.tz;
+      }
+      // Also account for total turn angle across the full look-ahead horizon
+      const totalDot = Math.max(
+        -1,
+        Math.min(1, fwdX * prevTx + fwdZ * prevTz)
+      );
+      const totalTurnAngle = Math.acos(totalDot);
+      if (totalTurnAngle > maxLookAngle) {
+        maxLookAngle = totalTurnAngle;
+        minLookDist = Math.min(minLookDist, Math.max(2, distToLaneEnd));
+      }
+      if (maxLookAngle >= 0.18) {
+        curvatureTargetSpeedMs = computeCurvatureTargetSpeed(
+          maxLookAngle,
+          minLookDist,
+          effectiveMaxSpeedMs
+        );
+      }
+
+      // 1. Stop-line traffic light check (red / red_amber / dilemma-zone amber)
       let redLightDist: number | null = null;
-      for (const sig of nearbyRoadSignals) {
+      let waitingRed = false;
+      for (let s = 0; s < nearbyRoadSignals.length; s++) {
+        const sig = nearbyRoadSignals[s];
         const aspect = signalManager.getRoadAspectForIntersection(sig.intersectionId);
-        if (aspect !== 'red' && aspect !== 'amber') continue;
+        if (aspect === 'green') continue;
         const dirDot = fwdX * sig.travelDirX + fwdZ * sig.travelDirZ;
         if (dirDot < 0.55) continue;
         const dx = sig.x - car.x;
         const dz = sig.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
-        const lat = Math.abs(dx * -fwdZ + dz * fwdX);
-        if (along >= 0 && along <= 30 && lat <= 5.2) {
-          redLightDist = redLightDist === null ? along : Math.min(redLightDist, along);
+        const lat = Math.abs(dx * rightX + dz * rightZ);
+        if (along >= 0 && along <= 38 && lat <= 5.2) {
+          const distToStopLine = along - carHalfL;
+          if (
+            !car.isEmergency &&
+            shouldStopForTrafficLight(aspect, distToStopLine, car.speedMs, profile.comfortableDecel)
+          ) {
+            redLightDist =
+              redLightDist === null ? Math.max(0, distToStopLine) : Math.min(redLightDist, Math.max(0, distToStopLine));
+          }
         }
       }
 
-      // Tram clearance / crossing ahead (checks full 24 m articulated tram hull + >= 3.5 m track axis buffer)
+      // 2. Tram clearance & rail crossing check (full 24 m articulated tram hull)
       let tramDist: number | null = null;
       let crossingDist: number | null = null;
-      const carHalfL = AI_VEHICLE_SPECS[car.kind].length * 0.5;
+      let crossingTramBlocked = false;
       const tramLatMargin = MIN_TRACK_AXIS_TO_VEHICLE_EDGE_METERS + carHalfW + 0.35;
-      for (const pt of allTramHullPoints) {
+      for (let h = 0; h < this.allTramHullCount; h++) {
+        const pt = this.allTramHullScratch[h];
         const dx = pt.x - car.x;
         const dz = pt.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
-        const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+        const lat = Math.abs(dx * rightX + dz * rightZ);
         if (along >= -3 && along <= 30 && lat <= tramLatMargin) {
           const clampedAlong = Math.max(0, along);
           tramDist = tramDist === null ? clampedAlong : Math.min(tramDist, clampedAlong);
         }
       }
+
+      let crossingProbeDist: number | null = null;
       for (let probe = carHalfL; probe <= carHalfL + 17; probe += 1.5) {
         const px = car.x + fwdX * probe;
         const pz = car.z + fwdZ * probe;
         if (this.trackIndex.minTrackDistance(px, pz, 1.55) <= 1.55) {
-          const tramNearCrossing = allTramHullPoints.some(
-            (pt) => (pt.x - px) ** 2 + (pt.z - pz) ** 2 <= 34 * 34
-          );
+          crossingProbeDist = probe;
+          let tramNearCrossing = false;
+          for (let h = 0; h < this.allTramHullCount; h++) {
+            const pt = this.allTramHullScratch[h];
+            if ((pt.x - px) ** 2 + (pt.z - pz) ** 2 <= 42 * 42) {
+              tramNearCrossing = true;
+              break;
+            }
+          }
           if (tramNearCrossing) {
             crossingDist = Math.max(0, probe - carHalfL);
+            crossingTramBlocked = true;
             break;
           }
         }
       }
 
-      // Lead car ahead + IDM gap/relative speed
+      // 3. Lead car ahead + oncoming cars for left-turn yield + lane-exit occupancy
       let leadCarDist: number | null = null;
-      let leadCarSpeedMs = car.maxSpeedMs;
+      let leadCarSpeedMs = effectiveMaxSpeedMs;
       let leadCarHalfLen = 2.1;
+      let leadCarId: number | null = null;
+      let leadCarStuckSec = 0;
+      let oncomingCarDist: number | null = null;
+      let minDistOnNextLane: number | null = null;
+      const checkNextLane = distToLaneEnd <= 14 && plannedNextLane !== null;
+      const checkOncoming = plannedTurn === 'left' && distToLaneEnd <= 14;
+      const nextLaneId = plannedNextLane ? plannedNextLane.laneId : null;
+
       for (let j = 0; j < this.cars.length; j++) {
         if (i === j) continue;
         const other = this.cars[j];
         const dx = other.x - car.x;
         const dz = other.z - car.z;
         const along = dx * fwdX + dz * fwdZ;
-        const lat = Math.abs(dx * -fwdZ + dz * fwdX);
+        const lat = Math.abs(dx * rightX + dz * rightZ);
         if (along > 0 && along <= 26 && lat <= 2.3) {
           if (leadCarDist === null || along < leadCarDist) {
             leadCarDist = along;
             leadCarSpeedMs = other.speedMs;
             leadCarHalfLen = AI_VEHICLE_SPECS[other.kind].length * 0.5;
+            leadCarId = other.id;
+            leadCarStuckSec = other.stuckTimerSec ?? 0;
+          }
+        }
+        if (checkNextLane && other.laneId === nextLaneId) {
+          if (minDistOnNextLane === null || other.distanceAlongRoad < minDistOnNextLane) {
+            minDistOnNextLane = other.distanceAlongRoad;
+          }
+        }
+        if (checkOncoming && along > 0 && along <= 36 && lat <= 7.5) {
+          const otherSin = Math.sin(other.heading);
+          const otherCos = Math.cos(other.heading);
+          if (fwdX * otherSin + fwdZ * otherCos < -0.55) {
+            if (oncomingCarDist === null || along < oncomingCarDist) {
+              oncomingCarDist = along;
+            }
           }
         }
       }
 
-      // Non-emergency cars yield when an IZS vehicle approaches nearby
+      // 4. Deadlock bypass timer update
+      let deadlockBypass = Math.max(0, (car.deadlockBypassTimerSec ?? 0) - clampedDt);
+      car.deadlockBypassTimerSec = deadlockBypass;
+
+      // 5. Anti-gridlock: do not enter intersection or rail crossing if exit is blocked
+      let antiGridlockHold = false;
+      const onRailsNow = this.trackIndex.minTrackDistance(car.x, car.z, 2.4) <= 2.4;
+      if (deadlockBypass <= 0 && !onRailsNow) {
+        if (checkNextLane && plannedNextLane) {
+          if (!hasClearIntersectionExit(minDistOnNextLane, carSpec.length, ANTI_GRIDLOCK_RESERVE_METERS)) {
+            antiGridlockHold = true;
+          }
+        }
+        if (!antiGridlockHold && crossingProbeDist !== null && crossingDist === null) {
+          // Find where lane clears the tracks beyond crossingProbeDist
+          let exitProbe = crossingProbeDist + 3.0;
+          while (exitProbe <= crossingProbeDist + 16) {
+            const ex = car.x + fwdX * exitProbe;
+            const ez = car.z + fwdZ * exitProbe;
+            if (this.trackIndex.minTrackDistance(ex, ez, 2.0) > 2.0) {
+              break;
+            }
+            exitProbe += 1.5;
+          }
+          const exitStartX = car.x + fwdX * exitProbe;
+          const exitStartZ = car.z + fwdZ * exitProbe;
+          const neededClearance = carSpec.length + ANTI_GRIDLOCK_RESERVE_METERS;
+          for (let j = 0; j < this.cars.length; j++) {
+            if (i === j) continue;
+            const other = this.cars[j];
+            const odx = other.x - exitStartX;
+            const odz = other.z - exitStartZ;
+            const oAlong = odx * fwdX + odz * fwdZ;
+            const oLat = Math.abs(odx * rightX + odz * rightZ);
+            if (oAlong >= -1.5 && oAlong <= neededClearance && oLat <= 2.35 && other.speedMs < 2.0) {
+              antiGridlockHold = true;
+              crossingDist = Math.max(0, crossingProbeDist - carHalfL);
+              break;
+            }
+          }
+        }
+      }
+
+      // 6. Left-turn yielding to oncoming cars & trams
+      let leftTurnYield = false;
+      if (checkOncoming && deadlockBypass <= 0 && !onRailsNow) {
+        let oncomingTramDist: number | null = null;
+        const endPt = sampleLaneInto(lane, lane.totalLength, this.prevEndSampleScratch);
+        for (let h = 0; h < this.allTramHullCount; h++) {
+          const pt = this.allTramHullScratch[h];
+          const td = Math.hypot(pt.x - endPt.x, pt.z - endPt.z);
+          if (oncomingTramDist === null || td < oncomingTramDist) {
+            oncomingTramDist = td;
+          }
+        }
+        leftTurnYield = shouldYieldForLeftTurn(
+          plannedTurn,
+          distToLaneEnd,
+          oncomingCarDist,
+          oncomingTramDist
+        );
+      }
+
+      // 7. Pedestrian yielding (crosswalk / active crossing pedestrians)
+      let pedDist: number | null = null;
+      let yieldingPedestrian = false;
+      if (pedestrians && pedestrians.length > 0 && !onRailsNow) {
+        pedDist = computePedestrianYieldDistance(
+          car.x,
+          car.z,
+          fwdX,
+          fwdZ,
+          carHalfW,
+          carHalfL,
+          pedestrians
+        );
+        if (pedDist !== null) {
+          yieldingPedestrian = true;
+        }
+      }
+
+      // 8. Bell yield & IZS yield (cars sitting directly on tram rails clear rails first)
+      let bellYieldTimer = Math.max(0, (car.bellYieldTimerSec ?? 0) - clampedDt);
+      car.bellYieldTimerSec = bellYieldTimer;
       let yieldForIzs = false;
-      if (!car.isEmergency) {
-        for (const other of this.cars) {
-          if (!other.isEmergency) continue;
-          const d = Math.hypot(other.x - car.x, other.z - car.z);
-          if (d <= 26) {
-            yieldForIzs = true;
-            break;
+      if (!car.isEmergency && !onRailsNow) {
+        if (bellYieldTimer > 0) {
+          yieldForIzs = true;
+        } else {
+          for (let j = 0; j < this.cars.length; j++) {
+            const other = this.cars[j];
+            if (!other.isEmergency) continue;
+            const d = Math.hypot(other.x - car.x, other.z - car.z);
+            if (d <= 28) {
+              yieldForIzs = true;
+              break;
+            }
           }
         }
       }
 
-      // Approaching lane end / turn -> activate directional blinker
-      car.blinker =
-        car.distanceAlongRoad >= lane.totalLength - 32
-          ? lane.direction === 1
-            ? 'right'
-            : 'left'
-          : 'none';
+      // 9. Turn blinkers (~32 m before actual turn, smoothly cleared after aligning in target lane)
+      let postDist = car.postTurnBlinkerDistMeters ?? 0;
+      if (postDist > 0) {
+        const headingDiff = Math.abs(wrapAngleRad(sample.heading - car.heading));
+        if (postDist <= 2 && headingDiff < 0.08) {
+          car.postTurnBlinker = 'none';
+          car.postTurnBlinkerDistMeters = 0;
+          postDist = 0;
+        }
+      }
+      if (distToLaneEnd <= 32 && plannedTurn !== 'none') {
+        car.blinker = plannedTurn;
+      } else if (postDist > 0 && car.postTurnBlinker && car.postTurnBlinker !== 'none') {
+        car.blinker = car.postTurnBlinker;
+      } else {
+        car.blinker = 'none';
+      }
+
       if (car.isEmergency) {
         car.sirenPhase = ((car.sirenPhase ?? 0) + clampedDt * 2.8) % 1000;
       }
 
-      const targetSpeed = yieldForIzs
-        ? 0
-        : computeAiCarTargetSpeed({
-            maxSpeedMs: car.maxSpeedMs,
-            distanceToRedLightMeters: car.isEmergency && redLightDist !== null && redLightDist > 6 ? null : redLightDist,
-            distanceToTramMeters: tramDist,
-            distanceToLeadCarMeters: leadCarDist,
-            distanceToTrackCrossingMeters: crossingDist,
-          });
+      // 10. Combine speed constraints
+      let targetSpeed = effectiveMaxSpeedMs;
+      targetSpeed = Math.min(targetSpeed, curvatureTargetSpeedMs);
 
-      if (leadCarDist !== null && !yieldForIzs) {
-        const netGap = Math.max(
-          0.3,
-          leadCarDist - AI_VEHICLE_SPECS[car.kind].length * 0.5 - leadCarHalfLen
+      if (redLightDist !== null) {
+        const redSpd = computeStopLineBrakingSpeed(
+          redLightDist,
+          profile.comfortableDecel,
+          STOP_LINE_MARGIN_METERS
         );
+        targetSpeed = Math.min(targetSpeed, redSpd);
+        waitingRed = true;
+      }
+
+      if (pedDist !== null) {
+        const pedSpd = computeStopLineBrakingSpeed(pedDist, profile.comfortableDecel + 0.8, 2.8);
+        targetSpeed = Math.min(targetSpeed, pedSpd);
+      }
+
+      const baseSafetySpeed = computeAiCarTargetSpeed({
+        maxSpeedMs: effectiveMaxSpeedMs,
+        distanceToRedLightMeters: null,
+        distanceToTramMeters: tramDist,
+        distanceToLeadCarMeters: leadCarDist,
+        distanceToTrackCrossingMeters: crossingDist,
+      });
+      targetSpeed = Math.min(targetSpeed, baseSafetySpeed);
+
+      if (antiGridlockHold) {
+        const holdDist = crossingDist !== null ? crossingDist : distToLaneEnd;
+        const holdSpd = computeStopLineBrakingSpeed(
+          holdDist,
+          profile.comfortableDecel,
+          crossingDist !== null ? MIN_CROSSING_STOP_BUFFER_METERS : 1.5
+        );
+        targetSpeed = Math.min(targetSpeed, holdSpd);
+      }
+
+      if (leftTurnYield) {
+        const yieldSpd = computeStopLineBrakingSpeed(distToLaneEnd, profile.comfortableDecel, 1.0);
+        targetSpeed = Math.min(targetSpeed, yieldSpd);
+      }
+
+      if (yieldForIzs) {
+        targetSpeed = 0;
+      }
+
+      if (deadlockBypass > 0) {
+        // Gentle creep while resolving deadlock (still respects trams & pedestrians!)
+        targetSpeed = Math.min(targetSpeed, 3.2);
+      }
+
+      // Green-light reaction wave (per-driver stagger instead of simultaneous launch)
+      const transitionedFromRed = Boolean(car.waitingRed) && !waitingRed;
+      let greenTimer = Math.max(0, (car.greenReactionTimerSec ?? 0) - clampedDt);
+      if (
+        !car.isEmergency &&
+        transitionedFromRed &&
+        !antiGridlockHold &&
+        !yieldingPedestrian &&
+        !yieldForIzs &&
+        !leftTurnYield &&
+        car.speedMs < 0.35
+      ) {
+        greenTimer = profile.reactionDelaySec + (car.id % 4) * 0.08;
+      }
+      if (waitingRed || tramDist !== null && tramDist <= 14) {
+        greenTimer = 0;
+      }
+      car.greenReactionTimerSec = greenTimer;
+      if (greenTimer > 0 && !car.isEmergency && !onRailsNow) {
+        targetSpeed = 0;
+      }
+
+      // Longitudinal integration with driver-profile IDM
+      const prevSpeed = car.speedMs;
+      let nextSpeed: number;
+      if (leadCarDist !== null && !yieldForIzs && !yieldingPedestrian && !waitingRed && !antiGridlockHold && !leftTurnYield) {
+        const netGap = Math.max(0.3, leadCarDist - carHalfL - leadCarHalfLen);
         const idmAccel = computeIdmAcceleration(
           car.speedMs,
           targetSpeed,
           netGap,
-          car.speedMs - leadCarSpeedMs
+          car.speedMs - leadCarSpeedMs,
+          {
+            maxAccel: profile.maxAccel,
+            comfortableDecel: profile.comfortableDecel,
+            minGapMeters: profile.minGapMeters,
+            headwaySec: profile.headwaySec,
+          }
         );
-        car.speedMs = Math.max(0, Math.min(targetSpeed, car.speedMs + idmAccel * clampedDt));
-        car.braking = idmAccel < -0.65 || car.speedMs === 0;
+        nextSpeed = Math.max(0, Math.min(targetSpeed, car.speedMs + idmAccel * clampedDt));
       } else if (targetSpeed > car.speedMs) {
-        car.speedMs = Math.min(targetSpeed, car.speedMs + 2.6 * clampedDt);
-        car.braking = false;
+        nextSpeed = Math.min(targetSpeed, car.speedMs + profile.maxAccel * 1.1 * clampedDt);
       } else {
-        car.speedMs = Math.max(targetSpeed, car.speedMs - 5.8 * clampedDt);
-        car.braking = car.speedMs > targetSpeed + 0.15 || targetSpeed === 0;
+        const decelRate = yieldingPedestrian ? 6.2 : Math.max(4.2, profile.comfortableDecel + 1.8);
+        nextSpeed = Math.max(targetSpeed, car.speedMs - decelRate * clampedDt);
       }
 
-      car.distanceAlongRoad += car.speedMs * clampedDt;
+      car.speedMs = nextSpeed;
+      const appliedAccel = clampedDt > 1e-4 ? (nextSpeed - prevSpeed) / clampedDt : 0;
+      const tramBlocked = tramDist !== null && tramDist <= 14;
+      const leadBlocked = leadCarDist !== null && leadCarDist <= AI_CAR_SAFE_FOLLOW_METERS + 1.0;
+      car.braking =
+        appliedAccel <= -BRAKE_LIGHT_DECEL_THRESHOLD ||
+        (nextSpeed <= 0.15 &&
+          (waitingRed ||
+            antiGridlockHold ||
+            yieldingPedestrian ||
+            yieldForIzs ||
+            leadBlocked ||
+            tramBlocked ||
+            crossingTramBlocked ||
+            leftTurnYield));
+
+      // 11. Deadlock tracker (outside red light, tram, pedestrian, and IZS holds)
+      const isHeldForConflict = antiGridlockHold || leftTurnYield || leadBlocked;
+      if (
+        nextSpeed < 0.25 &&
+        !waitingRed &&
+        !tramBlocked &&
+        !crossingTramBlocked &&
+        !yieldingPedestrian &&
+        !yieldForIzs &&
+        isHeldForConflict &&
+        deadlockBypass <= 0
+      ) {
+        const nextStuck = (car.stuckTimerSec ?? 0) + clampedDt;
+        car.stuckTimerSec = nextStuck;
+        if (
+          evaluateDeadlockRelease(
+            car.id,
+            nextStuck,
+            leadCarId,
+            leadCarStuckSec,
+            DEADLOCK_TIMEOUT_SEC
+          )
+        ) {
+          car.deadlockBypassTimerSec = 3.5;
+          car.stuckTimerSec = 0;
+        }
+      } else if (nextSpeed >= 0.6 || waitingRed || tramBlocked || crossingTramBlocked || yieldingPedestrian) {
+        car.stuckTimerSec = 0;
+      }
+
+      car.waitingRed = waitingRed;
+      car.antiGridlockHold = antiGridlockHold;
+      car.yieldingPedestrian = yieldingPedestrian;
+      if (waitingRed) waitingRedCount++;
+      if (antiGridlockHold) antiGridlockHoldCount++;
+      if (yieldingPedestrian) yieldingPedestrianCount++;
+
+      const movedDist = car.speedMs * clampedDt;
+      car.distanceAlongRoad += movedDist;
+      if (car.postTurnBlinkerDistMeters && car.postTurnBlinkerDistMeters > 0) {
+        car.postTurnBlinkerDistMeters = Math.max(0, car.postTurnBlinkerDistMeters - movedDist);
+      }
+
       if (car.distanceAlongRoad >= lane.totalLength - 2.0) {
         const isWide = car.kind === 'bus' || car.kind === 'van';
-        const nextIds = this.laneTransitions.get(lane.laneId) ?? [];
+        const nextIds = this.laneTransitions.get(lane.laneId) ?? EMPTY_LANE_IDS;
         let nextLane: DrivableLane | undefined;
-        for (const nextId of nextIds) {
-          const cand = this.lanesById.get(nextId);
-          if (!cand) continue;
-          if (isWide && !cand.allowsWideVehicles) continue;
-          const occupiedStart = this.cars.some(
-            (other) =>
+        if (plannedNextLane) {
+          let occupiedStart = false;
+          for (let j = 0; j < this.cars.length; j++) {
+            const other = this.cars[j];
+            if (
               other.id !== car.id &&
-              other.laneId === cand.laneId &&
+              other.laneId === plannedNextLane.laneId &&
               other.distanceAlongRoad < 12
-          );
-          if (!occupiedStart) {
-            nextLane = cand;
-            break;
+            ) {
+              occupiedStart = true;
+              break;
+            }
+          }
+          if (!occupiedStart || deadlockBypass > 0) {
+            nextLane = plannedNextLane;
+          }
+        }
+        if (!nextLane) {
+          for (let k = 0; k < nextIds.length; k++) {
+            const cand = this.lanesById.get(nextIds[k]);
+            if (!cand) continue;
+            if (isWide && !cand.allowsWideVehicles) continue;
+            let occupiedStart = false;
+            for (let j = 0; j < this.cars.length; j++) {
+              const other = this.cars[j];
+              if (
+                other.id !== car.id &&
+                other.laneId === cand.laneId &&
+                other.distanceAlongRoad < 12
+              ) {
+                occupiedStart = true;
+                break;
+              }
+            }
+            if (!occupiedStart) {
+              nextLane = cand;
+              break;
+            }
           }
         }
 
         if (nextLane) {
-          const prevEndSample = sampleLane(lane, lane.totalLength);
-          const nextStartSample = sampleLane(nextLane, 0.5);
+          const prevEndSample = sampleLaneInto(lane, lane.totalLength, this.prevEndSampleScratch);
+          const nextStartSample = sampleLaneInto(nextLane, 0.5, this.nextStartSampleScratch);
           const turnDot =
             prevEndSample.tx * nextStartSample.tx + prevEndSample.tz * nextStartSample.tz;
+          const actualTurn = classifyTurnDirection(
+            prevEndSample.tx,
+            prevEndSample.tz,
+            nextStartSample.tx,
+            nextStartSample.tz
+          );
           lane = nextLane;
           car.roadId = nextLane.roadId;
           car.laneId = nextLane.laneId;
           car.direction = nextLane.direction;
           car.distanceAlongRoad = 0.5;
+          car.plannedNextLaneId = null;
+          if (actualTurn !== 'none') {
+            car.postTurnBlinker = actualTurn;
+            car.postTurnBlinkerDistMeters = 10;
+            car.blinker = actualTurn;
+          } else {
+            car.postTurnBlinker = 'none';
+            car.postTurnBlinkerDistMeters = 0;
+          }
           if (turnDot < 0.7) {
-            car.speedMs = Math.min(car.speedMs, 6.5);
+            car.speedMs = Math.min(car.speedMs, 5.2);
           }
         } else {
-          const respawned = this.tryRespawnCarOffCamera(
-            car,
-            playerPose.joint,
-            car.id * 31 + Math.floor(car.x + car.z)
-          );
-          if (!respawned) {
+          if (
+            this.cars.length - despawnCarIds.size > this.effectiveTargetCarCount &&
+            !car.isHeroExotic &&
+            !car.isEmergency
+          ) {
             despawnCarIds.add(car.id);
+          } else {
+            const respawned = this.tryRespawnCarOffCamera(
+              car,
+              playerPose.joint,
+              car.id * 31 + Math.floor(car.x + car.z)
+            );
+            if (!respawned) {
+              despawnCarIds.add(car.id);
+            }
           }
           continue;
         }
       }
 
-      const nextSample = sampleLane(lane, car.distanceAlongRoad);
+      const nextSample = sampleLaneInto(lane, car.distanceAlongRoad, this.laneSampleScratch);
       car.x = nextSample.x;
       car.z = nextSample.z;
-      car.heading = nextSample.heading;
+      car.heading = smoothVehicleHeading(
+        car.heading,
+        nextSample.heading,
+        car.speedMs,
+        car.kind === 'bus' ? 5.6 : 2.65,
+        clampedDt
+      );
     }
 
     if (despawnCarIds.size > 0) {
@@ -1688,13 +2786,19 @@ export class AiTrafficManager {
           this.cars.splice(i, 1);
         }
       }
+      assignHeroExoticCars(this.cars, HERO_EXOTIC_AI_LIMIT, HERO_EXOTIC_MIN_SEPARATION_METERS);
+      for (let i = 0; i < this.cars.length; i++) {
+        if (this.cars[i].isHeroExotic) {
+          this.cars[i].driverProfile = 'brisk';
+        }
+      }
     }
 
     // Refill despawned slots on valid off-camera entry lanes (up to 2 per step)
-    if (this.cars.length < this.targetCarCount && this.drivableLanes.length > 0) {
-      const kinds: AiCarKind[] = ['sedan', 'hatchback', 'sedan', 'van', 'bus', 'hatchback'];
+    if (this.cars.length < this.effectiveTargetCarCount && this.drivableLanes.length > 0) {
+      const kinds = this.spawnKindsScratch;
       let spawned = 0;
-      while (this.cars.length < this.targetCarCount && spawned < 2) {
+      while (this.cars.length < this.effectiveTargetCarCount && spawned < 2) {
         const seed = this.nextCarId * 23 + spawned * 13;
         const preferredKind = kinds[this.nextCarId % kinds.length];
         const entryLane = this.findOffCameraEntryLane(
@@ -1708,9 +2812,10 @@ export class AiTrafficManager {
         const kind = this.pickKindForLane(preferredKind, entryLane);
         const maxSpeedMs =
           entryLane.highway === 'primary' || entryLane.highway === 'secondary' ? 12.5 : 9.8;
-        const sample = sampleLane(entryLane, 2);
+        const sample = sampleLaneInto(entryLane, 2, this.laneSampleScratch);
+        const newCarId = this.nextCarId++;
         this.cars.push({
-          id: this.nextCarId++,
+          id: newCarId,
           roadId: entryLane.roadId,
           laneId: entryLane.laneId,
           kind,
@@ -1727,11 +2832,34 @@ export class AiTrafficManager {
           isEmergency: false,
           emergencyKind: null,
           sirenPhase: 0,
+          driverProfile: assignDriverProfile(newCarId, kind, false, false),
+          plannedNextLaneId: null,
+          postTurnBlinker: 'none',
+          postTurnBlinkerDistMeters: 0,
+          stuckTimerSec: 0,
+          deadlockBypassTimerSec: 0,
+          greenReactionTimerSec: 0,
+          bellYieldTimerSec: 0,
+          waitingRed: false,
+          antiGridlockHold: false,
+          yieldingPedestrian: false,
         });
         spawned++;
       }
-      assignSingleHeroExoticCar(this.cars);
+      assignHeroExoticCars(this.cars, HERO_EXOTIC_AI_LIMIT, HERO_EXOTIC_MIN_SEPARATION_METERS);
+      for (let i = 0; i < this.cars.length; i++) {
+        if (this.cars[i].isHeroExotic) {
+          this.cars[i].driverProfile = 'brisk';
+        }
+      }
     }
+
+    this.trafficStatsScratch.activeAI = this.cars.length;
+    this.trafficStatsScratch.targetAI = this.effectiveTargetCarCount;
+    this.trafficStatsScratch.densityMode = this.densityMode;
+    this.trafficStatsScratch.waitingRed = waitingRedCount;
+    this.trafficStatsScratch.antiGridlockHolds = antiGridlockHoldCount;
+    this.trafficStatsScratch.yieldingPedestrians = yieldingPedestrianCount;
   }
 
   private advanceNetworkTram(
