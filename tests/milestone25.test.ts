@@ -40,6 +40,10 @@ function makeMockActions(overrides: Partial<DevConsoleActions> = {}): DevConsole
     setWeather: vi.fn(),
     setTrafficEnabled: vi.fn(),
     clearNearbyTraffic: vi.fn(() => ({ clearedTrams: 1, clearedCars: 3 })),
+    spawnPorsche: vi.fn(() => ({ ok: true, message: 'Porsche přidáno.' })),
+    clearPorscheClones: vi.fn(() => 'Odstraněny debug klony Porsche.'),
+    releasePorsche: vi.fn(() => 'Porsche uvolněno zpět pod řízení AI provozu.'),
+    getPorscheStatusLines: () => ['Porsche (heroCar): načteno'],
     listEvents: () => ({
       seed: 4242,
       events: [

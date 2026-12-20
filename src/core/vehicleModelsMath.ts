@@ -258,38 +258,119 @@ export function shouldLoadHeroExoticVehicle(preset: 'low' | 'medium' | 'high'): 
   return preset !== 'low';
 }
 
+export const HERO_EXOTIC_AI_LIMIT = 2;
+export const HERO_EXOTIC_MIN_SEPARATION_METERS = 220;
+
 export interface HeroAssignableCar {
   id: number;
   kind: string;
   isEmergency?: boolean;
   isHeroExotic?: boolean;
+  x?: number;
+  z?: number;
+  roadId?: number;
+  laneId?: string;
+}
+
+function getCarPairDistance(a: HeroAssignableCar, b: HeroAssignableCar): number | null {
+  if (
+    typeof a.x !== 'number' ||
+    typeof a.z !== 'number' ||
+    typeof b.x !== 'number' ||
+    typeof b.z !== 'number'
+  ) {
+    return null;
+  }
+  return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
 /**
- * Enforces the strict invariant that at most 1 civilian AI car on the whole map
- * carries `isHeroExotic = true` (never an emergency vehicle or bus).
+ * Enforces that up to `maxCount` (default 2) civilian AI cars on the map carry
+ * `isHeroExotic = true` (never an emergency vehicle, van, or bus).
+ * Newly assigned hero cars prefer distinct roads/lanes and at least
+ * `minSeparationMeters` spacing from already assigned hero cars.
  */
-export function assignSingleHeroExoticCar(cars: HeroAssignableCar[]): number | null {
-  let existingId: number | null = null;
+export function assignHeroExoticCars(
+  cars: HeroAssignableCar[],
+  maxCount = HERO_EXOTIC_AI_LIMIT,
+  minSeparationMeters = HERO_EXOTIC_MIN_SEPARATION_METERS
+): number[] {
+  const limit = Math.max(0, Math.floor(maxCount));
+  const assigned: HeroAssignableCar[] = [];
+
   for (const car of cars) {
     const eligible = !car.isEmergency && (car.kind === 'sedan' || car.kind === 'hatchback');
     if (car.isHeroExotic) {
-      if (eligible && existingId === null) {
-        existingId = car.id;
+      if (eligible && assigned.length < limit) {
+        assigned.push(car);
       } else {
         car.isHeroExotic = false;
       }
     }
   }
-  if (existingId !== null) {
-    return existingId;
+
+  while (assigned.length < limit) {
+    let bestCandidate: HeroAssignableCar | null = null;
+    let bestScore = -Infinity;
+
+    for (const car of cars) {
+      if (car.isHeroExotic) continue;
+      if (car.isEmergency || (car.kind !== 'sedan' && car.kind !== 'hatchback')) continue;
+
+      if (assigned.length === 0) {
+        bestCandidate = car;
+        break;
+      }
+
+      let minDist = Infinity;
+      let hasCoords = false;
+      let sharesRoad = false;
+      let sharesLane = false;
+
+      for (const existing of assigned) {
+        if (car.roadId !== undefined && existing.roadId !== undefined && car.roadId === existing.roadId) {
+          sharesRoad = true;
+        }
+        if (car.laneId !== undefined && existing.laneId !== undefined && car.laneId === existing.laneId) {
+          sharesLane = true;
+        }
+        const d = getCarPairDistance(car, existing);
+        if (d !== null) {
+          hasCoords = true;
+          if (d < minDist) minDist = d;
+        }
+      }
+
+      let score = 0;
+      if (hasCoords) {
+        if (minDist >= minSeparationMeters) {
+          score += 10000 + Math.min(minDist, 2000);
+        } else {
+          score += minDist;
+        }
+      } else {
+        score += 5000;
+      }
+      if (!sharesRoad) score += 2000;
+      if (!sharesLane) score += 500;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestCandidate = car;
+      }
+    }
+
+    if (!bestCandidate) break;
+    bestCandidate.isHeroExotic = true;
+    assigned.push(bestCandidate);
   }
 
-  for (const car of cars) {
-    if (!car.isEmergency && (car.kind === 'sedan' || car.kind === 'hatchback')) {
-      car.isHeroExotic = true;
-      return car.id;
-    }
-  }
-  return null;
+  return assigned.map((c) => c.id);
+}
+
+/**
+ * Backward-compatible single-hero wrapper around `assignHeroExoticCars`.
+ */
+export function assignSingleHeroExoticCar(cars: HeroAssignableCar[]): number | null {
+  return assignHeroExoticCars(cars, 1, 0)[0] ?? null;
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AI_VEHICLE_SPECS } from '../core/aiTraffic.ts';
 import {
   CUSTOM_PACK_FORWARD_AXIS,
@@ -44,6 +45,7 @@ export interface HeroVehicleAsset {
   readonly length: number;
   readonly lampY: number;
   readonly roofY: number;
+  readonly rawMeshCount: number;
   readonly meshCount: number;
   readonly materialCount: number;
   readonly triangleCount: number;
@@ -587,10 +589,388 @@ export async function initVehicleModels(): Promise<VehicleModelLibrary | null> {
   return inflightPromise;
 }
 
+function texKey(tex: THREE.Texture | null | undefined): string {
+  if (!tex) return '';
+  return [
+    tex.uuid,
+    tex.offset.x.toFixed(4),
+    tex.offset.y.toFixed(4),
+    tex.repeat.x.toFixed(4),
+    tex.repeat.y.toFixed(4),
+    tex.rotation.toFixed(4),
+    tex.wrapS,
+    tex.wrapT,
+    tex.channel,
+    tex.colorSpace,
+  ].join(':');
+}
+
+function buildMaterialDedupKey(mat: THREE.Material): string {
+  const std = mat as THREE.MeshStandardMaterial;
+  const phys = mat as THREE.MeshPhysicalMaterial;
+  const parts: (string | number | boolean)[] = [
+    mat.type,
+    mat.side,
+    mat.transparent,
+    mat.opacity.toFixed(4),
+    mat.alphaTest.toFixed(4),
+    mat.depthWrite,
+    mat.depthTest,
+    mat.vertexColors,
+    mat.blending,
+    mat.premultipliedAlpha,
+  ];
+
+  if (std.color) parts.push(std.color.getHexString());
+  if (typeof std.roughness === 'number') parts.push(std.roughness.toFixed(4));
+  if (typeof std.metalness === 'number') parts.push(std.metalness.toFixed(4));
+  if (std.emissive) parts.push(std.emissive.getHexString());
+  if (typeof std.emissiveIntensity === 'number') parts.push(std.emissiveIntensity.toFixed(4));
+  if (typeof std.envMapIntensity === 'number') parts.push(std.envMapIntensity.toFixed(4));
+  if (std.normalScale) parts.push(`${std.normalScale.x.toFixed(3)},${std.normalScale.y.toFixed(3)}`);
+  if (typeof std.aoMapIntensity === 'number') parts.push(std.aoMapIntensity.toFixed(4));
+  if (typeof std.flatShading === 'boolean') parts.push(std.flatShading);
+
+  if (typeof phys.clearcoat === 'number') parts.push(phys.clearcoat.toFixed(4));
+  if (typeof phys.clearcoatRoughness === 'number') parts.push(phys.clearcoatRoughness.toFixed(4));
+  if (typeof phys.ior === 'number') parts.push(phys.ior.toFixed(4));
+  if (typeof phys.specularIntensity === 'number') parts.push(phys.specularIntensity.toFixed(4));
+  if (phys.specularColor) parts.push(phys.specularColor.getHexString());
+  if (typeof phys.sheen === 'number') parts.push(phys.sheen.toFixed(4));
+  if (typeof phys.transmission === 'number') parts.push(phys.transmission.toFixed(4));
+
+  parts.push(
+    texKey(std.map),
+    texKey(std.normalMap),
+    texKey(std.roughnessMap),
+    texKey(std.metalnessMap),
+    texKey(std.emissiveMap),
+    texKey(std.aoMap),
+    texKey(std.alphaMap),
+    texKey(phys.clearcoatMap),
+    texKey(phys.clearcoatRoughnessMap),
+    texKey(phys.clearcoatNormalMap),
+    texKey(phys.specularIntensityMap),
+    texKey(phys.specularColorMap)
+  );
+
+  return parts.join('|');
+}
+
+function materialUsesAnyTexture(mat: THREE.Material): boolean {
+  const std = mat as THREE.MeshStandardMaterial;
+  const phys = mat as THREE.MeshPhysicalMaterial;
+  return Boolean(
+    std.map ||
+      std.normalMap ||
+      std.roughnessMap ||
+      std.metalnessMap ||
+      std.emissiveMap ||
+      std.aoMap ||
+      std.alphaMap ||
+      phys.clearcoatMap ||
+      phys.clearcoatRoughnessMap ||
+      phys.clearcoatNormalMap ||
+      phys.specularIntensityMap ||
+      phys.specularColorMap
+  );
+}
+
+function toFloat32Attribute(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.Float32BufferAttribute {
+  const itemSize = attr.itemSize;
+  const count = attr.count;
+  const out = new Float32Array(count * itemSize);
+  for (let i = 0; i < count; i++) {
+    const base = i * itemSize;
+    out[base] = attr.getX(i);
+    if (itemSize >= 2) out[base + 1] = attr.getY(i);
+    if (itemSize >= 3) out[base + 2] = attr.getZ(i);
+    if (itemSize >= 4) out[base + 3] = attr.getW(i);
+  }
+  return new THREE.Float32BufferAttribute(out, itemSize, false);
+}
+
+function flipGeometryWinding(geom: THREE.BufferGeometry): void {
+  if (geom.index) {
+    const arr = geom.index.array as Uint16Array | Uint32Array;
+    for (let i = 0; i + 2 < arr.length; i += 3) {
+      const tmp = arr[i + 1];
+      arr[i + 1] = arr[i + 2];
+      arr[i + 2] = tmp;
+    }
+    geom.index.needsUpdate = true;
+    return;
+  }
+  for (const attrName of Object.keys(geom.attributes)) {
+    const attr = geom.getAttribute(attrName) as THREE.BufferAttribute;
+    if (!attr || attr.itemSize < 1) continue;
+    const itemSize = attr.itemSize;
+    const arr = attr.array as Float32Array;
+    for (let v = 0; v + 2 < attr.count; v += 3) {
+      const b1 = (v + 1) * itemSize;
+      const b2 = (v + 2) * itemSize;
+      for (let k = 0; k < itemSize; k++) {
+        const tmp = arr[b1 + k];
+        arr[b1 + k] = arr[b2 + k];
+        arr[b2 + k] = tmp;
+      }
+    }
+    attr.needsUpdate = true;
+  }
+}
+
+function countGeometryTriangles(geom: THREE.BufferGeometry): number {
+  const index = geom.index;
+  if (index) return Math.floor(index.count / 3);
+  const pos = geom.getAttribute('position');
+  return pos ? Math.floor(pos.count / 3) : 0;
+}
+
+/**
+ * Optimizes a normalized static vehicle prototype by baking local transforms into
+ * geometries and merging meshes sharing identical materials into single Draw Calls.
+ * Falls back safely to individual baked meshes if a group fails to merge.
+ */
+export function optimizeStaticModelByMaterial(normalizedWrapper: THREE.Group): {
+  group: THREE.Group;
+  rawMeshCount: number;
+  meshCount: number;
+  materialCount: number;
+  triangleCount: number;
+} {
+  normalizedWrapper.updateMatrixWorld(true);
+  const invRoot = normalizedWrapper.matrixWorld.clone().invert();
+
+  const outGroup = new THREE.Group();
+  outGroup.name = normalizedWrapper.name;
+  outGroup.userData = { ...normalizedWrapper.userData };
+  outGroup.visible = false;
+
+  interface MeshEntry {
+    mesh: THREE.Mesh;
+    localMatrix: THREE.Matrix4;
+  }
+  interface MaterialGroup {
+    material: THREE.Material;
+    entries: MeshEntry[];
+  }
+
+  const groupsByKey = new Map<string, MaterialGroup>();
+  const fallbackMultiMat: MeshEntry[] = [];
+  let rawMeshCount = 0;
+
+  normalizedWrapper.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) {
+      return;
+    }
+    rawMeshCount++;
+
+    const localMatrix = invRoot.clone().multiply(mesh.matrixWorld);
+    if (Array.isArray(mesh.material)) {
+      fallbackMultiMat.push({ mesh, localMatrix });
+      return;
+    }
+    const mat = mesh.material;
+    if (!mat) return;
+
+    const std = mat as THREE.MeshStandardMaterial;
+    if ('envMapIntensity' in std && typeof std.envMapIntensity === 'number') {
+      std.envMapIntensity = Math.max(std.envMapIntensity, 1.15);
+    }
+
+    const key = buildMaterialDedupKey(mat);
+    let grp = groupsByKey.get(key);
+    if (!grp) {
+      grp = { material: mat, entries: [] };
+      groupsByKey.set(key, grp);
+    }
+    grp.entries.push({ mesh, localMatrix });
+  });
+
+  const seenMatUuids = new Set<string>();
+  const originalsToDispose = new Set<THREE.BufferGeometry>();
+  let meshCount = 0;
+  let triangleCount = 0;
+
+  const finalizeMesh = (mesh: THREE.Mesh, geom: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[]) => {
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    geom.userData.sharedGeometry = true;
+    geom.computeBoundingBox();
+    geom.computeBoundingSphere();
+    meshCount++;
+    triangleCount += countGeometryTriangles(geom);
+    const mats = Array.isArray(mat) ? mat : [mat];
+    for (const m of mats) {
+      if (m) seenMatUuids.add(m.uuid);
+    }
+    outGroup.add(mesh);
+  };
+
+  for (const grp of groupsByKey.values()) {
+    const { material, entries } = grp;
+    const std = material as THREE.MeshStandardMaterial;
+    const needsUv = materialUsesAnyTexture(material);
+    const needsUv1 = Boolean(std.aoMap || std.lightMap);
+    const needsColor = Boolean(material.vertexColors);
+
+    if (entries.length === 1) {
+      const { mesh, localMatrix } = entries[0];
+      const geom = mesh.geometry.clone();
+      geom.applyMatrix4(localMatrix);
+      if (localMatrix.determinant() < 0) {
+        flipGeometryWinding(geom);
+        geom.computeVertexNormals();
+      } else if (!geom.getAttribute('normal')) {
+        geom.computeVertexNormals();
+      }
+      originalsToDispose.add(mesh.geometry);
+      finalizeMesh(new THREE.Mesh(geom, material), geom, material);
+      continue;
+    }
+
+    const hasUvEverywhere = entries.every((e) => Boolean(e.mesh.geometry.getAttribute('uv')));
+    const keepUv = needsUv || hasUvEverywhere;
+    const keepUv1 = needsUv1 && entries.every((e) => Boolean(e.mesh.geometry.getAttribute('uv1')));
+    const keepColor = needsColor && entries.every((e) => Boolean(e.mesh.geometry.getAttribute('color')));
+    const allIndexed = entries.every((e) => Boolean(e.mesh.geometry.index));
+
+    const bakedGeoms: THREE.BufferGeometry[] = [];
+    let prepOk = true;
+    try {
+      for (const { mesh, localMatrix } of entries) {
+        const src = mesh.geometry;
+        let g = src.clone();
+        if (!allIndexed && g.index) {
+          const nonIdx = g.toNonIndexed();
+          g.dispose();
+          g = nonIdx;
+        }
+
+        const posAttr = g.getAttribute('position');
+        if (!posAttr) {
+          g.dispose();
+          prepOk = false;
+          break;
+        }
+
+        const clean = new THREE.BufferGeometry();
+        clean.setAttribute('position', toFloat32Attribute(posAttr));
+
+        const normAttr = g.getAttribute('normal');
+        if (normAttr) {
+          clean.setAttribute('normal', toFloat32Attribute(normAttr));
+        }
+
+        if (keepUv) {
+          const uvAttr = g.getAttribute('uv');
+          if (uvAttr) {
+            clean.setAttribute('uv', toFloat32Attribute(uvAttr));
+          } else {
+            clean.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(posAttr.count * 2), 2));
+          }
+        }
+        if (keepUv1) {
+          const uv1Attr = g.getAttribute('uv1');
+          if (uv1Attr) {
+            clean.setAttribute('uv1', toFloat32Attribute(uv1Attr));
+          }
+        }
+        if (keepColor) {
+          const colAttr = g.getAttribute('color');
+          if (colAttr) {
+            clean.setAttribute('color', toFloat32Attribute(colAttr));
+          }
+        }
+
+        if (allIndexed && g.index) {
+          const idxArr = g.index.array;
+          clean.setIndex(
+            new THREE.BufferAttribute(
+              idxArr instanceof Uint32Array ? idxArr.slice() : Uint32Array.from(idxArr),
+              1
+            )
+          );
+        }
+
+        g.dispose();
+        clean.applyMatrix4(localMatrix);
+        if (localMatrix.determinant() < 0) {
+          flipGeometryWinding(clean);
+          clean.computeVertexNormals();
+        } else if (!clean.getAttribute('normal')) {
+          clean.computeVertexNormals();
+        }
+        bakedGeoms.push(clean);
+      }
+
+      if (prepOk && bakedGeoms.length > 0) {
+        const merged = mergeGeometries(bakedGeoms, false);
+        if (merged) {
+          for (const bg of bakedGeoms) bg.dispose();
+          for (const e of entries) originalsToDispose.add(e.mesh.geometry);
+          finalizeMesh(new THREE.Mesh(merged, material), merged, material);
+          continue;
+        }
+      }
+    } catch {
+      // Fallback handled below
+    }
+
+    // Safe fallback: preserve original meshes with baked transforms
+    for (const bg of bakedGeoms) bg.dispose();
+    for (const { mesh, localMatrix } of entries) {
+      const geom = mesh.geometry.clone();
+      geom.applyMatrix4(localMatrix);
+      if (localMatrix.determinant() < 0) {
+        flipGeometryWinding(geom);
+        geom.computeVertexNormals();
+      }
+      originalsToDispose.add(mesh.geometry);
+      finalizeMesh(new THREE.Mesh(geom, material), geom, material);
+    }
+  }
+
+  // Safe fallback for multi-material meshes
+  for (const { mesh, localMatrix } of fallbackMultiMat) {
+    const mats = mesh.material as THREE.Material[];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std && 'envMapIntensity' in std && typeof std.envMapIntensity === 'number') {
+        std.envMapIntensity = Math.max(std.envMapIntensity, 1.15);
+      }
+    }
+    const geom = mesh.geometry.clone();
+    geom.applyMatrix4(localMatrix);
+    if (localMatrix.determinant() < 0) {
+      flipGeometryWinding(geom);
+      geom.computeVertexNormals();
+    }
+    originalsToDispose.add(mesh.geometry);
+    finalizeMesh(new THREE.Mesh(geom, mats), geom, mats);
+  }
+
+  for (const orig of originalsToDispose) {
+    orig.dispose();
+  }
+
+  return {
+    group: outGroup,
+    rawMeshCount,
+    meshCount,
+    materialCount: seenMatUuids.size,
+    triangleCount,
+  };
+}
+
 /**
  * Loads the unique high-poly hero vehicle (`porsche_911_gt3_rs_weissach.glb`)
  * strictly outside the InstancedMesh pool. Caller must skip on Low preset.
- * All raw high-poly meshes have `castShadow = false` to protect RTX 3050 shadow map budget.
+ * Static meshes sharing identical materials are merged into single Draw Calls
+ * while preserving exact PBR materials, textures, scale, and +Z / y=0 alignment.
+ * All meshes have `castShadow = false` to protect RTX 3050 shadow map budget.
  */
 export async function initHeroVehicleModel(): Promise<HeroVehicleAsset | null> {
   if (cachedHero) return cachedHero;
@@ -625,49 +1005,19 @@ export async function initHeroVehicleModel(): Promise<HeroVehicleAsset | null> {
       modelRoot.position.set(norm.offsetX, norm.offsetY, norm.offsetZ);
       wrapper.add(modelRoot);
 
-      let meshCount = 0;
-      let triangleCount = 0;
-      const seenMaterials = new Set<string>();
-
-      modelRoot.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.geometry) return;
-        meshCount++;
-
-        // Critical RTX 3050 protection: never draw ~825k tris into the shadow map!
-        mesh.castShadow = false;
-        mesh.receiveShadow = true;
-        mesh.geometry.userData.sharedGeometry = true;
-
-        const index = mesh.geometry.index;
-        const pos = mesh.geometry.getAttribute('position');
-        if (index) {
-          triangleCount += Math.floor(index.count / 3);
-        } else if (pos) {
-          triangleCount += Math.floor(pos.count / 3);
-        }
-
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const mat of mats) {
-          if (!mat) continue;
-          seenMaterials.add(mat.uuid);
-          const std = mat as THREE.MeshStandardMaterial;
-          if ('envMapIntensity' in std && typeof std.envMapIntensity === 'number') {
-            std.envMapIntensity = Math.max(std.envMapIntensity, 1.15);
-          }
-        }
-      });
+      const optimized = optimizeStaticModelByMaterial(wrapper);
 
       cachedHero = {
-        group: wrapper,
+        group: optimized.group,
         width: norm.width,
         height: norm.height,
         length: norm.length,
         lampY: Math.max(0.42, Math.min(0.75, norm.height * 0.44)),
         roofY: norm.height + 0.04,
-        meshCount,
-        materialCount: seenMaterials.size,
-        triangleCount,
+        rawMeshCount: optimized.rawMeshCount,
+        meshCount: optimized.meshCount,
+        materialCount: optimized.materialCount,
+        triangleCount: optimized.triangleCount,
         fileSizeMb: HERO_EXOTIC_FILE_SIZE_MB,
       };
       return cachedHero;

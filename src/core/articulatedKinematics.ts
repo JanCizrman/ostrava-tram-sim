@@ -39,12 +39,25 @@ export function sectionCentreSpacing(g: ArticulatedTramGeometry = TANGO_NF2_GEOM
   return g.sectionLength + g.jointGap;
 }
 
+const DEFAULT_BOGIE_OFFSETS: readonly number[] = (() => {
+  const c = sectionCentreSpacing(TANGO_NF2_GEOMETRY) / 2;
+  return [
+    c + TANGO_NF2_GEOMETRY.bogieHalfSpacing,
+    c - TANGO_NF2_GEOMETRY.bogieHalfSpacing,
+    -c + TANGO_NF2_GEOMETRY.bogieHalfSpacing,
+    -c - TANGO_NF2_GEOMETRY.bogieHalfSpacing,
+  ];
+})();
+
 /**
  * Bogie offsets measured from the joint (articulation) point along the path, front to rear:
  * [front bogie car 1, rear bogie car 1, front bogie car 2, rear bogie car 2].
  * They are equal to `head - k * wheelbase` where head is the leading bogie.
  */
 export function bogieOffsetsFromJoint(g: ArticulatedTramGeometry = TANGO_NF2_GEOMETRY): readonly number[] {
+  if (g === TANGO_NF2_GEOMETRY) {
+    return DEFAULT_BOGIE_OFFSETS;
+  }
   const c = sectionCentreSpacing(g) / 2;
   return [c + g.bogieHalfSpacing, c - g.bogieHalfSpacing, -c + g.bogieHalfSpacing, -c - g.bogieHalfSpacing];
 }
@@ -92,8 +105,10 @@ export function solveArticulatedPose(
   prev: ArticulatedPose | null,
   g: ArticulatedTramGeometry = TANGO_NF2_GEOMETRY
 ): ArticulatedPose {
-  const c1: Vec2 = { x: (bogies.front1.x + bogies.rear1.x) / 2, z: (bogies.front1.z + bogies.rear1.z) / 2 };
-  let c2: Vec2 = { x: (bogies.front2.x + bogies.rear2.x) / 2, z: (bogies.front2.z + bogies.rear2.z) / 2 };
+  const c1x = (bogies.front1.x + bogies.rear1.x) / 2;
+  const c1z = (bogies.front1.z + bogies.rear1.z) / 2;
+  let c2x = (bogies.front2.x + bogies.rear2.x) / 2;
+  let c2z = (bogies.front2.z + bogies.rear2.z) / 2;
 
   let yaw1 = headingOf(bogies.rear1, bogies.front1, prev?.frontSection.heading ?? 0);
   let yaw2 = headingOf(bogies.rear2, bogies.front2, prev?.rearSection.heading ?? yaw1);
@@ -101,8 +116,8 @@ export function solveArticulatedPose(
   if (prev) {
     yaw1 = unwrapAngle(prev.frontSection.heading, yaw1);
     yaw2 = unwrapAngle(prev.rearSection.heading, yaw2);
-    const moved1 = Math.hypot(c1.x - prev.frontSection.x, c1.z - prev.frontSection.z);
-    const moved2 = Math.hypot(c2.x - prev.rearSection.x, c2.z - prev.rearSection.z);
+    const moved1 = Math.hypot(c1x - prev.frontSection.x, c1z - prev.frontSection.z);
+    const moved2 = Math.hypot(c2x - prev.rearSection.x, c2z - prev.rearSection.z);
     if (moved1 < GUARD_RESET_DISTANCE_M && moved2 < GUARD_RESET_DISTANCE_M) {
       const lim1 = moved1 / g.minGuardRadius + GUARD_SLACK_RAD;
       const lim2 = moved2 / g.minGuardRadius + GUARD_SLACK_RAD;
@@ -115,27 +130,30 @@ export function solveArticulatedPose(
 
   const half = g.sectionLength / 2;
   const gapHalf = g.jointGap / 2;
-  const dir1: Vec2 = { x: Math.sin(yaw1), z: Math.cos(yaw1) };
+  const dir1x = Math.sin(yaw1);
+  const dir1z = Math.cos(yaw1);
 
   // Hard articulation limit
   const art = wrapAngle(yaw1 - yaw2);
   if (Math.abs(art) > g.maxArticulationRad) {
     yaw2 = yaw1 - Math.sign(art) * g.maxArticulationRad;
-    const hinge: Vec2 = { x: c1.x - dir1.x * (half + gapHalf), z: c1.z - dir1.z * (half + gapHalf) };
-    c2 = {
-      x: hinge.x - Math.sin(yaw2) * (half + gapHalf),
-      z: hinge.z - Math.cos(yaw2) * (half + gapHalf),
-    };
+    const hingeX = c1x - dir1x * (half + gapHalf);
+    const hingeZ = c1z - dir1z * (half + gapHalf);
+    c2x = hingeX - Math.sin(yaw2) * (half + gapHalf);
+    c2z = hingeZ - Math.cos(yaw2) * (half + gapHalf);
   }
-  const dir2: Vec2 = { x: Math.sin(yaw2), z: Math.cos(yaw2) };
+  const dir2x = Math.sin(yaw2);
+  const dir2z = Math.cos(yaw2);
 
   // Bellows between rear face of car 1 and front face of car 2
-  const rearFace1: Vec2 = { x: c1.x - dir1.x * half, z: c1.z - dir1.z * half };
-  const frontFace2: Vec2 = { x: c2.x + dir2.x * half, z: c2.z + dir2.z * half };
+  const rearFace1x = c1x - dir1x * half;
+  const rearFace1z = c1z - dir1z * half;
+  const frontFace2x = c2x + dir2x * half;
+  const frontFace2z = c2z + dir2z * half;
   const meanYaw = yaw1 - wrapAngle(yaw1 - yaw2) / 2;
   let jointYaw = meanYaw;
-  const fx = rearFace1.x - frontFace2.x;
-  const fz = rearFace1.z - frontFace2.z;
+  const fx = rearFace1x - frontFace2x;
+  const fz = rearFace1z - frontFace2z;
   if (Math.hypot(fx, fz) > 0.3) {
     const link = Math.atan2(fx, fz);
     if (Math.abs(wrapAngle(link - meanYaw)) < g.maxArticulationRad) {
@@ -143,19 +161,19 @@ export function solveArticulatedPose(
     }
   }
 
-  const frontSection: Pose2D = { x: c1.x, z: c1.z, heading: yaw1 };
-  const rearSection: Pose2D = { x: c2.x, z: c2.z, heading: yaw2 };
+  const frontSection: Pose2D = { x: c1x, z: c1z, heading: yaw1 };
+  const rearSection: Pose2D = { x: c2x, z: c2z, heading: yaw2 };
   return {
     frontSection,
     rearSection,
     joint: {
-      x: (rearFace1.x + frontFace2.x) / 2,
-      z: (rearFace1.z + frontFace2.z) / 2,
+      x: (rearFace1x + frontFace2x) / 2,
+      z: (rearFace1z + frontFace2z) / 2,
       heading: jointYaw,
     },
     cabEye: {
-      x: c1.x + dir1.x * g.cabEyeAheadOfCentre,
-      z: c1.z + dir1.z * g.cabEyeAheadOfCentre,
+      x: c1x + dir1x * g.cabEyeAheadOfCentre,
+      z: c1z + dir1z * g.cabEyeAheadOfCentre,
       heading: yaw1,
     },
   };

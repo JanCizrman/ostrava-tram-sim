@@ -11,6 +11,9 @@ export type DevConsoleQuickAction =
   | 'toggle_fast150'
   | 'toggle_day_night'
   | 'toggle_traffic'
+  | 'porsche_add_1'
+  | 'porsche_add_5'
+  | 'porsche_clear'
   | 'reset';
 
 export interface DevConsoleOverlayCallbacks {
@@ -30,6 +33,9 @@ const QUICK_CHIPS: readonly { id: DevConsoleQuickAction; label: string }[] = [
   { id: 'toggle_fast150', label: '200 / -150 km/h + Boost' },
   { id: 'toggle_day_night', label: 'Den / Noc' },
   { id: 'toggle_traffic', label: 'Provoz ON/OFF' },
+  { id: 'porsche_add_1', label: 'Porsche +1' },
+  { id: 'porsche_add_5', label: 'Porsche +5' },
+  { id: 'porsche_clear', label: 'Smazat Porsche' },
   { id: 'reset', label: 'Reset' },
 ];
 

@@ -55,7 +55,7 @@ export class OnFootHud {
       </div>
 
       <!-- Controls reminder -->
-      <div data-role="of-mode-hint" style="position:fixed;left:20px;top:16px;padding:6px 12px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(148,163,184,0.3);font-size:0.74rem;font-weight:600;color:#cbd5e1;">
+      <div data-role="of-mode-hint" style="position:fixed;bottom:58px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:6px 12px;border-radius:10px;background:rgba(15,23,42,0.82);border:1px solid rgba(148,163,184,0.3);font-size:0.74rem;font-weight:600;color:#cbd5e1;">
         Pěší režim • <b>WASD</b> pohyb • <b>Shift</b> běh • <b>Myš</b> rozhlížení • <b>C</b> kamera • <b>F</b> interakce / kabina
       </div>
     `;

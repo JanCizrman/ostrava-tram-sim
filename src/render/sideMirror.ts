@@ -28,6 +28,10 @@ export class SideMirrorRenderer {
   private hasRenderedFrame = false;
   private disposed = false;
 
+  private readonly prevViewportScratch = new THREE.Vector4();
+  private readonly prevScissorScratch = new THREE.Vector4();
+  private readonly prevVisScratch: { obj: THREE.Object3D; visible: boolean }[] = [];
+
   constructor(container: HTMLElement) {
     this.camera = new THREE.PerspectiveCamera(56, SIDE_MIRROR_WIDTH / SIDE_MIRROR_HEIGHT, 0.25, 110);
     this.renderTarget = new THREE.WebGLRenderTarget(SIDE_MIRROR_WIDTH, SIDE_MIRROR_HEIGHT, {
@@ -162,10 +166,12 @@ export class SideMirrorRenderer {
     const prevTarget = renderer.getRenderTarget();
     const prevShadowEnabled = renderer.shadowMap.enabled;
     const prevAutoClear = renderer.autoClear;
-    const prevVisibility: { obj: THREE.Object3D; visible: boolean }[] = [];
+    const prevVisibility = this.prevVisScratch;
+    prevVisibility.length = 0;
 
     if (excludedObjects) {
-      for (const obj of excludedObjects) {
+      for (let i = 0; i < excludedObjects.length; i++) {
+        const obj = excludedObjects[i];
         prevVisibility.push({ obj, visible: obj.visible });
         obj.visible = false;
       }
@@ -180,9 +186,11 @@ export class SideMirrorRenderer {
       this.lastRenderMs = nowMs;
       this.hasRenderedFrame = true;
     } finally {
-      for (const entry of prevVisibility) {
+      for (let i = 0; i < prevVisibility.length; i++) {
+        const entry = prevVisibility[i];
         entry.obj.visible = entry.visible;
       }
+      prevVisibility.length = 0;
       renderer.setRenderTarget(prevTarget);
       renderer.shadowMap.enabled = prevShadowEnabled;
       renderer.autoClear = prevAutoClear;
@@ -208,8 +216,8 @@ export class SideMirrorRenderer {
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
     const prevScissorTest = renderer.getScissorTest();
-    const prevViewport = new THREE.Vector4();
-    const prevScissor = new THREE.Vector4();
+    const prevViewport = this.prevViewportScratch;
+    const prevScissor = this.prevScissorScratch;
     renderer.getViewport(prevViewport);
     renderer.getScissor(prevScissor);
 

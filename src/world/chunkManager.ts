@@ -295,7 +295,23 @@ export class WorldChunkManager {
     return this.getLoadedChunks();
   }
 
-  async updatePosition(x: number, z: number): Promise<void> {
+  hasLoadedChunk(key: string): boolean {
+    return this.loadedChunks.has(key);
+  }
+
+  getLoadedChunk(key: string): OsmChunk | undefined {
+    return this.loadedChunks.get(key);
+  }
+
+  getChunkSizeMeters(): number {
+    return this.manifest?.chunkSizeMeters ?? 512;
+  }
+
+  async updatePosition(
+    x: number,
+    z: number,
+    options?: { awaitCenterOnly?: boolean }
+  ): Promise<void> {
     const manifest = this.getManifest();
     const { cx, cz } = worldToChunkCoords(x, z, manifest.chunkSizeMeters);
     const centerKey = getChunkKey(cx, cz);
@@ -321,7 +337,23 @@ export class WorldChunkManager {
       this.callbacks.onChunkUnloaded?.(key);
     }
 
-    await Promise.all(diff.toLoad.map((key) => this.loadChunkByKey(key)));
+    const loadPromises = diff.toLoad.map((key) => this.loadChunkByKey(key));
+    if (options?.awaitCenterOnly) {
+      const centerIndex = diff.toLoad.indexOf(centerKey);
+      if (centerIndex >= 0) {
+        await loadPromises[centerIndex];
+      } else {
+        const pendingCenter = this.inflight.get(centerKey);
+        if (pendingCenter) {
+          await pendingCenter;
+        }
+      }
+      // Keep surrounding loads detached so they stream in asynchronously
+      void Promise.allSettled(loadPromises);
+      return;
+    }
+
+    await Promise.all(loadPromises);
   }
 
   private async loadChunkByKey(key: string): Promise<OsmChunk | null> {
@@ -346,6 +378,23 @@ export class WorldChunkManager {
           throw new Error(`HTTP ${res.status} loading ${relFile}`);
         }
         const chunk = (await res.json()) as OsmChunk;
+
+        // Race-condition guard: if player sped away or teleported while JSON was in flight,
+        // discard stale chunk instead of polluting loadedChunks or scheduling a dead build.
+        if (this.lastCenterKey) {
+          const [centerCxStr, centerCzStr] = this.lastCenterKey.split('_');
+          const centerCx = Number(centerCxStr);
+          const centerCz = Number(centerCzStr);
+          if (
+            Number.isFinite(centerCx) &&
+            Number.isFinite(centerCz) &&
+            (Math.abs(chunk.cx - centerCx) > this.unloadRadius ||
+              Math.abs(chunk.cz - centerCz) > this.unloadRadius)
+          ) {
+            return null;
+          }
+        }
+
         this.loadedChunks.set(key, chunk);
         this.callbacks.onChunkLoaded?.(key, chunk);
         return chunk;

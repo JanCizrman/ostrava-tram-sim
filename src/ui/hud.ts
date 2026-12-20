@@ -15,6 +15,7 @@ import {
   type AtmosphereId,
   type DispatchRadioState,
   type DoorPhase,
+  type FrameProfilerSnapshot,
   type GraphicsPresetId,
   type HeadlightMode,
   type KeyBindingMap,
@@ -81,6 +82,7 @@ export interface HudSnapshot {
   readonly fps: number;
   readonly drawCalls: number;
   readonly triangles: number;
+  readonly frameProfiler?: FrameProfilerSnapshot;
   readonly headlightMode: HeadlightMode;
   readonly minimapVisible: boolean;
   readonly tramDisplayName?: string;
@@ -1049,6 +1051,7 @@ export class TramHud {
   private readonly scheduleToggleBtn: HTMLButtonElement;
   private lastScheduleSignature = '';
   private devOverlayVisible = false;
+  private lastDevOverlayUpdateMs = -Infinity;
   private cleanCabMode = false;
   private cleanCabToastTimer: ReturnType<typeof setTimeout> | null = null;
   private touchMode = false;
@@ -1550,6 +1553,9 @@ export class TramHud {
     this.devOverlayVisible = !this.devOverlayVisible;
     this.devOverlayEl.style.display = this.devOverlayVisible ? 'block' : 'none';
     this.f3ToggleBtn.classList.toggle('is-active', this.devOverlayVisible);
+    if (this.devOverlayVisible) {
+      this.lastDevOverlayUpdateMs = -Infinity;
+    }
     return this.devOverlayVisible;
   }
 
@@ -1686,21 +1692,34 @@ export class TramHud {
       btn.classList.toggle('is-active', gid === snapshot.graphicsPreset);
     }
 
-    // F3 dev overlay
+    // F3 dev overlay (throttled to ~10 Hz to avoid per-frame DOM relayout)
     if (this.devOverlayVisible) {
-      const trisK = (snapshot.triangles / 1000).toFixed(1);
-      const g = getGraphicsPreset(snapshot.graphicsPreset);
-      const dcBudget = g.id === 'low' ? 260 : g.id === 'medium' ? 400 : 550;
-      const dcColor = snapshot.drawCalls <= dcBudget ? 'OK' : 'HIGH';
-      const shadowTag = g.shadowsEnabled ? `${g.shadowMapSize}px PCF` : 'stíny VYP';
-      const bloomTag = g.bloomEnabled ? 'Bloom' : 'přímý';
-      this.devOverlayEl.textContent =
-        `FPS:        ${Math.round(snapshot.fps)}\n` +
-        `Draw Calls: ${snapshot.drawCalls} / ${dcBudget} (${dcColor})\n` +
-        `Triangles:  ${trisK}k\n` +
-        `Profil:     ${g.label} [${shadowTag}, ${bloomTag}, ${g.maxAnisotropy}x]\n` +
-        `Počasí:     ${ATMOSPHERE_PRESETS[snapshot.atmosphere].label}\n` +
-        `Chunky:     ${snapshot.loadedChunks} (LOD ${g.chunkVisibilityDistance}m)`;
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (nowMs - this.lastDevOverlayUpdateMs >= 100) {
+        this.lastDevOverlayUpdateMs = nowMs;
+        const trisK = (snapshot.triangles / 1000).toFixed(1);
+        const g = getGraphicsPreset(snapshot.graphicsPreset);
+        const dcBudget = g.id === 'low' ? 260 : g.id === 'medium' ? 400 : 550;
+        const dcColor = snapshot.drawCalls <= dcBudget ? 'OK' : 'HIGH';
+        const shadowTag = g.shadowsEnabled ? `${g.shadowMapSize}px PCF` : 'stíny VYP';
+        const bloomTag = g.bloomEnabled ? 'Bloom' : 'přímý';
+        const fp = snapshot.frameProfiler;
+        const profilerBlock = fp
+          ? `FPS:        ${Math.round(fp.fps)} (${fp.avgFrameMs.toFixed(1)} ms avg)\n` +
+            `Max (3s):   ${fp.maxFrameMs3s.toFixed(1)} ms | P95: ${fp.p95FrameMs3s.toFixed(1)} ms\n` +
+            `Hitches:    ${fp.hitches10s} (>33ms / 10s)\n` +
+            `CPU (ms):   build ${fp.chunkBuildMs.toFixed(2)} (pk ${fp.peakChunkBuildMs.toFixed(2)}) | disp ${fp.chunkDisposeMs.toFixed(2)} (pk ${fp.peakChunkDisposeMs.toFixed(2)})\n` +
+            `            ai ${fp.aiMs.toFixed(2)} | render ${fp.renderMs.toFixed(2)}\n` +
+            `ChunkQueue: build ${fp.chunkQueue.build} / dispose ${fp.chunkQueue.dispose}\n`
+          : `FPS:        ${Math.round(snapshot.fps)}\n`;
+        this.devOverlayEl.textContent =
+          profilerBlock +
+          `Draw Calls: ${snapshot.drawCalls} / ${dcBudget} (${dcColor})\n` +
+          `Triangles:  ${trisK}k\n` +
+          `Profil:     ${g.label} [${shadowTag}, ${bloomTag}, ${g.maxAnisotropy}x]\n` +
+          `Počasí:     ${ATMOSPHERE_PRESETS[snapshot.atmosphere].label}\n` +
+          `Chunky:     ${snapshot.loadedChunks} (LOD ${g.chunkVisibilityDistance}m)`;
+      }
     }
 
     // 2. Contextual warnings above bottom-left speedometer (zero center clutter)

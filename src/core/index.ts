@@ -58,4 +58,6 @@ export * from './missions.ts';
 export * from './loadingState.ts';
 export * from './vehicleModelsMath.ts';
 export * from './devConsole.ts';
+export * from './frameProfiler.ts';
+export * from './chunkScheduler.ts';
 export * from './dispecer/index.ts';

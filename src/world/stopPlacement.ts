@@ -679,14 +679,25 @@ export function isPoleClearOfPlatforms(
   return true;
 }
 
-export function computeCatenaryPoles(
+export interface IncrementalCatenaryPolesState {
+  readonly chunkTracks: readonly OsmTrack[];
+  readonly nearTracks: readonly OsmTrack[];
+  readonly nearRoads: readonly IndexedRoad[];
+  readonly nearPlatforms: readonly PlacedPlatform[];
+  readonly poles: PlacedCatenaryPole[];
+  nextTrackIdx: number;
+}
+
+function defaultStopPlacementNow(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+export function createIncrementalCatenaryPolesState(
   chunkTracks: readonly OsmTrack[],
   allTracks: readonly OsmTrack[],
   allRoads: readonly OsmRoad[] = [],
   platforms: readonly PlacedPlatform[] = []
-): PlacedCatenaryPole[] {
-  const poles: PlacedCatenaryPole[] = [];
-  const candidateOffsets = [CATENARY_POLE_OFFSET, 2.95, 3.85, 4.65];
+): IncrementalCatenaryPolesState {
   const indexedRoads = indexVehicleRoads(allRoads);
 
   // Pre-filter tracks to bounding box of chunkTracks + 25m for fast point-to-track clearance
@@ -702,25 +713,53 @@ export function computeCatenaryPoles(
       if (z > maxTz) maxTz = z;
     }
   }
-  const nearTracks = allTracks.filter((tr) =>
-    tr.points.some(
-      ([x, z]) => x >= minTx - 25 && x <= maxTx + 25 && z >= minTz - 25 && z <= maxTz + 25
-    )
-  );
-  const nearRoads = indexedRoads.filter(
-    (r) =>
-      r.maxX >= minTx - 30 &&
-      r.minX <= maxTx + 30 &&
-      r.maxZ >= minTz - 30 &&
-      r.minZ <= maxTz + 30
-  );
-  const nearPlatforms = platforms.filter(
-    (p) =>
-      p.x >= minTx - 40 &&
-      p.x <= maxTx + 40 &&
-      p.z >= minTz - 40 &&
-      p.z <= maxTz + 40
-  );
+  const hasBounds = Number.isFinite(minTx);
+  const nearTracks = hasBounds
+    ? allTracks.filter((tr) =>
+        tr.points.some(
+          ([x, z]) => x >= minTx - 25 && x <= maxTx + 25 && z >= minTz - 25 && z <= maxTz + 25
+        )
+      )
+    : [];
+  const nearRoads = hasBounds
+    ? indexedRoads.filter(
+        (r) =>
+          r.maxX >= minTx - 30 &&
+          r.minX <= maxTx + 30 &&
+          r.maxZ >= minTz - 30 &&
+          r.minZ <= maxTz + 30
+      )
+    : [];
+  const nearPlatforms = hasBounds
+    ? platforms.filter(
+        (p) =>
+          p.x >= minTx - 40 &&
+          p.x <= maxTx + 40 &&
+          p.z >= minTz - 40 &&
+          p.z <= maxTz + 40
+      )
+    : [];
+
+  return {
+    chunkTracks,
+    nearTracks,
+    nearRoads,
+    nearPlatforms,
+    poles: [],
+    nextTrackIdx: 0,
+  };
+}
+
+export function stepCatenaryPoles(
+  state: IncrementalCatenaryPolesState,
+  deadlineMs = Infinity,
+  now: () => number = defaultStopPlacementNow
+): boolean {
+  const { chunkTracks, nearTracks, nearRoads, nearPlatforms, poles } = state;
+  if (state.nextTrackIdx >= chunkTracks.length) {
+    return true;
+  }
+  const candidateOffsets = [CATENARY_POLE_OFFSET, 2.95, 3.85, 4.65];
 
   const isValidPolePosition = (
     poleX: number,
@@ -757,9 +796,15 @@ export function computeCatenaryPoles(
     return { valid: true, trackClearance, distFromTrack };
   };
 
-  for (const track of chunkTracks) {
+  let processed = 0;
+  while (state.nextTrackIdx < chunkTracks.length) {
+    const track = chunkTracks[state.nextTrackIdx++];
+    processed++;
     const pts = track.points;
     if (pts.length < 2) {
+      if (processed >= 1 && Number.isFinite(deadlineMs) && now() >= deadlineMs) {
+        return state.nextTrackIdx >= chunkTracks.length;
+      }
       continue;
     }
 
@@ -770,6 +815,9 @@ export function computeCatenaryPoles(
     }
     const trackLen = cumDist[cumDist.length - 1];
     if (trackLen < 4) {
+      if (processed >= 1 && Number.isFinite(deadlineMs) && now() >= deadlineMs) {
+        return state.nextTrackIdx >= chunkTracks.length;
+      }
       continue;
     }
 
@@ -906,7 +954,22 @@ export function computeCatenaryPoles(
       }
       nextSample += CATENARY_POLE_SPACING;
     }
+
+    if (processed >= 1 && Number.isFinite(deadlineMs) && now() >= deadlineMs) {
+      break;
+    }
   }
 
-  return poles;
+  return state.nextTrackIdx >= chunkTracks.length;
+}
+
+export function computeCatenaryPoles(
+  chunkTracks: readonly OsmTrack[],
+  allTracks: readonly OsmTrack[],
+  allRoads: readonly OsmRoad[] = [],
+  platforms: readonly PlacedPlatform[] = []
+): PlacedCatenaryPole[] {
+  const state = createIncrementalCatenaryPolesState(chunkTracks, allTracks, allRoads, platforms);
+  stepCatenaryPoles(state, Infinity);
+  return state.poles;
 }
