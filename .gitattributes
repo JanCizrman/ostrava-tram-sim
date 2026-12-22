@@ -1,0 +1,8 @@
+*.glb -filter -diff -merge -text
+*.gltf -filter -diff -merge -text
+*.wav -filter -diff -merge -text
+*.ogg -filter -diff -merge -text
+*.mp3 -filter -diff -merge -text
+*.png -filter -diff -merge -text
+*.jpg -filter -diff -merge -text
+*.hdr -filter -diff -merge -text
