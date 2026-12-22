@@ -24,6 +24,7 @@ import {
   calculateTakeoverRewardCzk,
   canLeaveCab,
   clockTimeToDayProgress01,
+  computeCabBacklightFactor,
   computeDriverReport,
   computeSnappedShadowTarget,
   createDefaultCareerState,
@@ -63,12 +64,13 @@ import {
   loadKeyBindings,
   loadSaveData,
   nextAtmosphere,
+  nextCabWiperMode,
   nextHeadlightMode,
-  nextWiperMode,
   resetCheatsForNewShift,
   resetSaveData,
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
+  resolveTramAudioProfile,
   saveGameData,
   saveGraphicsPresetPreference,
   shouldLoadHeroExoticVehicle,
@@ -310,7 +312,8 @@ export class OstravaSceneManager {
   private readonly derailCtl: DerailmentController;
   private derailStartPosition: NetworkTramPosition | null = null;
   private activeDerailCause = '';
-  private readonly wiperState: WiperState = createWiperState('off');
+  private readonly wiperState: WiperState = createWiperState('auto');
+  private lastWipersMoving = false;
   private dropsCoverage = 0;
   private cabDoorOpen01 = 0;
   private readonly playerModel: PlayerModel;
@@ -972,6 +975,17 @@ export class OstravaSceneManager {
       {
         teleportToStop: (stopNameOrIndex) => this.teleportToStop(stopNameOrIndex),
         setTimeOfDay: (mode) => this.applyAtmosphere(mode),
+        setCameraMode: (mode) => {
+          const applied = this.cameraController.setMode(mode);
+          this.tram.setCabViewVisibility(applied === 'cab');
+          this.tram.interior.setDetailVisible(applied === 'cab');
+        },
+        setCleanCabMode: (enabled) => {
+          if (this.hud.isCleanCabMode() !== enabled) {
+            this.hud.toggleCleanCabMode();
+            this.devConsole.updateState(this.cheatState, this.hud.isCleanCabMode());
+          }
+        },
         runCommand: (cmd) => this.runDevConsoleCommand(cmd, false),
         getState: () => this.getQaStateSnapshot(),
       },
@@ -1426,12 +1440,28 @@ export class OstravaSceneManager {
   private getQaStateSnapshot(): TramQaStateSnapshot {
     const pose = this.lastPose;
     const nearest = pose ? findNearestStop(pose.joint.x, pose.joint.z, this.stops) : null;
+    const baseWeather =
+      this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
+    const atmPreset = this.dynamicTimeOfDay
+      ? interpolateAtmosphereByClock(this.dynamicClock01, baseWeather)
+      : getAtmospherePreset(this.atmosphere);
     return {
       stop: nearest?.name ?? 'Ostrava',
       speedKmh: Math.round(this.tramState.speed * 3.6 * 10) / 10,
       fps: Math.round(this.smoothedFps),
       drawCalls: this.lastDrawCalls,
       passengers: this.tramState.passengerCount,
+      cameraMode: this.cameraController.getMode(),
+      cleanCabMode: this.hud.isCleanCabMode(),
+      cab: {
+        cabStyle: this.activeTramProfile.cabStyle,
+        wiperMode: this.wiperState.mode,
+        wipersActive: this.lastWipersMoving,
+        cabSwayEnabled: this.cameraController.isCabSwayEnabled(),
+        nightBacklight: Math.round(computeCabBacklightFactor(atmPreset.nightFactor) * 100) / 100,
+        displayRedrawCount: this.tram.getCabDisplayRedrawCount(),
+      },
+      audio: this.audio.getAudioTelemetry(),
       shiftSeed: this.currentShiftSeed,
       shiftEventsCount: this.currentShiftPlan?.events.length ?? 0,
       shiftEventKinds: this.currentShiftPlan?.events.map((e) => e.kind) ?? [],
@@ -1719,6 +1749,16 @@ export class OstravaSceneManager {
         })),
       }),
       teleportToEvent: (index) => this.teleportToEvent(index),
+      setWiperMode: (mode) => {
+        this.wiperState.mode = mode;
+        this.wiperState.pauseSec = 0;
+        this.audio.playCabSwitchClick(1240);
+      },
+      getWiperMode: () => this.wiperState.mode,
+      setCabSwayEnabled: (enabled) => {
+        this.cameraController.setCabSwayEnabled(enabled);
+      },
+      getCabSwayEnabled: () => this.cameraController.isCabSwayEnabled(),
       getStatusLines: () => {
         const hero = this.aiTrafficVisuals?.getHeroStats();
         const heroLabel = hero
@@ -1746,6 +1786,10 @@ export class OstravaSceneManager {
             `AI provoz: activeAI=${ts.activeAI} targetAI=${ts.targetAI} (${ts.densityMode}) | waitingRed=${ts.waitingRed} | antiGridlock=${ts.antiGridlockHolds} | pedYield=${ts.yieldingPedestrians}`
           );
         }
+        const aud = this.audio.getAudioTelemetry();
+        lines.push(
+          `Cab: style=${this.activeTramProfile.cabStyle} wipers=${this.wiperState.mode}(${this.lastWipersMoving ? 'active' : 'park'}) cabsway=${this.cameraController.isCabSwayEnabled() ? 'on' : 'off'} dashRedraws=${this.tram.getCabDisplayRedrawCount()} | Audio: profile=${aud.audioProfile} lpf=${aud.environmentLowpassHz}Hz traction=${aud.tractionGain.toFixed(3)} rolling=${aud.rollingGain.toFixed(3)}`
+        );
         return lines;
       },
     });
@@ -1860,6 +1904,7 @@ export class OstravaSceneManager {
     this.tram.setTramProfile(modelId);
     this.timetable.setBoardingDurationMultiplier(this.activeTramProfile.boardingDurationMultiplier);
     this.audio.setVehiclePitchMultiplier(this.activeTramProfile.audioPitchMultiplier);
+    this.audio.setTramAudioProfile(resolveTramAudioProfile(modelId));
     if (!this.activeTramProfile.hasCruiseControl) {
       this.cruiseControlActive = false;
       this.cruiseTargetKmh = null;
@@ -2198,10 +2243,6 @@ export class OstravaSceneManager {
     setChunkAtmosphere(preset.nightFactor, preset.wetness, preset.snowCover);
     this.postProcessing.setBloomAtmosphere(preset.bloomStrength, preset.bloomThreshold);
     this.tram.setNightLightingFactor(preset.nightFactor);
-    if (preset.precipitation !== 'none' && this.wiperState.mode === 'off') {
-      this.wiperState.mode = 'interval';
-      this.wiperState.pauseSec = 0;
-    }
     this.aiTrafficVisuals?.setNightFactor(preset.nightFactor);
     this.landmarks?.setNightFactor(preset.nightFactor);
     this.weatherParticles.configure(preset.precipitation, gfx.particleMultiplier);
@@ -2575,8 +2616,9 @@ export class OstravaSceneManager {
 
   private cycleWipers(): void {
     this.audio.unlock();
-    this.wiperState.mode = nextWiperMode(this.wiperState.mode);
+    this.wiperState.mode = nextCabWiperMode(this.wiperState.mode);
     this.wiperState.pauseSec = 0;
+    this.audio.playCabSwitchClick(1240);
     this.setTemporaryHint(`Stěrače: ${formatWiperModeLabel(this.wiperState.mode)}`, 1400);
   }
 
@@ -2727,6 +2769,7 @@ export class OstravaSceneManager {
       return;
     }
     this.syncAfterSwitchChange(result.newDirection);
+    this.audio.playCabSwitchClick(980);
   }
 
   private setDriveMode(mode: DriveMode): void {
@@ -2792,6 +2835,7 @@ export class OstravaSceneManager {
     if (this.cruiseControlActive) {
       this.cruiseControlActive = false;
       this.cruiseTargetKmh = null;
+      this.audio.playCabSwitchClick(880);
       this.setTemporaryHint('Tempomat vypnut', 1200);
       return;
     }
@@ -2800,6 +2844,7 @@ export class OstravaSceneManager {
     const targetKmh = curKmh > 6 ? Math.min(limitKmh, Math.round(curKmh)) : limitKmh;
     this.cruiseControlActive = true;
     this.cruiseTargetKmh = targetKmh;
+    this.audio.playCabSwitchClick(1360);
     this.setTemporaryHint(`Tempomat zapnut: max ${targetKmh} km/h`, 1600);
   }
 
@@ -2818,6 +2863,9 @@ export class OstravaSceneManager {
         this.cruiseTargetKmh = null;
       }
       if (Math.abs(this.tramState.speed) <= 0.15) {
+        if (!this.reverseArmed) {
+          this.audio.playCabSwitchClick(760);
+        }
         this.reverseArmed = true;
       }
     }
@@ -3020,6 +3068,9 @@ export class OstravaSceneManager {
 
     if (ev.code === kb.activateSand) {
       ev.preventDefault();
+      if (!this.sandingHeld) {
+        this.audio.playCabSwitchClick(1520);
+      }
       this.sandingHeld = true;
       return;
     }
@@ -3292,8 +3343,17 @@ export class OstravaSceneManager {
         this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
       this.tram.updateFromPose(pose);
     }
-    const wiperStep = stepWipers(this.wiperState, dt);
+    const wiperStep = stepWipers(this.wiperState, dt, atmPreset.precipitation);
+    this.lastWipersMoving = wiperStep.isMoving;
     this.tram.setWiperAngle01(wiperStep.angle01);
+    if (
+      !dtPaused &&
+      wiperStep.directionChanged &&
+      wiperStep.isMoving &&
+      this.cameraController.getMode() === 'cab'
+    ) {
+      this.audio.playWiperSwish(this.wiperState.dir, atmPreset.precipitation === 'none' ? 1.0 : 0.72);
+    }
     this.dropsCoverage = stepGlassDrops(
       this.dropsCoverage,
       atmPreset.precipitation,
@@ -3316,11 +3376,16 @@ export class OstravaSceneManager {
       this.gameplaySession.onSandUsed(atmPreset.isSlippery);
     }
     this.sandParticles.update(dt, sandVisualActive, pose, this.tramState.speed);
+    const curveRadiusForSway = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
     this.cameraController.update(pose, {
       dt: rawDt,
       speedMs: this.tramState.speed,
       accelMs2: this.tramState.acceleration,
       inSwitchZone: this.tramState.inSwitchOrCurveZone,
+      lateralCurvature:
+        Number.isFinite(curveRadiusForSway) && Math.abs(curveRadiusForSway) > 1
+          ? 1 / curveRadiusForSway
+          : 0,
     });
     if (this.photoMode.isActive()) {
       this.photoMode.update(rawDt);
@@ -3732,7 +3797,21 @@ export class OstravaSceneManager {
       blinkerPhaseOn
     );
 
-    const curveRadiusMeters = this.trackNetwork.computeCurveRadiusMeters(this.tramState.position);
+    const curveRadiusMeters = curveRadiusForSway;
+    const camModeForAudio = this.cameraController.getMode();
+    const audioCameraView =
+      camModeForAudio === 'cab' && !this.onFoot.isActive()
+        ? 'cab'
+        : camModeForAudio === 'chase'
+          ? 'external'
+          : 'free';
+    const audioWeather =
+      atmPreset.precipitation === 'rain'
+        ? 'rain'
+        : atmPreset.precipitation === 'snow'
+          ? 'snow'
+          : 'clear';
+    const audioProfile = resolveTramAudioProfile(this.activeTramProfile.modelId);
     if (dtPaused) {
       this.audio.setSandHissActive(false);
       this.audio.setWheelSlipActive(false);
@@ -3751,6 +3830,11 @@ export class OstravaSceneManager {
         magneticBrake: false,
         inSwitchZone: false,
         curveRadiusMeters: Infinity,
+        cameraView: audioCameraView,
+        doorsOpen: false,
+        weather: audioWeather,
+        wipersActive: false,
+        vehicleProfile: audioProfile,
       });
     } else {
       this.audio.setSandHissActive(
@@ -3772,6 +3856,11 @@ export class OstravaSceneManager {
         magneticBrake: this.tramState.magneticBrakeActive,
         inSwitchZone: this.tramState.inSwitchOrCurveZone,
         curveRadiusMeters,
+        cameraView: audioCameraView,
+        doorsOpen: tt.doorsOpen,
+        weather: audioWeather,
+        wipersActive: wiperStep.isMoving,
+        vehicleProfile: audioProfile,
       });
     }
 
@@ -3955,6 +4044,7 @@ export class OstravaSceneManager {
       ? this.signalManager.findUpcomingTramSignal(this.tramState.position, this.trackNetwork)
       : null;
 
+    const isCabViewNow = cameraMode === 'cab' || this.onFoot.isActive();
     this.tram.updateCabInstruments({
       speedKmh,
       speedLimitKmh: this.tramState.speedLimitKmh,
@@ -3963,14 +4053,28 @@ export class OstravaSceneManager {
       controller: this.tramState.controller,
       notchIndex: this.controllerNotchIndex,
       magneticBrakeActive: this.tramState.magneticBrakeActive,
+      emergencyBrake: this.controls.emergencyBrake,
       braking: this.tramState.braking,
       switchAhead: Boolean(upcomingSwitch && upcomingSwitch.distanceMeters < 65),
+      switchDirectionLabel: upcomingSwitch
+        ? upcomingSwitch.locked
+          ? 'ZAMČ.'
+          : formatSwitchDirectionLabel(upcomingSwitch.direction).toUpperCase()
+        : null,
+      switchDistanceMeters: upcomingSwitch ? upcomingSwitch.distanceMeters : null,
       slipperyRails: atmPreset.isSlippery,
       wheelSlipActive: Boolean(this.tramState.wheelSlipActive),
       sandingActive: Boolean(this.tramState.sandingActive),
+      cruiseActive: this.cruiseControlActive && this.activeTramProfile.hasCruiseControl,
+      cruiseTargetKmh: this.cruiseTargetKmh,
       blinkerState: this.blinkerState,
       blinkerPhaseOn,
       nextStopName: tt.nextScheduledStopName ?? stopName,
+      lineNumber: this.activeLineNumber,
+      formattedDeviation: tt.formattedDeviation,
+      scheduleDeviationSec: tt.scheduleDeviationSec,
+      wiperModeLabel: formatWiperModeLabel(this.wiperState.mode),
+      isCabView: isCabViewNow,
       upcomingSignal,
     });
     this.tram.interior.update(dt, {
@@ -3984,6 +4088,7 @@ export class OstravaSceneManager {
       nextStop: tt.nextScheduledStopName ?? stopName,
       dropsCoverage01: this.dropsCoverage,
       cabDoorOpen01: this.cabDoorOpen01,
+      isCabView: isCabViewNow,
     });
 
     this.minimap.update({

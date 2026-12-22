@@ -129,9 +129,9 @@ export const KEY_ACTION_DEFINITIONS: readonly KeyActionDefinition[] = [
   },
   {
     id: 'toggleWipers',
-    label: 'Stěrače (vyp / cyklovač / rychle)',
+    label: 'Stěrače (auto / zap / vyp)',
     shortLabel: 'Stěrače',
-    description: 'Přepíná režim stěračů čelního skla (vypnuto / cyklovač / rychle)',
+    description: 'Přepíná režim stěračů čelního skla (automaticky / zapnuto / vypnuto)',
     defaultCode: 'KeyU',
   },
   {

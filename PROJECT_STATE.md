@@ -150,22 +150,42 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
   - **Denní špička vs. noc, zero-alloc hot-path & dev konzole (`src/world/traffic.ts`, `src/render/aiTrafficVisuals.ts`, `src/core/devConsole.ts`, `src/render/qaApi.ts`, `src/render/sceneManager.ts`):** Dynamické škálování cílového počtu aktivních aut z pre-alokovaného poolu (`computeEffectiveTargetCarCount`: den/špička `85–100 %`, podvečer `~65 %`, noc `~36 %`, tiché vyřazování mimo kameru `> 220 m` bez mazání `2/2` AI Porsche ani IZS), eliminace per-frame alokací v `AiTrafficManager`, `AiTrafficVisualManager` (`heroAiSlotStatesScratch`) a `PedestrianVisualManager`. Přidán pod-příkaz **`traffic density <auto|low|normal|rush>`** (vč. `help`, `Tab` autocomplete a návratu na `auto` při `reset`) a rozšířeny `status`/`stats` i `window.__tramQA.getState().traffic` (`activeAI`, `targetAI`, `densityMode`, `waitingRed`, `antiGridlockHolds`, `yieldingPedestrians`).
   - **Ověření (`tests/milestone27.test.ts` + `/browser` QA `1920×1080`, profil `Střední`):** `47` testovacích souborů / `216` testů (`vitest`), `0` chyb `tsc`/`build`. V `/browser`: `0 console.error`, `0 HTTP 404`, **`aiMs = 0.30–0.50 ms`**, `76–86 FPS` (`11.6–13.1 ms avg`, `Max3s: 20.9–21.0 ms`, `P95: 14.0–20.9 ms`, `Hitches(10s): 0`), `Draw Calls: 338–357 / 400 (OK)` ve dne (`318` v kabině; krátká špička `422` při současném záběru obou AI Porsche) a `224 / 400 (OK)` v noci. Potvrzena změna hustoty (`time day` + `traffic density rush` → `activeAI=28/28` vs. `time night` + `traffic density auto` → `targetAI=10`, `activeAI=16` klesající k cíli), aktivní křižovatkové držení (`waitingRed=2`, `antiGridlock=1`), `2/2` AI Porsche (`dc=70/171`, `824 888 tris`) a validace `traffic density invalid`.
 
+- **Milník 28 (Detailní 3D kabina Cab 2.0 & Dynamické Audio 2.0):**
+  - **Čisté moduly (`src/core/cabDynamics.ts`, `src/core/audioMixModel.ts`, `src/core/wipers.ts`):**
+    - `cabDynamics.ts`: `computeLeverPitchRad` (plynulý řadič vč. nouzové brzdy `-0.68 rad`), `computeCabBacklightFactor` (noční podsvícení bez nových světel), zero-alloc `stepCabSway` (`CAB_SWAY_MAX_PITCH_RAD = 0.026`, `ROLL = 0.022`, `BOUNCE = 0.024` bezpečné i při `200 / -150 km/h`) a throttling 3D displeje (`isCabDisplayIntervalDue` / `commitCabDisplaySignature`, min. `220 ms`, přeskočení mimo kabinu).
+    - `audioMixModel.ts`: zero-alloc `computeAudioMix` (trakce `modern_igbt` vs `classic_t3` s tyristorovou pulzací, valivý hluk, skřípání okolků jen při `> 12 km/h` a `curvature >= 0.020`, rázy výhybek, déšť na čelní sklo, šustění stěračů, vítr, `environmentLowpassHz`: `1350 Hz` zavřená kabina / `5800 Hz` otevřené dveře / `7400 Hz` exteriér; clamp při `200 / -150 km/h`).
+    - `wipers.ts`: režimy `CabWiperMode = 'auto' | 'on' | 'off'` (`nextCabWiperMode`, `resolveEffectiveWiperMode` — v `auto` stírá v dešti/sněhu a v jasno parkuje vodorovně dole), sinusový pohyb a detekce `isMoving` / `directionChanged`.
+  - **Detailní 3D kabina (`src/render/tramModel.ts`, `src/render/tramInterior.ts`, `src/render/cameraController.ts`):**
+    - Sloučený dvoustupňový pult DPO s vyvýšenou kapličkou, bočními opěrkami, gumovým těsněním A-sloupků + madly, stropním panelem s ventilací a roletkou, držákem jízdního řádu vpravo a samostatným matně černým materiálem gumy (`cabRubberMat`, aby modré livery T3 neobarvilo stěrače a těsnění). Sloučená skla bočních zrcátek (`-1 DC`) a sloučené rameno + lišta stěračů (`-2 DC`, parkování vodorovně dole `-1.46 rad`).
+    - Živý **`512×256` 3D DPO palubní displej** (rychlost, limit, linka, příští zastávka, odchylka `+/- mm:ss`, dveře, směr výhybky, tempomat/řadič, stěrače, blinkry a „čočky“), **6 fyzických podsvícených kontrolek**, plynulý 3D řadič, jemné noční podsvícení tlačítek a kapličky přes `emissive` (`cabBacklightMat`, `0` nových světel) a výrazné rozlišení stylů `retro` (T3 se správně natočeným analogovým budíkem) / `modern` (VarioLF) / `digital` (Stadler Tango NF2).
+    - Zero-alloc `Cab Sway` v `TramCameraController` (`setCabSwayEnabled`, `setMode`).
+  - **Dynamické Audio 2.0 (`src/core/audio.ts`):**
+    - Výstupní limiter `DynamicsCompressorNode`, dynamická sběrnice `exteriorBus -> environmentLowpass` (`1350 / 5800 / 7400 Hz`), pre-alokovaná 3-harmonická trakce (`modern_igbt` vs `classic_t3` s chopper LFO), speed-linked `rumbleFilter`, úzkopásmový noise `squealNoiseFilter` (`Q=14` + AM LFO), vrstva deště na skle (`rainGlassGain`), dvojité klapnutí náprav „ta-dam“ na výhybce + `playCabSwitchClick` a `playWiperSwish`. Zero-alloc `update()` a `getAudioTelemetry()`.
+  - **Klávesy, dev konzole & QA (`src/core/keybindings.ts`, `src/core/devConsole.ts`, `src/render/qaApi.ts`, `src/render/sceneManager.ts`):**
+    - Stěrače zůstávají na bezkolizní klávese **`U`** (`auto -> on -> off -> auto`), přidány příkazy **`wipers [auto|on|off]`** a **`cabsway [on|off]`** (vč. `help`, `Tab` autocomplete, `reset`, bez nastavení `cheatedThisShift`).
+    - `window.__tramQA` rozšířen o `setCameraMode`, `setCleanCabMode` a telemetrii `cameraMode`, `cleanCabMode`, `cab`, `audio`; `status`/`stats` vypisují řádek `Cab: ... | Audio: ...`.
+  - **Ověření (`tests/milestone28.test.ts` + `/browser` QA `1920×1080`, profil `Střední`):** `48` testovacích souborů / `226` testů (`vitest`, `10/10` v `milestone28.test.ts`), `0` chyb `tsc`/`build`. V `/browser` (Tatra T3 + den/noc/déšť/čistá kabina `H`/jízda): **`0 console.error`**, **`0 HTTP 404`**, **Draw Calls `296–323 / 400 (OK)`** (snížení oproti M27 baseline `318` v kabině až na `296–309` díky sloučení skel zrcátek a stěračů!), v neomezeném běhu `65 FPS` (`15.4 ms avg`, `Max3s: 27.7 ms`, `P95: 20.9 ms`, `CPU ai=0.20–0.80 ms`, `render=6.20–8.00 ms`), potvrzeno `lpf=1350Hz` v kabině vs `7400Hz` mimo kabinu, zastavení `dashRedraws` mimo kabinu (`184 -> 184`), funkční `wipers`/`cabsway`/`auto` stěrače v dešti i plná čitelnost 3D displeje v režimu čisté kabiny `H` (den i noc). *(Pozn.: finální screenshot byl zachycen po Chromium rAF throttlingu na 1 Hz při `CPU render: 6.20 ms`.)*
+
 ## Dev/QA API (`window.__tramQA`) a herní konzole
 
 Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.
 - `await window.__tramQA.teleportToStop('Mírové náměstí')` — přesun soupravy s okamžitým dotažením chunků.
 - `window.__tramQA.setTimeOfDay('day' | 'dusk' | 'night')` — přepnutí denní doby.
+- `window.__tramQA.setCameraMode('cab' | 'chase' | 'free')` — přepnutí režimu kamery.
+- `window.__tramQA.setCleanCabMode(true | false)` — přepnutí režimu čisté kabiny (`H`).
 - `await window.__tramQA.runCommand(cmd)` — vykonání příkazu herní vývojářské konzole.
-- `window.__tramQA.getState()` — telemetrie (`{ stop, speedKmh, fps, drawCalls, passengers, shiftSeed, shiftEventsCount, shiftEventKinds, heroCar, traffic, cheats, frameProfiler }`).
+- `window.__tramQA.getState()` — telemetrie (`{ stop, speedKmh, fps, drawCalls, passengers, cameraMode, cleanCabMode, cab, audio, shiftSeed, shiftEventsCount, shiftEventKinds, heroCar, traffic, cheats, frameProfiler }`).
 
 **In-game vývojářská konzole (`Backquote` / `Ctrl+Shift+C`, zavření `Esc`, funkční i v `.exe`):**
-`help`, `list stops`, `tp <název_nebo_index>`, `god [on|off]`, `noderail [on|off]`, `nopenalty [on|off]`, `vmax <0-300|reset> [0-200|reset]`, `vrev <0-200|reset>`, `speed <kmh>`, `boost [on|off]`, `sand [inf|fill|off]`, `time <day|dusk|night|HH:MM>`, `weather <clear|rain|snow>`, `traffic [on|off|clear|density <auto|low|normal|rush>]`, `events`, `tpevent <index>`, `status | stats`, `reset`, `clear`.
+`help`, `list stops`, `tp <název_nebo_index>`, `god [on|off]`, `noderail [on|off]`, `nopenalty [on|off]`, `vmax <0-300|reset> [0-200|reset]`, `vrev <0-200|reset>`, `speed <kmh>`, `boost [on|off]`, `sand [inf|fill|off]`, `time <day|dusk|night|HH:MM>`, `weather <clear|rain|snow>`, `traffic [on|off|clear|density <auto|low|normal|rush>]`, `events`, `tpevent <index>`, `wipers [auto|on|off]`, `cabsway [on|off]`, `status | stats`, `reset`, `clear`.
+
+**Ovládání kabiny & stěračů (M28):** `U` cykluje stěrače (`auto -> on -> off -> auto`), `H` čistá kabina (3D DPO displej i kontrolky zůstávají čitelné), `C` kamera (`cab` / `chase` / `free`), `M` mute zvuku (`Zvuk` v HUD).
 
 ## Příkazy pro vývoj a ověření
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (47 souborů, 216 testů): `npx vitest run --bail 1`
+- Jednotkové testy (48 souborů, 226 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

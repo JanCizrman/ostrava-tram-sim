@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { TramCabStyle } from '../core/index.ts';
+import { computeCabBacklightFactor, type TramCabStyle } from '../core/index.ts';
 
 /**
  * Shared dimensional constants matching `StadlerTangoNF2` section geometry
@@ -40,6 +40,7 @@ export interface TramInteriorUpdateState {
   readonly nextStop: string;
   readonly dropsCoverage01: number;
   readonly cabDoorOpen01: number;
+  readonly isCabView?: boolean;
 }
 
 function makeBox(
@@ -224,9 +225,11 @@ export class TramInterior {
   private readonly detailObjects: THREE.Object3D[] = [];
 
   private readonly disposables: { dispose(): void }[] = [];
+  private readonly cabAccentMats: THREE.MeshStandardMaterial[] = [];
   private cabStyle: TramCabStyle = 'digital';
   private detailVisible = true;
   private lastDropsCoverage = 0;
+  private lastCockpitKey = '';
   private lcdTimerSec = 0;
 
   constructor(
@@ -352,14 +355,19 @@ export class TramInterior {
   private buildRetroCab(frontZ: number): void {
     const deskMat = new THREE.MeshStandardMaterial({
       color: 0x78716c,
+      emissive: 0xd97706,
+      emissiveIntensity: 0,
       roughness: 0.56,
       metalness: 0.34,
     });
+    this.cabAccentMats.push(deskMat);
     const deskGeom = mergeList([
-      makeBox(1.88, 0.03, 0.42, 0, 1.985, frontZ + 0.35),
+      makeBox(1.88, 0.032, 0.42, 0, 1.985, frontZ + 0.35),
       makeBox(0.045, 0.08, 0.045, 0.66, 2.03, frontZ + 0.32),
       makeBox(0.045, 0.08, 0.045, 0.76, 2.03, frontZ + 0.32),
-      makeBox(0.2, 0.16, 0.14, -0.56, 2.11, frontZ + 0.44, -0.45),
+      makeBox(0.045, 0.075, 0.045, 0.66, 2.025, frontZ + 0.24),
+      makeBox(0.045, 0.075, 0.045, 0.76, 2.025, frontZ + 0.24),
+      makeBox(0.22, 0.17, 0.14, -0.68, 2.11, frontZ + 0.42, 0.45),
     ]);
     this.retroGroup.add(new THREE.Mesh(deskGeom, deskMat));
 
@@ -367,19 +375,19 @@ export class TramInterior {
       map: this.analogGaugeTexture,
       toneMapped: false,
     });
-    const dialGeom = new THREE.CircleGeometry(0.08, 24);
+    const dialGeom = new THREE.CircleGeometry(0.078, 24);
     const dial = new THREE.Mesh(dialGeom, dialMat);
-    dial.position.set(-0.56, 2.12, frontZ + 0.37);
+    dial.position.set(-0.68, 2.142, frontZ + 0.354);
     dial.rotation.order = 'YXZ';
     dial.rotation.y = Math.PI;
     dial.rotation.x = -0.45;
     this.retroGroup.add(dial);
 
     const needleMat = new THREE.MeshBasicMaterial({ color: 0xf97316, toneMapped: false });
-    const needleGeom = new THREE.BoxGeometry(0.008, 0.064, 0.006);
-    needleGeom.translate(0, 0.026, 0);
+    const needleGeom = new THREE.BoxGeometry(0.008, 0.062, 0.006);
+    needleGeom.translate(0, 0.025, 0);
     this.retroNeedle = new THREE.Mesh(needleGeom, needleMat);
-    this.retroNeedle.position.set(-0.56, 2.12, frontZ + 0.364);
+    this.retroNeedle.position.set(-0.68, 2.144, frontZ + 0.349);
     this.retroNeedle.rotation.order = 'YXZ';
     this.retroNeedle.rotation.y = Math.PI;
     this.retroNeedle.rotation.x = -0.45;
@@ -391,12 +399,16 @@ export class TramInterior {
   private buildModernCab(frontZ: number): void {
     const deskMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0,
       roughness: 0.4,
       metalness: 0.42,
     });
+    this.cabAccentMats.push(deskMat);
     const deskGeom = mergeList([
-      makeBox(1.9, 0.03, 0.44, 0, 1.985, frontZ + 0.35),
-      makeBox(0.32, 0.16, 0.08, -0.58, 2.11, frontZ + 0.43, -0.46),
+      makeBox(1.9, 0.032, 0.44, 0, 1.985, frontZ + 0.35),
+      makeBox(0.32, 0.16, 0.08, -0.64, 2.11, frontZ + 0.43, 0.46),
+      makeBox(0.18, 0.16, 0.07, 0.72, 2.11, frontZ + 0.42, 0.46),
     ]);
     this.modernGroup.add(new THREE.Mesh(deskGeom, deskMat));
 
@@ -406,7 +418,7 @@ export class TramInterior {
     });
     const lcdGeom = new THREE.PlaneGeometry(0.28, 0.14);
     const lcd = new THREE.Mesh(lcdGeom, lcdMat);
-    lcd.position.set(-0.58, 2.12, frontZ + 0.39);
+    lcd.position.set(-0.64, 2.13, frontZ + 0.391);
     lcd.rotation.order = 'YXZ';
     lcd.rotation.y = Math.PI;
     lcd.rotation.x = -0.46;
@@ -418,7 +430,7 @@ export class TramInterior {
     });
     const dialGeom = new THREE.CircleGeometry(0.072, 24);
     const dial = new THREE.Mesh(dialGeom, dialMat);
-    dial.position.set(0.7, 2.11, frontZ + 0.38);
+    dial.position.set(0.72, 2.127, frontZ + 0.386);
     dial.rotation.order = 'YXZ';
     dial.rotation.y = Math.PI;
     dial.rotation.x = -0.46;
@@ -428,7 +440,7 @@ export class TramInterior {
     const needleGeom = new THREE.BoxGeometry(0.007, 0.056, 0.006);
     needleGeom.translate(0, 0.023, 0);
     this.modernNeedle = new THREE.Mesh(needleGeom, needleMat);
-    this.modernNeedle.position.set(0.7, 2.11, frontZ + 0.374);
+    this.modernNeedle.position.set(0.72, 2.129, frontZ + 0.381);
     this.modernNeedle.rotation.order = 'YXZ';
     this.modernNeedle.rotation.y = Math.PI;
     this.modernNeedle.rotation.x = -0.46;
@@ -440,12 +452,15 @@ export class TramInterior {
   private buildDigitalCab(frontZ: number): void {
     const shroudMat = new THREE.MeshStandardMaterial({
       color: 0x090d16,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0,
       roughness: 0.32,
       metalness: 0.45,
     });
+    this.cabAccentMats.push(shroudMat);
     const shroudGeom = mergeList([
-      makeBox(0.36, 0.2, 0.05, 0.7, 2.12, frontZ + 0.44, -0.44),
-      makeBox(0.36, 0.2, 0.05, -0.58, 2.12, frontZ + 0.44, -0.44),
+      makeBox(0.36, 0.2, 0.05, 0.72, 2.12, frontZ + 0.44, 0.44),
+      makeBox(0.36, 0.2, 0.05, -0.62, 2.12, frontZ + 0.44, 0.44),
     ]);
     this.digitalGroup.add(new THREE.Mesh(shroudGeom, shroudMat));
 
@@ -460,13 +475,13 @@ export class TramInterior {
     const screenGeom = new THREE.PlaneGeometry(0.32, 0.17);
 
     const leftScreen = new THREE.Mesh(screenGeom, leftMat);
-    leftScreen.position.set(0.7, 2.125, frontZ + 0.41);
+    leftScreen.position.set(0.72, 2.133, frontZ + 0.414);
     leftScreen.rotation.order = 'YXZ';
     leftScreen.rotation.y = Math.PI;
     leftScreen.rotation.x = -0.44;
 
     const rightScreen = new THREE.Mesh(screenGeom, rightMat);
-    rightScreen.position.set(-0.58, 2.125, frontZ + 0.41);
+    rightScreen.position.set(-0.62, 2.133, frontZ + 0.414);
     rightScreen.rotation.order = 'YXZ';
     rightScreen.rotation.y = Math.PI;
     rightScreen.rotation.x = -0.44;
@@ -550,7 +565,15 @@ export class TramInterior {
 
   setCabStyle(style: TramCabStyle): void {
     this.cabStyle = style;
+    this.lastCockpitKey = '';
     this.syncVisibility();
+  }
+
+  setNightFactor(nightFactor: number): void {
+    const glow = computeCabBacklightFactor(nightFactor) * 0.22;
+    for (const mat of this.cabAccentMats) {
+      mat.emissiveIntensity = glow;
+    }
   }
 
   private drawSalonInfo(s: TramInteriorUpdateState): void {
@@ -661,17 +684,25 @@ export class TramInterior {
     this.dropletMesh.visible = this.detailVisible && cov > 0.01;
     this.dropletMat.opacity = cov * 0.75;
 
-    const speedRatio = Math.max(0, Math.min(1, state.speedKmh / 80));
+    const speedRatio = Math.max(0, Math.min(1, Math.abs(state.speedKmh) / 80));
     const needleAngle = Math.PI * 0.75 - speedRatio * Math.PI * 1.5;
     if (this.retroNeedle) this.retroNeedle.rotation.z = needleAngle;
     if (this.modernNeedle) this.modernNeedle.rotation.z = needleAngle;
 
     this.drawSalonInfo(state);
 
+    if (state.isCabView === false || !this.detailVisible) {
+      return;
+    }
+
     this.lcdTimerSec += clampedDt;
-    if (this.lcdTimerSec >= 0.2) {
+    if (this.lcdTimerSec >= 0.22) {
       this.lcdTimerSec = 0;
-      this.drawCockpitDisplays(state);
+      const key = `${this.cabStyle}|${Math.round(state.speedKmh)}|${Math.round(state.limitKmh)}|${state.notchIndex}|${state.doorsOpen ? 1 : 0}|${state.lineNumber}|${state.nextStop}`;
+      if (key !== this.lastCockpitKey) {
+        this.lastCockpitKey = key;
+        this.drawCockpitDisplays(state);
+      }
     }
   }
 

@@ -1,8 +1,12 @@
 import type { AiTrafficStatsSnapshot } from '../core/aiTraffic.ts';
+import type { TramAudioProfile } from '../core/audioMixModel.ts';
 import type { CheatState, DevConsoleCommandResult } from '../core/devConsole.ts';
 import type { FrameProfilerSnapshot } from '../core/frameProfiler.ts';
 import type { TimeOfDay } from '../core/lightingPresets.ts';
 import type { StopPoint } from '../core/trackGraph.ts';
+import type { TramCabStyle } from '../core/tramProfiles.ts';
+import type { WiperMode } from '../core/wipers.ts';
+import type { CameraMode } from './cameraController.ts';
 
 export interface TramQaHeroAiCarInfo {
   slot: number;
@@ -26,12 +30,36 @@ export interface TramQaHeroCarState {
   aiCars: readonly TramQaHeroAiCarInfo[];
 }
 
+export interface TramQaCabState {
+  cabStyle: TramCabStyle;
+  wiperMode: WiperMode;
+  wipersActive: boolean;
+  cabSwayEnabled: boolean;
+  nightBacklight: number;
+  displayRedrawCount: number;
+}
+
+export interface TramQaAudioState {
+  audioProfile: TramAudioProfile;
+  muted: boolean;
+  unlocked: boolean;
+  environmentLowpassHz: number;
+  tractionGain: number;
+  rollingGain: number;
+  squealGain: number;
+  rainGlassGain: number;
+}
+
 export interface TramQaStateSnapshot {
   stop: string;
   speedKmh: number;
   fps: number;
   drawCalls: number;
   passengers: number;
+  cameraMode?: CameraMode;
+  cleanCabMode?: boolean;
+  cab?: TramQaCabState;
+  audio?: TramQaAudioState;
   shiftSeed?: number;
   shiftEventsCount?: number;
   shiftEventKinds?: readonly string[];
@@ -51,6 +79,8 @@ export interface TramQaTeleportResult {
 export interface TramQaApi {
   teleportToStop(stopNameOrIndex: string | number): Promise<TramQaTeleportResult | null>;
   setTimeOfDay(mode: TimeOfDay): void;
+  setCameraMode?(mode: CameraMode): void;
+  setCleanCabMode?(enabled: boolean): void;
   runCommand(cmd: string): Promise<DevConsoleCommandResult>;
   getState(): TramQaStateSnapshot;
 }

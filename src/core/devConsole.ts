@@ -2,6 +2,7 @@ import type { TrafficDensityMode } from './aiTraffic.ts';
 import type { ShiftEventKind } from './hazards.ts';
 import type { TimeOfDay } from './lightingPresets.ts';
 import { DEFAULT_TRAM_CONFIG, type TramConfig } from './tramPhysics.ts';
+import type { CabWiperMode, WiperMode } from './wipers.ts';
 
 export interface CheatState {
   godMode: boolean;
@@ -150,6 +151,8 @@ export const DEV_CONSOLE_COMMANDS: readonly DevConsoleCommandSpec[] = [
   { name: 'porsche', usage: 'porsche [počet|clear|ai|status]', description: 'Spawn debug klonů Porsche (1–50), smazání, AI nebo stav' },
   { name: 'events', usage: 'events', description: 'Výpis shiftSeed a mimořádných událostí na lince' },
   { name: 'tpevent', usage: 'tpevent <index>', description: 'Teleport těsně před událost na trati' },
+  { name: 'wipers', usage: 'wipers [auto|on|off]', description: 'Režim stěračů čelního skla (auto = dle počasí)' },
+  { name: 'cabsway', usage: 'cabsway [on|off]', description: 'Jemný pohyb hlavy/kamery v kabině' },
   { name: 'status', usage: 'status | stats', description: 'Stav cheatů, rychlost, FPS, Draw Calls, seed a heroCar (alias: stats)' },
   { name: 'reset', usage: 'reset', description: 'Vypne cheaty (cheatedThisShift zůstává)' },
   { name: 'clear', usage: 'clear', description: 'Vymaže historii výpisu konzole' },
@@ -181,6 +184,8 @@ export type ParsedDevCommand =
   | { kind: 'porsche_status' }
   | { kind: 'events' }
   | { kind: 'tpevent'; index: number }
+  | { kind: 'wipers'; mode: CabWiperMode | 'query' }
+  | { kind: 'cabsway'; mode: ToggleArg }
   | { kind: 'status' }
   | { kind: 'reset' }
   | { kind: 'clear' }
@@ -407,6 +412,26 @@ export function parseDevCommand(rawInput: string): ParsedDevCommand {
     case 'events':
       return { kind: 'events' };
 
+    case 'wipers': {
+      if (!arg1) {
+        return { kind: 'wipers', mode: 'query' };
+      }
+      if (arg1 === 'auto' || arg1 === 'on' || arg1 === 'off') {
+        return { kind: 'wipers', mode: arg1 };
+      }
+      return {
+        kind: 'error',
+        message: `Neplatný režim stěračů "${arg1}". Použij: wipers [auto|on|off]`,
+      };
+    }
+
+    case 'cabsway': {
+      const parsed = parseToggleArg(arg1, 'cabsway');
+      return typeof parsed === 'object'
+        ? { kind: 'error', message: parsed.error }
+        : { kind: 'cabsway', mode: parsed };
+    }
+
     case 'tpevent': {
       if (!arg1 || !/^\d+$/.test(arg1)) {
         return { kind: 'error', message: 'Použij: tpevent <index>' };
@@ -475,6 +500,24 @@ export function autocompleteDevCommand(input: string, stopNames: readonly string
     return found ? `porsche ${found}` : null;
   }
 
+  const wipersMatch = /^wipers\s+(.*)$/i.exec(leading);
+  if (wipersMatch) {
+    const query = wipersMatch[1].toLowerCase().trim();
+    const modes: readonly CabWiperMode[] = ['auto', 'on', 'off'];
+    if (!query) return 'wipers auto';
+    const found = modes.find((m) => m.startsWith(query));
+    return found ? `wipers ${found}` : null;
+  }
+
+  const cabswayMatch = /^cabsway\s+(.*)$/i.exec(leading);
+  if (cabswayMatch) {
+    const query = cabswayMatch[1].toLowerCase().trim();
+    const modes: readonly ('on' | 'off')[] = ['on', 'off'];
+    if (!query) return 'cabsway on';
+    const found = modes.find((m) => m.startsWith(query));
+    return found ? `cabsway ${found}` : null;
+  }
+
   const low = leading.toLowerCase();
   const candidates = [...DEV_CONSOLE_COMMANDS.map((c) => c.name), 'stats'];
   const match = candidates.find((name) => name.startsWith(low));
@@ -501,6 +544,10 @@ export interface DevConsoleActions {
     events: readonly { index: number; kind: ShiftEventKind; id: string; distanceMeters: number }[];
   };
   teleportToEvent(index: number): Promise<string | null>;
+  setWiperMode?(mode: CabWiperMode): void;
+  getWiperMode?(): WiperMode;
+  setCabSwayEnabled?(enabled: boolean): void;
+  getCabSwayEnabled?(): boolean;
   getStatusLines(): readonly string[];
 }
 
@@ -811,6 +858,34 @@ export async function executeDevCommand(
       };
     }
 
+    case 'wipers': {
+      if (parsed.mode === 'query') {
+        const current = actions.getWiperMode?.() ?? 'auto';
+        return {
+          ok: true,
+          lines: [`Stěrače: ${current} (použij: wipers [auto|on|off])`],
+          stateChanged: false,
+        };
+      }
+      actions.setWiperMode?.(parsed.mode);
+      return {
+        ok: true,
+        lines: [`Stěrače nastaveny na: ${parsed.mode}`],
+        stateChanged: false,
+      };
+    }
+
+    case 'cabsway': {
+      const current = actions.getCabSwayEnabled?.() ?? true;
+      const next = applyToggle(current, parsed.mode);
+      actions.setCabSwayEnabled?.(next);
+      return {
+        ok: true,
+        lines: [`Cab Sway (pohyb hlavy v kabině): ${next ? 'ZAP' : 'VYP'}`],
+        stateChanged: false,
+      };
+    }
+
     case 'status': {
       const activeFlags: string[] = [];
       if (state.godMode) activeFlags.push('GOD');
@@ -844,6 +919,8 @@ export async function executeDevCommand(
       state.trafficDensityMode = 'auto';
       actions.setTrafficEnabled(true);
       actions.setTrafficDensity?.('auto');
+      actions.setWiperMode?.('auto');
+      actions.setCabSwayEnabled?.(true);
       actions.clearPorscheClones();
       actions.releasePorsche();
       return {

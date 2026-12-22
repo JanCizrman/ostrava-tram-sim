@@ -2,6 +2,16 @@ import {
   DpoAnnouncementPlayer,
   type AnnouncementPlayOptions,
 } from './announcements.ts';
+import {
+  AUDIO_ENV_LOWPASS_CAB_CLOSED_HZ,
+  computeAudioMix,
+  createEmptyAudioMixOutput,
+  type AudioCameraView,
+  type AudioMixInput,
+  type AudioMixOutput,
+  type AudioWeatherKind,
+  type TramAudioProfile,
+} from './audioMixModel.ts';
 import { DispatchAudioManager } from './dispatchRadio.ts';
 
 export interface TramAudioUpdateParams {
@@ -12,6 +22,23 @@ export interface TramAudioUpdateParams {
   readonly magneticBrake: boolean;
   readonly inSwitchZone: boolean;
   readonly curveRadiusMeters?: number;
+  readonly cameraView?: AudioCameraView;
+  readonly doorsOpen?: boolean;
+  readonly weather?: AudioWeatherKind;
+  readonly wipersActive?: boolean;
+  readonly vehicleProfile?: TramAudioProfile;
+  readonly switchImpact?: number;
+}
+
+export interface AudioTelemetrySnapshot {
+  readonly audioProfile: TramAudioProfile;
+  readonly muted: boolean;
+  readonly unlocked: boolean;
+  readonly environmentLowpassHz: number;
+  readonly tractionGain: number;
+  readonly rollingGain: number;
+  readonly squealGain: number;
+  readonly rainGlassGain: number;
 }
 
 export interface CityAmbientParams {
@@ -133,14 +160,26 @@ function getGlobalEnv(): GlobalAudioLike {
 export class TramAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private exteriorBus: GainNode | null = null;
+  private environmentLowpass: BiquadFilterNode | null = null;
   private masterVolume = 0.8;
   private muted = false;
+  private audioProfile: TramAudioProfile = 'modern_igbt';
   private tractionOscA: OscillatorNode | null = null;
   private tractionOscB: OscillatorNode | null = null;
+  private tractionOscC: OscillatorNode | null = null;
+  private tractionBandpass: BiquadFilterNode | null = null;
+  private tractionLowpass: BiquadFilterNode | null = null;
+  private tractionPulseLfo: OscillatorNode | null = null;
+  private tractionPulseDepth: GainNode | null = null;
   private tractionGain: GainNode | null = null;
+  private rumbleFilter: BiquadFilterNode | null = null;
   private rumbleGain: GainNode | null = null;
   private squealOsc: OscillatorNode | null = null;
+  private squealNoiseFilter: BiquadFilterNode | null = null;
+  private squealLfo: OscillatorNode | null = null;
   private squealGain: GainNode | null = null;
+  private rainGlassGain: GainNode | null = null;
   private sandGain: GainNode | null = null;
   private magScrapeGain: GainNode | null = null;
   private magScrapeFilter: BiquadFilterNode | null = null;
@@ -158,7 +197,21 @@ export class TramAudioEngine {
   private readonly dispatchRadio: DispatchAudioManager;
   private noiseBuffer: AudioBuffer | null = null;
   private wheelDistAccum = 0;
+  private prevInSwitchZone = false;
+  private lastEnvironmentLowpassHz = AUDIO_ENV_LOWPASS_CAB_CLOSED_HZ;
   private vehiclePitchMultiplier = 1.0;
+  private readonly mixInputScratch: AudioMixInput = {
+    speedKmh: 0,
+    throttleBrake: 0,
+    vehicleProfile: 'modern_igbt',
+    curvature: 0,
+    switchImpact: 0,
+    doorsOpen: false,
+    weather: 'clear',
+    wipersActive: false,
+    cameraView: 'cab',
+  };
+  private readonly lastMix: AudioMixOutput = createEmptyAudioMixOutput();
   private lastAnnouncedStopKey = '';
   private speechTimerId: ReturnType<typeof setTimeout> | null = null;
   private announcementBusyUntilMs = 0;
@@ -198,6 +251,46 @@ export class TramAudioEngine {
 
   setVehiclePitchMultiplier(multiplier: number): void {
     this.vehiclePitchMultiplier = Math.max(0.5, Math.min(1.4, multiplier));
+  }
+
+  setTramAudioProfile(profile: TramAudioProfile): void {
+    if (this.audioProfile === profile) return;
+    this.audioProfile = profile;
+    this.applyTractionWaveforms();
+  }
+
+  getTramAudioProfile(): TramAudioProfile {
+    return this.audioProfile;
+  }
+
+  getAudioTelemetry(): AudioTelemetrySnapshot {
+    return {
+      audioProfile: this.audioProfile,
+      muted: this.muted,
+      unlocked: this.isUnlocked(),
+      environmentLowpassHz: Math.round(this.lastEnvironmentLowpassHz),
+      tractionGain: Math.round(this.lastMix.tractionGain * 1000) / 1000,
+      rollingGain: Math.round(this.lastMix.rollingGain * 1000) / 1000,
+      squealGain: Math.round(this.lastMix.squealGain * 1000) / 1000,
+      rainGlassGain: Math.round(this.lastMix.rainGlassGain * 1000) / 1000,
+    };
+  }
+
+  private applyTractionWaveforms(): void {
+    if (!this.tractionOscA || !this.tractionOscB || !this.tractionOscC) return;
+    try {
+      if (this.audioProfile === 'classic_t3') {
+        this.tractionOscA.type = 'sawtooth';
+        this.tractionOscB.type = 'triangle';
+        this.tractionOscC.type = 'sine';
+      } else {
+        this.tractionOscA.type = 'triangle';
+        this.tractionOscB.type = 'sine';
+        this.tractionOscC.type = 'sine';
+      }
+    } catch {
+      // Ignore oscillator waveform errors on restricted implementations
+    }
   }
 
   setMasterVolume(volume01: number): void {
@@ -303,11 +396,36 @@ export class TramAudioEngine {
 
         const master = ctx.createGain();
         master.gain.value = this.muted ? 0 : 0.35 * this.masterVolume;
-        master.connect(ctx.destination);
+
+        if (typeof ctx.createDynamicsCompressor === 'function') {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -14;
+          comp.knee.value = 18;
+          comp.ratio.value = 6;
+          comp.attack.value = 0.004;
+          comp.release.value = 0.14;
+          master.connect(comp);
+          comp.connect(ctx.destination);
+        } else {
+          master.connect(ctx.destination);
+        }
         this.masterGain = master;
 
+        const envLowpass = ctx.createBiquadFilter();
+        envLowpass.type = 'lowpass';
+        envLowpass.frequency.value = AUDIO_ENV_LOWPASS_CAB_CLOSED_HZ;
+        envLowpass.Q.value = 0.7;
+
+        const exteriorBus = ctx.createGain();
+        exteriorBus.gain.value = 1;
+        exteriorBus.connect(envLowpass);
+        envLowpass.connect(master);
+
+        this.environmentLowpass = envLowpass;
+        this.exteriorBus = exteriorBus;
+
         this.noiseBuffer = this.createNoiseBuffer(ctx, 1.5);
-        this.setupContinuousGraphs(ctx, master);
+        this.setupContinuousGraphs(ctx, master, exteriorBus);
       }
 
       if (this.ctx && this.ctx.state === 'suspended') {
@@ -333,11 +451,17 @@ export class TramAudioEngine {
     return buffer;
   }
 
-  private setupContinuousGraphs(ctx: AudioContext, master: GainNode): void {
-    // 1. IGBT traction inverter whine
-    const tractionFilter = ctx.createBiquadFilter();
-    tractionFilter.type = 'lowpass';
-    tractionFilter.frequency.value = 1600;
+  private setupContinuousGraphs(ctx: AudioContext, master: GainNode, exteriorBus: GainNode): void {
+    // 1. Multi-harmonic traction drive (IGBT whine vs classic T3 pulsing thyristor/accelerator)
+    const tractionBandpass = ctx.createBiquadFilter();
+    tractionBandpass.type = 'peaking';
+    tractionBandpass.frequency.value = 520;
+    tractionBandpass.Q.value = 1.6;
+    tractionBandpass.gain.value = 4.5;
+
+    const tractionLowpass = ctx.createBiquadFilter();
+    tractionLowpass.type = 'lowpass';
+    tractionLowpass.frequency.value = 2100;
 
     const tractionGain = ctx.createGain();
     tractionGain.gain.value = 0;
@@ -350,23 +474,48 @@ export class TramAudioEngine {
     oscB.type = 'sine';
     oscB.frequency.value = 360;
 
-    const oscBGain = ctx.createGain();
-    oscBGain.gain.value = 0.45;
+    const oscC = ctx.createOscillator();
+    oscC.type = 'sine';
+    oscC.frequency.value = 540;
 
-    oscA.connect(tractionFilter);
+    const oscBGain = ctx.createGain();
+    oscBGain.gain.value = 0.42;
+    const oscCGain = ctx.createGain();
+    oscCGain.gain.value = 0.2;
+
+    const pulseLfo = ctx.createOscillator();
+    pulseLfo.type = 'triangle';
+    pulseLfo.frequency.value = 22;
+    const pulseDepth = ctx.createGain();
+    pulseDepth.gain.value = 0;
+    pulseLfo.connect(pulseDepth);
+    pulseDepth.connect(tractionGain.gain);
+    pulseLfo.start();
+
+    oscA.connect(tractionBandpass);
     oscB.connect(oscBGain);
-    oscBGain.connect(tractionFilter);
-    tractionFilter.connect(tractionGain);
+    oscBGain.connect(tractionBandpass);
+    oscC.connect(oscCGain);
+    oscCGain.connect(tractionBandpass);
+    tractionBandpass.connect(tractionLowpass);
+    tractionLowpass.connect(tractionGain);
     tractionGain.connect(master);
 
     oscA.start();
     oscB.start();
+    oscC.start();
 
     this.tractionOscA = oscA;
     this.tractionOscB = oscB;
+    this.tractionOscC = oscC;
+    this.tractionBandpass = tractionBandpass;
+    this.tractionLowpass = tractionLowpass;
+    this.tractionPulseLfo = pulseLfo;
+    this.tractionPulseDepth = pulseDepth;
     this.tractionGain = tractionGain;
+    this.applyTractionWaveforms();
 
-    // 2. Continuous wheel rolling rumble
+    // 2. Continuous wheel rolling rumble (routed via dynamic exterior low-pass bus)
     if (this.noiseBuffer) {
       const rumbleSrc = ctx.createBufferSource();
       rumbleSrc.buffer = this.noiseBuffer;
@@ -375,38 +524,63 @@ export class TramAudioEngine {
       const rumbleFilter = ctx.createBiquadFilter();
       rumbleFilter.type = 'bandpass';
       rumbleFilter.frequency.value = 140;
-      rumbleFilter.Q.value = 0.9;
+      rumbleFilter.Q.value = 0.85;
 
       const rumbleGain = ctx.createGain();
       rumbleGain.gain.value = 0;
 
       rumbleSrc.connect(rumbleFilter);
       rumbleFilter.connect(rumbleGain);
-      rumbleGain.connect(master);
+      rumbleGain.connect(exteriorBus);
       rumbleSrc.start();
 
+      this.rumbleFilter = rumbleFilter;
       this.rumbleGain = rumbleGain;
     }
 
-    // 3. Sharp curve flange squeal
-    const squealFilter = ctx.createBiquadFilter();
-    squealFilter.type = 'bandpass';
-    squealFilter.frequency.value = 2850;
-    squealFilter.Q.value = 6.5;
-
+    // 3. Sharp curve flange squeal (muted metallic narrow bandpass noise + gentle sine accent)
     const squealGain = ctx.createGain();
     squealGain.gain.value = 0;
 
-    const squealOsc = ctx.createOscillator();
-    squealOsc.type = 'sawtooth';
-    squealOsc.frequency.value = 2850;
+    const squealModGain = ctx.createGain();
+    squealModGain.gain.value = 1;
+    const squealLfo = ctx.createOscillator();
+    squealLfo.type = 'sine';
+    squealLfo.frequency.value = 6.5;
+    const squealLfoDepth = ctx.createGain();
+    squealLfoDepth.gain.value = 0.25;
+    squealLfo.connect(squealLfoDepth);
+    squealLfoDepth.connect(squealModGain.gain);
+    squealLfo.start();
 
-    squealOsc.connect(squealFilter);
-    squealFilter.connect(squealGain);
-    squealGain.connect(master);
+    const squealOsc = ctx.createOscillator();
+    squealOsc.type = 'sine';
+    squealOsc.frequency.value = 2480;
+    const squealOscGain = ctx.createGain();
+    squealOscGain.gain.value = 0.18;
+    squealOsc.connect(squealOscGain);
+    squealOscGain.connect(squealModGain);
     squealOsc.start();
 
+    if (this.noiseBuffer) {
+      const squealNoise = ctx.createBufferSource();
+      squealNoise.buffer = this.noiseBuffer;
+      squealNoise.loop = true;
+      const squealFilter = ctx.createBiquadFilter();
+      squealFilter.type = 'bandpass';
+      squealFilter.frequency.value = 2480;
+      squealFilter.Q.value = 14;
+      squealNoise.connect(squealFilter);
+      squealFilter.connect(squealModGain);
+      squealNoise.start();
+      this.squealNoiseFilter = squealFilter;
+    }
+
+    squealModGain.connect(squealGain);
+    squealGain.connect(exteriorBus);
+
     this.squealOsc = squealOsc;
+    this.squealLfo = squealLfo;
     this.squealGain = squealGain;
 
     // 4. Continuous pneumatic sand spray hiss loop (strictly high-frequency 2.6-6 kHz)
@@ -431,7 +605,7 @@ export class TramAudioEngine {
       sandSrc.connect(sandFilter);
       sandFilter.connect(sandPeak);
       sandPeak.connect(sandGain);
-      sandGain.connect(master);
+      sandGain.connect(exteriorBus);
       sandSrc.start();
       this.sandGain = sandGain;
     }
@@ -468,7 +642,7 @@ export class TramAudioEngine {
       magSrc.connect(magFilter);
       magFilter.connect(magRes);
       magRes.connect(magGain);
-      magGain.connect(master);
+      magGain.connect(exteriorBus);
       magSrc.start();
 
       this.magScrapeFilter = magFilter;
@@ -488,7 +662,7 @@ export class TramAudioEngine {
     slipGain.gain.value = 0;
     slipOsc.connect(slipFilter);
     slipFilter.connect(slipGain);
-    slipGain.connect(master);
+    slipGain.connect(exteriorBus);
     slipOsc.start();
     this.slipOsc = slipOsc;
     this.slipGain = slipGain;
@@ -500,12 +674,12 @@ export class TramAudioEngine {
     const sirenGain = ctx.createGain();
     sirenGain.gain.value = 0;
     sirenOsc.connect(sirenGain);
-    sirenGain.connect(master);
+    sirenGain.connect(exteriorBus);
     sirenOsc.start();
     this.sirenOsc = sirenOsc;
     this.sirenGain = sirenGain;
 
-    // 7. Subtle Ostrava urban ambient bed (distant traffic, breeze, rain)
+    // 7. Subtle Ostrava urban ambient bed (distant traffic, breeze, rain) + cab windshield rain
     if (this.noiseBuffer) {
       const trafficSrc = ctx.createBufferSource();
       trafficSrc.buffer = this.noiseBuffer;
@@ -517,7 +691,7 @@ export class TramAudioEngine {
       trafficGain.gain.value = 0;
       trafficSrc.connect(trafficFilter);
       trafficFilter.connect(trafficGain);
-      trafficGain.connect(master);
+      trafficGain.connect(exteriorBus);
       trafficSrc.start();
       this.cityTrafficGain = trafficGain;
 
@@ -532,7 +706,7 @@ export class TramAudioEngine {
       windGain.gain.value = 0;
       windSrc.connect(windFilter);
       windFilter.connect(windGain);
-      windGain.connect(master);
+      windGain.connect(exteriorBus);
       windSrc.start();
       this.cityWindGain = windGain;
 
@@ -546,9 +720,24 @@ export class TramAudioEngine {
       rainGain.gain.value = 0;
       rainSrc.connect(rainFilter);
       rainFilter.connect(rainGain);
-      rainGain.connect(master);
+      rainGain.connect(exteriorBus);
       rainSrc.start();
       this.cityRainGain = rainGain;
+
+      const rainGlassSrc = ctx.createBufferSource();
+      rainGlassSrc.buffer = this.noiseBuffer;
+      rainGlassSrc.loop = true;
+      const rainGlassFilter = ctx.createBiquadFilter();
+      rainGlassFilter.type = 'bandpass';
+      rainGlassFilter.frequency.value = 1750;
+      rainGlassFilter.Q.value = 0.75;
+      const rainGlassGain = ctx.createGain();
+      rainGlassGain.gain.value = 0;
+      rainGlassSrc.connect(rainGlassFilter);
+      rainGlassFilter.connect(rainGlassGain);
+      rainGlassGain.connect(master);
+      rainGlassSrc.start();
+      this.rainGlassGain = rainGlassGain;
     }
   }
 
@@ -1206,33 +1395,118 @@ export class TramAudioEngine {
     }
   }
 
-  private triggerWheelClack(metallicSwitch: boolean, speedMs: number): void {
+  /**
+   * Subtle mechanical cab switch click (switch throw, sander, wipers, cruise, reverser).
+   */
+  playCabSwitchClick(pitchHz = 1150): void {
+    if (this.disposed || this.muted) return;
     const ctx = this.ctx;
     const master = this.masterGain;
-    if (!ctx || !master) {
+    if (!ctx || !master || ctx.state !== 'running') return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(Math.max(300, Math.min(2600, pitchHz)), now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(180, pitchHz * 0.45), now + 0.018);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.09, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+      osc.connect(gain);
+      gain.connect(master);
+      osc.start(now);
+      osc.stop(now + 0.028);
+
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(Math.max(900, Math.min(3400, pitchHz * 1.6)), now);
+        filt.Q.setValueAtTime(3.0, now);
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.0001, now);
+        nGain.gain.linearRampToValueAtTime(0.055, now + 0.0015);
+        nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+        src.connect(filt);
+        filt.connect(nGain);
+        nGain.connect(master);
+        src.start(now);
+        src.stop(now + 0.022);
+      }
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  /**
+   * Soft rubber blade swish when windshield wipers reverse direction inside the cab.
+   */
+  playWiperSwish(direction: 1 | -1, gainScale = 1): void {
+    if (this.disposed || this.muted) return;
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    if (!ctx || !master || !this.noiseBuffer || ctx.state !== 'running') return;
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'bandpass';
+      const startHz = direction === 1 ? 620 : 880;
+      const endHz = direction === 1 ? 940 : 540;
+      filt.frequency.setValueAtTime(startHz, now);
+      filt.frequency.linearRampToValueAtTime(endHz, now + 0.09);
+      filt.Q.setValueAtTime(1.8, now);
+      const gain = ctx.createGain();
+      const peak = Math.max(0.005, Math.min(0.06, 0.032 * gainScale));
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(peak, now + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+      src.connect(filt);
+      filt.connect(gain);
+      gain.connect(master);
+      src.start(now);
+      src.stop(now + 0.11);
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  private triggerWheelClack(metallicSwitch: boolean, speedMs: number, impactScale = 1): void {
+    const ctx = this.ctx;
+    const target = this.exteriorBus ?? this.masterGain;
+    if (!ctx || !target) {
       return;
     }
 
     try {
       const now = ctx.currentTime;
-      const intensity = Math.min(1, Math.max(0.18, Math.abs(speedMs) / 14));
-      const offsets = metallicSwitch ? [0, 0.09, 0.22] : [0, 0.11];
+      const absSpeed = Math.abs(speedMs);
+      const intensity = Math.min(1, Math.max(0.18, absSpeed / 14)) * Math.max(0.4, Math.min(1.25, impactScale));
+      const spacing = Math.max(0.65, Math.min(1.35, 10 / Math.max(5, absSpeed)));
+      // Double-axle "ta-dam" rhythmic bogie pass on switches, softer joint pair on rails
+      const offsets = metallicSwitch
+        ? [0, 0.085 * spacing, 0.24 * spacing, 0.325 * spacing]
+        : [0, 0.11 * spacing];
 
-      for (const offset of offsets) {
-        const t0 = now + offset;
+      for (let i = 0; i < offsets.length; i++) {
+        const t0 = now + offsets[i];
+        const accent = metallicSwitch ? (i % 2 === 0 ? 1.0 : 0.78) : i === 0 ? 0.9 : 0.72;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = metallicSwitch ? 'triangle' : 'sine';
-        const baseFreq = metallicSwitch ? 210 : 108;
+        const baseFreq = metallicSwitch ? 205 : 108;
         osc.frequency.setValueAtTime(baseFreq, t0);
         osc.frequency.exponentialRampToValueAtTime(48, t0 + 0.06);
 
         gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime((metallicSwitch ? 0.3 : 0.2) * intensity, t0 + 0.005);
+        gain.gain.linearRampToValueAtTime((metallicSwitch ? 0.28 : 0.18) * intensity * accent, t0 + 0.005);
         gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
 
         osc.connect(gain);
-        gain.connect(master);
+        gain.connect(target);
         osc.start(t0);
         osc.stop(t0 + 0.09);
 
@@ -1245,11 +1519,11 @@ export class TramAudioEngine {
           nFilter.Q.setValueAtTime(2.5, t0);
           const nGain = ctx.createGain();
           nGain.gain.setValueAtTime(0.0001, t0);
-          nGain.gain.linearRampToValueAtTime(0.16 * intensity, t0 + 0.004);
+          nGain.gain.linearRampToValueAtTime(0.15 * intensity * accent, t0 + 0.004);
           nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.06);
           nSrc.connect(nFilter);
           nFilter.connect(nGain);
-          nGain.connect(master);
+          nGain.connect(target);
           nSrc.start(t0);
           nSrc.stop(t0 + 0.07);
         }
@@ -1269,6 +1543,30 @@ export class TramAudioEngine {
       this.pendingStopAnnouncement = null;
       this.announceNextStop(pending.stopName, pending.options);
     }
+
+    const activeProfile = params.vehicleProfile ?? this.audioProfile;
+    if (activeProfile !== this.audioProfile) {
+      this.setTramAudioProfile(activeProfile);
+    }
+
+    const r = params.curveRadiusMeters ?? Infinity;
+    const enteringSwitch = params.inSwitchZone && !this.prevInSwitchZone;
+    this.prevInSwitchZone = params.inSwitchZone;
+
+    // Zero-allocation audio mix computation (also updates telemetry even before audio unlock)
+    const mi = this.mixInputScratch;
+    mi.speedKmh = params.speedMs * 3.6;
+    mi.throttleBrake = params.controller;
+    mi.vehicleProfile = activeProfile;
+    mi.curvature = Number.isFinite(r) && Math.abs(r) > 1 ? 1 / r : 0;
+    mi.switchImpact = params.switchImpact ?? (enteringSwitch ? 1 : 0);
+    mi.doorsOpen = Boolean(params.doorsOpen);
+    mi.weather = params.weather ?? 'clear';
+    mi.wipersActive = Boolean(params.wipersActive);
+    mi.cameraView = params.cameraView ?? 'cab';
+    const mix = computeAudioMix(mi, this.lastMix);
+    this.lastEnvironmentLowpassHz = mix.environmentLowpassHz;
+
     if (!this.ctx || this.ctx.state !== 'running') {
       return;
     }
@@ -1277,48 +1575,94 @@ export class TramAudioEngine {
       const now = this.ctx.currentTime;
       const absSpeed = Math.abs(params.speedMs);
 
-      // Inverter tone modulated by speed + effort + vehicle profile pitch
-      if (this.tractionOscA && this.tractionOscB && this.tractionGain) {
-        const tSpec = computeTractionFreqHz(params.speedMs, params.controller);
+      // 1. Dynamic interior/exterior low-pass filter
+      if (this.environmentLowpass) {
+        this.environmentLowpass.frequency.setTargetAtTime(mix.environmentLowpassHz, now, 0.14);
+      }
+
+      // 2. Multi-harmonic traction drive (modern IGBT vs classic T3 thyristor)
+      if (this.tractionOscA && this.tractionOscB && this.tractionOscC && this.tractionGain) {
+        const pitchScale = activeProfile === 'classic_t3' ? 1.0 : this.vehiclePitchMultiplier;
         this.tractionOscA.frequency.setTargetAtTime(
-          tSpec.freqA * this.vehiclePitchMultiplier,
+          Math.min(1800, mix.tractionFreq1Hz * pitchScale),
           now,
           0.06
         );
         this.tractionOscB.frequency.setTargetAtTime(
-          tSpec.freqB * this.vehiclePitchMultiplier,
+          Math.min(2600, mix.tractionFreq2Hz * pitchScale),
           now,
           0.06
         );
+        this.tractionOscC.frequency.setTargetAtTime(
+          Math.min(3200, mix.tractionFreq3Hz * pitchScale),
+          now,
+          0.06
+        );
+        if (this.tractionBandpass) {
+          this.tractionBandpass.frequency.setTargetAtTime(mix.tractionBandpassHz, now, 0.08);
+        }
+        if (this.tractionLowpass) {
+          this.tractionLowpass.frequency.setTargetAtTime(
+            activeProfile === 'classic_t3' ? 1150 : 2500,
+            now,
+            0.08
+          );
+        }
         const targetGain =
-          tSpec.gain > 0 ? Math.min(0.16, tSpec.gain + (params.braking ? 0.03 : 0)) : 0;
+          !this.muted && mix.tractionGain > 0
+            ? Math.min(0.18, mix.tractionGain + (params.braking ? 0.025 : 0))
+            : 0;
         this.tractionGain.gain.setTargetAtTime(targetGain, now, 0.08);
+
+        if (this.tractionPulseLfo && this.tractionPulseDepth) {
+          const pulseDepth =
+            !this.muted && mix.tractionPulseHz > 0 && targetGain > 0.005 ? targetGain * 0.22 : 0;
+          this.tractionPulseLfo.frequency.setTargetAtTime(
+            Math.max(12, mix.tractionPulseHz || 18),
+            now,
+            0.06
+          );
+          this.tractionPulseDepth.gain.setTargetAtTime(pulseDepth, now, 0.06);
+        }
       }
 
-      // Rolling noise floor
+      // 3. Rolling noise floor + speed-linked filter
       if (this.rumbleGain) {
-        const rumbleTarget = absSpeed > 0.2 ? Math.min(0.14, absSpeed * 0.011) : 0;
-        this.rumbleGain.gain.setTargetAtTime(rumbleTarget, now, 0.08);
+        this.rumbleGain.gain.setTargetAtTime(this.muted ? 0 : mix.rollingGain, now, 0.08);
+      }
+      if (this.rumbleFilter) {
+        this.rumbleFilter.frequency.setTargetAtTime(mix.rollingFilterHz, now, 0.08);
       }
 
-      // Sharp curve flange squeal
-      if (this.squealOsc && this.squealGain) {
-        const r = params.curveRadiusMeters ?? Infinity;
-        const squealTarget = computeCurveSquealGain(params.speedMs, r);
-        this.squealOsc.frequency.setTargetAtTime(2700 + Math.min(600, absSpeed * 40), now, 0.08);
-        this.squealGain.gain.setTargetAtTime(squealTarget, now, 0.08);
+      // 4. Muted curve flange squeal (only sharp curves > 12 km/h)
+      if (this.squealGain) {
+        this.squealGain.gain.setTargetAtTime(this.muted ? 0 : mix.squealGain, now, 0.1);
+      }
+      if (this.squealOsc) {
+        this.squealOsc.frequency.setTargetAtTime(mix.squealFreqHz, now, 0.08);
+      }
+      if (this.squealNoiseFilter) {
+        this.squealNoiseFilter.frequency.setTargetAtTime(mix.squealFreqHz, now, 0.08);
       }
 
-      // Magnetic rail-brake scrape modulated by speed (stops when stationary)
+      // 5. Windshield rain layer
+      if (this.rainGlassGain) {
+        this.rainGlassGain.gain.setTargetAtTime(this.muted ? 0 : mix.rainGlassGain, now, 0.18);
+      }
+
+      // 6. Magnetic rail-brake scrape modulated by speed (stops when stationary)
       this.setMagneticBrakeScrape(params.magneticBrake, params.speedMs);
 
-      // Rail joint & switch clacking
-      if (absSpeed > 0.35 && params.dt > 0) {
-        this.wheelDistAccum += absSpeed * Math.min(0.1, params.dt);
-        const intervalMeters = params.inSwitchZone ? 3.8 : 11.2;
+      // 7. Rail joint & double-axle switch clacking
+      if (enteringSwitch && absSpeed > 0.6 && !this.muted) {
+        this.triggerWheelClack(true, absSpeed, 1.05);
+        this.wheelDistAccum = 0;
+      } else if (absSpeed > 0.35 && params.dt > 0 && !this.muted) {
+        this.wheelDistAccum += Math.min(30, absSpeed) * Math.min(0.1, params.dt);
+        const intervalMeters = params.inSwitchZone ? 4.2 : 11.2;
         if (this.wheelDistAccum >= intervalMeters) {
           this.wheelDistAccum %= intervalMeters;
-          this.triggerWheelClack(params.inSwitchZone, absSpeed);
+          this.triggerWheelClack(params.inSwitchZone, absSpeed, 1.0);
         }
       }
     } catch {
@@ -1334,7 +1678,10 @@ export class TramAudioEngine {
     try {
       this.tractionOscA?.stop();
       this.tractionOscB?.stop();
+      this.tractionOscC?.stop();
+      this.tractionPulseLfo?.stop();
       this.squealOsc?.stop();
+      this.squealLfo?.stop();
       this.magScrapeLfo?.stop();
       this.slipOsc?.stop();
       this.sirenOsc?.stop();

@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { ArticulatedPose } from '../core/index.ts';
+import {
+  createCabSwayState,
+  stepCabSway,
+  type ArticulatedPose,
+} from '../core/index.ts';
 import {
   CAMERA_FAR,
   CAMERA_NEAR_CAB,
@@ -14,6 +18,8 @@ export interface CabMotionParams {
   readonly speedMs: number;
   readonly accelMs2: number;
   readonly inSwitchZone: boolean;
+  readonly lateralCurvature?: number;
+  readonly switchImpactPulse?: number;
 }
 
 export class TramCameraController {
@@ -32,10 +38,8 @@ export class TramCameraController {
   private dragLastX = 0;
   private dragLastY = 0;
 
-  private smoothedPitch = 0;
-  private smoothedRoll = 0;
-  private smoothedBounceY = 0;
-  private railJointAccum = 0;
+  private readonly cabSwayState = createCabSwayState();
+  private cabSwayEnabled = true;
   private chaseDirX = 0;
   private chaseDirZ = 1;
   private shakeTimeRemainingSec = 0;
@@ -132,6 +136,23 @@ export class TramCameraController {
       default:
         return 'Volná kamera';
     }
+  }
+
+  setCabSwayEnabled(enabled: boolean): void {
+    this.cabSwayEnabled = enabled;
+  }
+
+  isCabSwayEnabled(): boolean {
+    return this.cabSwayEnabled;
+  }
+
+  setMode(mode: CameraMode): CameraMode {
+    let guard = 0;
+    while (this.mode !== mode && guard < 4) {
+      this.toggleMode();
+      guard++;
+    }
+    return this.mode;
   }
 
   toggleMode(): CameraMode {
@@ -234,28 +255,21 @@ export class TramCameraController {
     this.chaseDirX /= dirLen;
     this.chaseDirZ /= dirLen;
 
-    // Physical suspension pitch/bounce in cab
-    this.railJointAccum += Math.abs(speedMs) * dt;
-    const jointPulse =
-      Math.abs(speedMs) > 0.5
-        ? Math.sin((this.railJointAccum / 11.2) * Math.PI * 2) * 0.0055 * Math.min(1, Math.abs(speedMs) / 8)
-        : 0;
-    const switchJolt =
-      inSwitch && Math.abs(speedMs) > 0.6
-        ? Math.sin(this.railJointAccum * 6.0) * 0.018
-        : 0;
-    const targetPitch = Math.max(-0.025, Math.min(0.025, -accelMs2 * 0.009));
+    // Zero-alloc physical cab sway / head-bob (safely clamped even at 200 / -150 km/h)
     const headingDiff = Math.atan2(
       Math.sin(pose.frontSection.heading - pose.rearSection.heading),
       Math.cos(pose.frontSection.heading - pose.rearSection.heading)
     );
-    const targetRoll = Math.max(-0.018, Math.min(0.018, headingDiff * 0.08));
-    const targetBounce = jointPulse + switchJolt;
-
-    const damp = Math.min(1, dt * 8.5);
-    this.smoothedPitch += (targetPitch - this.smoothedPitch) * damp;
-    this.smoothedRoll += (targetRoll - this.smoothedRoll) * damp;
-    this.smoothedBounceY += (targetBounce - this.smoothedBounceY) * damp;
+    const sway = stepCabSway(this.cabSwayState, {
+      dt,
+      speedMs,
+      accelMs2,
+      lateralCurvature: motion?.lateralCurvature ?? 0,
+      articulationDiffRad: headingDiff,
+      inSwitchZone: inSwitch,
+      switchImpactPulse: motion?.switchImpactPulse,
+      enabled: this.cabSwayEnabled,
+    });
 
     let shakeX = 0;
     let shakeY = 0;
@@ -291,21 +305,21 @@ export class TramCameraController {
       );
     } else {
       const yaw = pose.cabEye.heading + this.cabYawOffset;
-      const pitch = this.cabPitchOffset + this.smoothedPitch;
+      const pitch = this.cabPitchOffset + sway.pitchRad;
       const cosPitch = Math.cos(pitch);
       const lookX = Math.sin(yaw) * cosPitch;
       const lookY = Math.sin(pitch);
       const lookZ = Math.cos(yaw) * cosPitch;
-      const eyeY = 2.34 + this.smoothedBounceY + shakeY;
+      const eyeY = 2.34 + sway.bounceY + shakeY;
       // Step 0.42m back from windshield plane so desk, lever, lamps, mirrors & overhead panel are framed
       const eyeX = pose.cabEye.x - Math.sin(pose.cabEye.heading) * 0.42 + shakeX;
       const eyeZ = pose.cabEye.z - Math.cos(pose.cabEye.heading) * 0.42;
 
       this.camera.position.set(eyeX, eyeY, eyeZ);
       this.camera.up.set(
-        -Math.cos(yaw) * Math.sin(this.smoothedRoll),
-        Math.cos(this.smoothedRoll),
-        Math.sin(yaw) * Math.sin(this.smoothedRoll)
+        -Math.cos(yaw) * Math.sin(sway.rollRad),
+        Math.cos(sway.rollRad),
+        Math.sin(yaw) * Math.sin(sway.rollRad)
       );
       this.camera.lookAt(
         eyeX + lookX * 35,

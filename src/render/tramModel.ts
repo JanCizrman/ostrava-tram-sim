@@ -5,9 +5,14 @@ import { getSharedTextureLibrary } from './textures.ts';
 import { getTramLiveryTextures } from './vehicleTextures.ts';
 import {
   buildInteriorPassengerSlots,
+  computeCabBacklightFactor,
+  computeLeverPitchRad,
   computeVisibleInteriorPassengerCount,
+  commitCabDisplaySignature,
+  createCabDisplayThrottleState,
   getCockyDots,
   getTramDriveProfile,
+  isCabDisplayIntervalDue,
   splitVisibleSlotsBySection,
   type ArticulatedPose,
   type DoorPhase,
@@ -28,14 +33,24 @@ export interface CabInstrumentState {
   readonly controller: number;
   readonly notchIndex?: number;
   readonly magneticBrakeActive: boolean;
+  readonly emergencyBrake?: boolean;
   readonly braking?: boolean;
   readonly switchAhead?: boolean;
+  readonly switchDirectionLabel?: string | null;
+  readonly switchDistanceMeters?: number | null;
   readonly slipperyRails?: boolean;
   readonly wheelSlipActive?: boolean;
   readonly sandingActive?: boolean;
+  readonly cruiseActive?: boolean;
+  readonly cruiseTargetKmh?: number | null;
   readonly blinkerState?: 'none' | 'left' | 'right' | 'hazard';
   readonly blinkerPhaseOn?: boolean;
   readonly nextStopName?: string | null;
+  readonly lineNumber?: string;
+  readonly formattedDeviation?: string;
+  readonly scheduleDeviationSec?: number;
+  readonly wiperModeLabel?: string;
+  readonly isCabView?: boolean;
   readonly upcomingSignal: UpcomingTramSignal | null;
 }
 
@@ -143,7 +158,8 @@ export class StadlerTangoNF2 {
   private readonly cabDashCtx: CanvasRenderingContext2D;
   private readonly cabDashTexture: THREE.CanvasTexture;
   private cabDashMesh: THREE.Mesh | null = null;
-  private lastDashDrawMs = 0;
+  private readonly cabDashThrottle = createCabDisplayThrottleState();
+  private cabLeverCurrentRad = 0;
 
   private readonly cabInfoCanvas: HTMLCanvasElement;
   private readonly cabInfoCtx: CanvasRenderingContext2D;
@@ -153,10 +169,13 @@ export class StadlerTangoNF2 {
   private cabLeverPivot: THREE.Group | null = null;
   private wiperLeftPivot: THREE.Group | null = null;
   private wiperRightPivot: THREE.Group | null = null;
+  private cabBacklightMat: THREE.MeshStandardMaterial | null = null;
 
   private cabLampDoorsMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampBlinkLeftMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampBlinkRightMat: THREE.MeshStandardMaterial | null = null;
+  private cabLampSandMat: THREE.MeshStandardMaterial | null = null;
   private cabLampSwitchMat: THREE.MeshStandardMaterial | null = null;
-  private cabLampWarningMat: THREE.MeshStandardMaterial | null = null;
   private cabLampBrakeMat: THREE.MeshStandardMaterial | null = null;
 
   private readonly headlightMat: THREE.MeshStandardMaterial;
@@ -446,7 +465,7 @@ export class StadlerTangoNF2 {
 
     this.cabDashCanvas = document.createElement('canvas');
     this.cabDashCanvas.width = 512;
-    this.cabDashCanvas.height = 192;
+    this.cabDashCanvas.height = 256;
     this.cabDashCtx = this.cabDashCanvas.getContext('2d')!;
     this.cabDashTexture = new THREE.CanvasTexture(this.cabDashCanvas);
     this.cabDashTexture.colorSpace = THREE.SRGBColorSpace;
@@ -695,99 +714,194 @@ export class StadlerTangoNF2 {
 
       if (isFront) {
         const frontZ = length * 0.5;
+        // Dedicated matte charcoal rubber/console material so T3 blue livery doesn't tint wipers, gaskets & hood
+        const cabRubberMat = new THREE.MeshStandardMaterial({
+          color: 0x161b22,
+          roughness: 0.72,
+          metalness: 0.15,
+        });
+        // A-pillars with rubber windshield gaskets and driver grab handles (merged into cabRubberMat)
         for (const px of [-1.14, 1.14]) {
-          pushStatic(darkMask, makeTransformedBox(0.1, 1.38, 0.14, px, 2.38, frontZ + 0.42, -0.18));
+          const sign = px < 0 ? -1 : 1;
+          pushStatic(cabRubberMat, makeTransformedBox(0.11, 1.4, 0.14, px, 2.38, frontZ + 0.42, -0.18));
+          // Inner rubber seal trim
+          pushStatic(cabRubberMat, makeTransformedBox(0.032, 1.32, 0.045, px - sign * 0.065, 2.39, frontZ + 0.46, -0.18));
+          // Vertical interior grab handle
+          pushStatic(stepMetalMat, makeTransformedBox(0.022, 0.54, 0.026, px - sign * 0.11, 2.38, frontZ + 0.28, -0.14));
         }
-        pushStatic(darkMask, makeTransformedBox(width - 0.16, 0.16, 0.36, 0, 2.94, frontZ + 0.24));
+        // Overhead cab fascia, ventilation grille ribs, radio handset hook & top sun visor roller
+        pushStatic(cabRubberMat, makeTransformedBox(width - 0.16, 0.16, 0.36, 0, 2.94, frontZ + 0.24));
+        pushStatic(cabRubberMat, makeTransformedBox(width - 0.24, 0.06, 0.24, 0, 2.89, frontZ + 0.30));
+        // Ventilation slots bar
+        pushStatic(stepMetalMat, makeTransformedBox(0.32, 0.032, 0.02, -0.68, 2.89, frontZ + 0.18));
+        pushStatic(stepMetalMat, makeTransformedBox(0.32, 0.032, 0.02, 0.68, 2.89, frontZ + 0.18));
+        // Sun visor roller casing + compact tinted visor strip safely above overhead BUSE display
+        pushStatic(cabRubberMat, makeTransformedBox(1.52, 0.04, 0.055, 0, 2.91, frontZ + 0.41));
+        pushStatic(cabRubberMat, makeTransformedBox(1.44, 0.05, 0.012, 0, 2.865, frontZ + 0.42, -0.18));
+        // Bottom windshield rubber gasket
+        pushStatic(cabRubberMat, makeTransformedBox(2.2, 0.035, 0.055, 0, 1.98, frontZ + 0.58));
 
-        // Overhead cab BUSE / next-stop display positioned cleanly below top HUD bar
+        // Overhead cab BUSE / next-stop display positioned cleanly below visor & top HUD bar
         const infoMat = new THREE.MeshBasicMaterial({
           map: this.cabInfoTexture,
           toneMapped: false,
         });
         const cabInfoPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.13), infoMat);
-        cabInfoPlane.position.set(0, 2.75, frontZ + 0.38);
+        cabInfoPlane.position.set(0, 2.72, frontZ + 0.35);
         cabInfoPlane.rotation.y = Math.PI;
         cabInfoPlane.rotation.x = 0.2;
         sec.add(cabInfoPlane);
 
-        // Side-view mirrors mounted forward/inward of A-pillars so both are visible in cab view
+        // Side-view mirrors mounted forward/inward of A-pillars (glass panes merged into 1 mesh)
+        const mirrorGlassGeoms: THREE.BufferGeometry[] = [];
         for (const side of [-1, 1]) {
           pushStatic(
-            darkMask,
+            cabRubberMat,
             makeTransformedBox(0.16, 0.032, 0.22, side * (width * 0.5 + 0.01), 2.24, frontZ + 0.74)
           );
           pushStatic(
-            darkMask,
+            cabRubberMat,
             makeTransformedBox(0.055, 0.28, 0.12, side * 1.26, 2.24, frontZ + 0.86, 0, side * -0.25)
           );
-          const mirror = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.24), mirrorGlassMat);
-          mirror.position.set(side * 1.26, 2.24, frontZ + 0.795);
-          mirror.rotation.y = Math.PI + side * -0.25;
-          sec.add(mirror);
+          mirrorGlassGeoms.push(
+            makeTransformedPlane(
+              0.1,
+              0.24,
+              side * 1.26,
+              2.24,
+              frontZ + 0.795,
+              0,
+              Math.PI + side * -0.25
+            )
+          );
         }
+        sec.add(new THREE.Mesh(mergeBatch(mirrorGlassGeoms), mirrorGlassMat));
 
-        // Animated dual windshield wipers
+        // Animated dual windshield wipers (arm + blade merged into 1 mesh per pivot, charcoal rubber)
         const buildWiper = (wx: number): THREE.Group => {
           const pivot = new THREE.Group();
-          pivot.position.set(wx, 1.84, frontZ + 0.66);
+          pivot.position.set(wx, 1.94, frontZ + 0.63);
           pivot.rotation.x = -0.18;
-          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.68, 0.025), darkMask);
-          arm.position.set(0, 0.34, 0);
-          const blade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.52, 0.03), darkMask);
-          blade.position.set(0.02, 0.55, 0.01);
-          pivot.add(arm, blade);
+          const wiperGeom = mergeBatch([
+            makeTransformedBox(0.026, 0.72, 0.022, 0, 0.36, 0),
+            makeTransformedBox(0.022, 0.58, 0.026, 0.022, 0.54, 0.012),
+            makeTransformedBox(0.055, 0.05, 0.038, 0, 0.02, 0),
+          ]);
+          const wiperMesh = new THREE.Mesh(wiperGeom, cabRubberMat);
+          pivot.add(wiperMesh);
+          pivot.rotation.z = -1.46;
           sec.add(pivot);
           return pivot;
         };
-        this.wiperLeftPivot = buildWiper(-0.46);
+        this.wiperLeftPivot = buildWiper(-0.48);
         this.wiperRightPivot = buildWiper(0.32);
 
-        // Ergonomic 3D control desk & apron
-        pushStatic(darkMask, makeTransformedBox(1.94, 0.26, 0.46, 0, 1.86, frontZ + 0.36));
-        pushStatic(doorLowerMat, makeTransformedBox(1.94, 0.55, 0.18, 0, 1.48, frontZ + 0.26));
+        // Two-tier ergonomic DPO control desk, anti-glare hood, side armrests & timetable clipboard (all merged)
+        // Lower knee apron & main lower console
+        pushStatic(doorLowerMat, makeTransformedBox(2.04, 0.56, 0.2, 0, 1.48, frontZ + 0.24));
+        pushStatic(cabRubberMat, makeTransformedBox(2.06, 0.24, 0.46, 0, 1.855, frontZ + 0.36));
+        // Rear upper lip kept cleanly behind the 3D DPO screen
+        pushStatic(cabRubberMat, makeTransformedBox(1.88, 0.06, 0.2, 0, 1.98, frontZ + 0.50, 0.22));
+        // Anti-glare hood shroud framing the raised 3D DPO terminal cleanly from behind/above & sides
+        pushStatic(cabRubberMat, makeTransformedBox(0.80, 0.026, 0.12, 0.02, 2.278, frontZ + 0.405, 0.12));
+        pushStatic(cabRubberMat, makeTransformedBox(0.028, 0.25, 0.13, -0.37, 2.13, frontZ + 0.355, 0.54));
+        pushStatic(cabRubberMat, makeTransformedBox(0.028, 0.25, 0.13, 0.41, 2.13, frontZ + 0.355, 0.54));
+        // Left & right side armrests / wing consoles
+        pushStatic(cabRubberMat, makeTransformedBox(0.24, 0.11, 0.42, 0.96, 1.92, frontZ + 0.18));
+        pushStatic(cabRubberMat, makeTransformedBox(0.24, 0.11, 0.42, -0.96, 1.92, frontZ + 0.18));
+        pushStatic(doorLowerMat, makeTransformedBox(0.22, 0.03, 0.34, 0.96, 1.985, frontZ + 0.16));
+        pushStatic(doorLowerMat, makeTransformedBox(0.22, 0.03, 0.34, -0.96, 1.985, frontZ + 0.16));
+        // Timetable clipboard holder on driver's right (-X side when looking +Z), angled up toward driver
+        pushStatic(cabRubberMat, makeTransformedBox(0.22, 0.18, 0.018, -0.82, 2.085, frontZ + 0.25, 0.45, 0.32));
+        pushStatic(stepMetalMat, makeTransformedBox(0.09, 0.025, 0.024, -0.82, 2.165, frontZ + 0.28, 0.45, 0.32));
+        // Static paper sheet merged into bright roofWhite material (0 extra DC)
+        pushStatic(roofWhite, makeTransformedBox(0.18, 0.14, 0.008, -0.818, 2.089, frontZ + 0.237, 0.45, 0.32));
 
+        // Night backlight button clusters & subtle under-hood glow strip (1 merged mesh, 0 dynamic lights!)
+        const cabBacklightMat = new THREE.MeshStandardMaterial({
+          color: 0x334155,
+          emissive: 0x38bdf8,
+          emissiveIntensity: 0.0,
+          roughness: 0.35,
+          metalness: 0.2,
+        });
+        this.cabBacklightMat = cabBacklightMat;
+        const backlightGeoms: THREE.BufferGeometry[] = [
+          makeTransformedBox(0.72, 0.01, 0.014, 0.02, 2.262, frontZ + 0.375),
+          makeTransformedBox(0.22, 0.012, 0.014, -0.52, 2.002, frontZ + 0.24),
+        ];
+        // Rows of subtle tactile switch caps on left & right wings
+        for (let row = 0; row < 2; row++) {
+          for (let col = 0; col < 4; col++) {
+            backlightGeoms.push(
+              makeTransformedBox(
+                0.024,
+                0.014,
+                0.024,
+                -0.46 - col * 0.055,
+                2.004,
+                frontZ + 0.18 + row * 0.048
+              )
+            );
+            backlightGeoms.push(
+              makeTransformedBox(
+                0.024,
+                0.014,
+                0.024,
+                0.68 + col * 0.048,
+                2.002,
+                frontZ + 0.18 + row * 0.048
+              )
+            );
+          }
+        }
+        sec.add(new THREE.Mesh(mergeBatch(backlightGeoms), cabBacklightMat));
+
+        // Live 3D DPO onboard terminal / tachometer (`512x256` CanvasTexture, throttled, raised cleanly above desk)
         const screenMat = new THREE.MeshBasicMaterial({
           map: this.cabDashTexture,
           toneMapped: false,
         });
-        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.27), screenMat);
-        screen.position.set(0.02, 2.02, frontZ + 0.34);
+        const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.28), screenMat);
+        screen.position.set(0.02, 2.132, frontZ + 0.30);
         screen.rotation.order = 'YXZ';
         screen.rotation.y = Math.PI;
-        screen.rotation.x = -0.52;
+        screen.rotation.x = -0.56;
         sec.add(screen);
         this.cabDashMesh = screen;
 
         // Moving 3D Traction/Brake Controller Lever on driver's left (+X when looking +Z)
-        pushStatic(stepMetalMat, makeTransformedBox(0.14, 0.04, 0.22, 0.46, 1.98, frontZ + 0.34));
+        pushStatic(stepMetalMat, makeTransformedBox(0.14, 0.042, 0.24, 0.49, 1.99, frontZ + 0.31));
         const leverPivot = new THREE.Group();
-        leverPivot.position.set(0.46, 1.99, frontZ + 0.34);
-        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.2, 8), stepMetalMat);
-        shaft.position.set(0, 0.1, 0);
-        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.045, 0.055), safetyYellowMat);
-        grip.position.set(0, 0.2, 0);
+        leverPivot.position.set(0.49, 2.0, frontZ + 0.31);
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.21, 8), stepMetalMat);
+        shaft.position.set(0, 0.105, 0);
+        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.046, 0.056), safetyYellowMat);
+        grip.position.set(0, 0.21, 0);
         leverPivot.add(shaft, grip);
         sec.add(leverPivot);
         this.cabLeverPivot = leverPivot;
 
-        // 4 Physical Glowing Indicator Lamps on driver's right (-X when looking +Z)
-        const makeLamp = (lx: number, colorHex: number): THREE.MeshStandardMaterial => {
+        // 6 Physical Backlit Indicator Lamps on shared geometry (doors, blink L/R, sand, switch, brake/cruise)
+        const sharedLampGeom = new THREE.CylinderGeometry(0.021, 0.022, 0.024, 10);
+        const makeLamp = (lx: number, lz: number, colorHex: number): THREE.MeshStandardMaterial => {
           const mat = new THREE.MeshStandardMaterial({
             color: colorHex,
             emissive: colorHex,
-            emissiveIntensity: 0.2,
-            roughness: 0.25,
+            emissiveIntensity: 0.15,
+            roughness: 0.24,
           });
-          const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.025, 10), mat);
-          lamp.position.set(lx, 2.0, frontZ + 0.32);
+          const lamp = new THREE.Mesh(sharedLampGeom, mat);
+          lamp.position.set(lx, 2.012, frontZ + lz);
           sec.add(lamp);
           return mat;
         };
-        this.cabLampDoorsMat = makeLamp(-0.42, 0x22c55e);
-        this.cabLampSwitchMat = makeLamp(-0.5, 0x38bdf8);
-        this.cabLampWarningMat = makeLamp(-0.58, 0xf59e0b);
-        this.cabLampBrakeMat = makeLamp(-0.66, 0xef4444);
+        this.cabLampDoorsMat = makeLamp(-0.42, 0.33, 0x22c55e);
+        this.cabLampBlinkLeftMat = makeLamp(-0.49, 0.33, 0x4ade80);
+        this.cabLampBlinkRightMat = makeLamp(-0.56, 0.33, 0x4ade80);
+        this.cabLampSandMat = makeLamp(-0.63, 0.33, 0xf59e0b);
+        this.cabLampSwitchMat = makeLamp(-0.455, 0.275, 0x38bdf8);
+        this.cabLampBrakeMat = makeLamp(-0.545, 0.275, 0xef4444);
 
         // Side BUSE LED displays (merged into 1 mesh)
         const sideBuseGeoms = [-1, 1].map((side) => {
@@ -1109,9 +1223,13 @@ export class StadlerTangoNF2 {
 
   setWiperAngle01(angle01: number): void {
     const clamped = Math.max(0, Math.min(1, angle01));
-    const angle = -0.95 + clamped * 1.25;
+    const angle = -1.46 + clamped * 1.78;
     if (this.wiperLeftPivot) this.wiperLeftPivot.rotation.z = angle;
     if (this.wiperRightPivot) this.wiperRightPivot.rotation.z = angle;
+  }
+
+  getCabDisplayRedrawCount(): number {
+    return this.cabDashThrottle.redrawCount;
   }
 
   updateEffects(dt: number, braking: boolean): void {
@@ -1194,59 +1312,133 @@ export class StadlerTangoNF2 {
   }
 
   updateCabInstruments(state: CabInstrumentState, force = false): void {
+    const isCabView = state.isCabView !== false;
+
     if (this.cabLeverPivot) {
-      this.cabLeverPivot.rotation.x =
-        state.notchIndex !== undefined ? (state.notchIndex / 4) * 0.5 : state.controller * 0.44;
+      const targetPitch = computeLeverPitchRad({
+        controller: state.controller,
+        notchIndex: state.notchIndex,
+        emergencyBrake: state.emergencyBrake || state.magneticBrakeActive,
+      });
+      this.cabLeverCurrentRad += (targetPitch - this.cabLeverCurrentRad) * 0.22;
+      this.cabLeverPivot.rotation.x = this.cabLeverCurrentRad;
     }
 
     if (this.cabLampDoorsMat) {
       if (state.doorPhase === 'closed') {
         this.cabLampDoorsMat.color.setHex(0x22c55e);
         this.cabLampDoorsMat.emissive.setHex(0x22c55e);
-        this.cabLampDoorsMat.emissiveIntensity = 0.7;
+        this.cabLampDoorsMat.emissiveIntensity = 0.72;
       } else if (state.doorPhase === 'closing') {
         this.cabLampDoorsMat.color.setHex(0xf59e0b);
         this.cabLampDoorsMat.emissive.setHex(0xf59e0b);
-        this.cabLampDoorsMat.emissiveIntensity = 1.6;
+        this.cabLampDoorsMat.emissiveIntensity = 1.65;
       } else {
         this.cabLampDoorsMat.color.setHex(0xef4444);
         this.cabLampDoorsMat.emissive.setHex(0xef4444);
-        this.cabLampDoorsMat.emissiveIntensity = 1.6;
+        this.cabLampDoorsMat.emissiveIntensity = 1.65;
       }
     }
-    if (this.cabLampSwitchMat) {
-      this.cabLampSwitchMat.emissiveIntensity = state.switchAhead ? 1.5 : 0.12;
+    const blinkLeftOn =
+      Boolean(state.blinkerPhaseOn) &&
+      (state.blinkerState === 'left' || state.blinkerState === 'hazard');
+    const blinkRightOn =
+      Boolean(state.blinkerPhaseOn) &&
+      (state.blinkerState === 'right' || state.blinkerState === 'hazard');
+    if (this.cabLampBlinkLeftMat) {
+      this.cabLampBlinkLeftMat.emissiveIntensity = blinkLeftOn ? 1.9 : 0.08;
     }
-    if (this.cabLampWarningMat) {
-      const warn = state.overspeed || state.slipperyRails || state.upcomingSignal?.aspect === 'stop';
-      this.cabLampWarningMat.emissiveIntensity = warn ? 1.85 : 0.1;
+    if (this.cabLampBlinkRightMat) {
+      this.cabLampBlinkRightMat.emissiveIntensity = blinkRightOn ? 1.9 : 0.08;
+    }
+    if (this.cabLampSandMat) {
+      const sandOrSlip = Boolean(state.sandingActive) || Boolean(state.wheelSlipActive);
+      this.cabLampSandMat.color.setHex(state.wheelSlipActive ? 0xfde047 : 0xf59e0b);
+      this.cabLampSandMat.emissive.setHex(state.wheelSlipActive ? 0xfde047 : 0xf59e0b);
+      this.cabLampSandMat.emissiveIntensity = sandOrSlip ? 1.85 : 0.08;
+    }
+    if (this.cabLampSwitchMat) {
+      this.cabLampSwitchMat.emissiveIntensity = state.switchAhead ? 1.55 : 0.1;
     }
     if (this.cabLampBrakeMat) {
-      const brk =
-        Boolean(state.braking) || state.magneticBrakeActive || state.controller < -0.05;
-      this.cabLampBrakeMat.emissiveIntensity = brk ? 1.75 : 0.1;
+      const magOrBrk =
+        Boolean(state.braking) ||
+        state.magneticBrakeActive ||
+        Boolean(state.emergencyBrake) ||
+        state.controller < -0.05;
+      if (magOrBrk) {
+        this.cabLampBrakeMat.color.setHex(0xef4444);
+        this.cabLampBrakeMat.emissive.setHex(0xef4444);
+        this.cabLampBrakeMat.emissiveIntensity = state.magneticBrakeActive ? 2.1 : 1.5;
+      } else if (state.cruiseActive) {
+        this.cabLampBrakeMat.color.setHex(0x38bdf8);
+        this.cabLampBrakeMat.emissive.setHex(0x38bdf8);
+        this.cabLampBrakeMat.emissiveIntensity = 1.45;
+      } else {
+        this.cabLampBrakeMat.color.setHex(0xef4444);
+        this.cabLampBrakeMat.emissive.setHex(0xef4444);
+        this.cabLampBrakeMat.emissiveIntensity = 0.08;
+      }
     }
 
-    if (state.nextStopName !== undefined) {
+    if (isCabView && state.nextStopName !== undefined) {
       this.drawCabInfoPanel(state.nextStopName);
     }
 
+    // Strict performance guard: skip 100% outside cab view and throttle to max ~4.5 Hz
     const now = performance.now();
-    if (!force && now - this.lastDashDrawMs < 55) return;
-    this.lastDashDrawMs = now;
+    if (!isCabDisplayIntervalDue(this.cabDashThrottle, now, isCabView, force)) return;
+
+    const roundSpd = Math.round(state.speedKmh);
+    const roundLim = Math.round(state.speedLimitKmh);
+    const ctrlPct = Math.round(state.controller * 100);
+    const lineNum = state.lineNumber ?? this.activeLineNumber;
+    const stopTxt = state.nextStopName ?? '';
+    const devTxt = state.formattedDeviation ?? '00:00';
+    const swLabel = state.switchDirectionLabel ?? '';
+    const swDist = state.switchDistanceMeters != null ? Math.round(state.switchDistanceMeters) : -1;
+    const sigAspect = state.upcomingSignal?.aspect ?? '';
+    const sigDist = state.upcomingSignal ? Math.round(state.upcomingSignal.distanceMeters) : -1;
+    const cruiseTxt = state.cruiseActive ? Math.round(state.cruiseTargetKmh ?? roundSpd) : -1;
+    const wiperTxt = state.wiperModeLabel ?? '';
+    const signature = `${this.cabStyle}|${roundSpd}|${roundLim}|${state.overspeed ? 1 : 0}|${state.doorPhase}|${ctrlPct}|${state.magneticBrakeActive ? 1 : 0}|${state.wheelSlipActive ? 1 : 0}|${state.sandingActive ? 1 : 0}|${blinkLeftOn ? 1 : 0}${blinkRightOn ? 1 : 0}|${lineNum}|${stopTxt}|${devTxt}|${swLabel}|${swDist}|${sigAspect}|${sigDist}|${cruiseTxt}|${wiperTxt}`;
+    if (!commitCabDisplaySignature(this.cabDashThrottle, now, signature, force)) return;
 
     const ctx = this.cabDashCtx;
     const isRetro = this.cabStyle === 'retro';
     const isModern = this.cabStyle === 'modern';
-    ctx.fillStyle = isRetro ? '#1a1917' : isModern ? '#0b1526' : '#070b14';
-    ctx.fillRect(0, 0, 512, 192);
-    ctx.strokeStyle = isRetro ? '#92400e' : isModern ? '#0284c7' : '#1e293b';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, 508, 188);
+    const W = 512;
+    const H = 256;
 
-    const dialX = 86;
-    const dialY = 92;
-    const dialR = 66;
+    ctx.fillStyle = isRetro ? '#1a1816' : isModern ? '#0a1426' : '#050912';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = isRetro ? '#b45309' : isModern ? '#0284c7' : '#0ea5e9';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, W - 4, H - 4);
+
+    // Top DPO header bar: Line number | Next stop | Schedule deviation
+    ctx.fillStyle = isRetro ? '#292524' : '#0f172a';
+    ctx.fillRect(4, 4, W - 8, 42);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`L${lineNum}`, 14, 25);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 18px system-ui, sans-serif';
+    ctx.fillText(stopTxt ? stopTxt : 'DPO Ostrava', 76, 25, 290);
+
+    const devSec = state.scheduleDeviationSec ?? 0;
+    ctx.fillStyle = devSec > 60 ? '#f87171' : devSec < -45 ? '#38bdf8' : '#4ade80';
+    ctx.font = 'bold 20px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(devTxt, W - 14, 25);
+
+    // Left: Speedometer gauge (analog look for T3, arc digital for Vario/Stadler)
+    const dialX = 96;
+    const dialY = 148;
+    const dialR = 72;
     const startA = Math.PI * 0.75;
     const sweepA = Math.PI * 1.5;
 
@@ -1262,113 +1454,130 @@ export class StadlerTangoNF2 {
       ctx.beginPath();
       ctx.arc(dialX, dialY, dialR, startA, startA + sweepA);
       ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 10;
+      ctx.lineWidth = 11;
       ctx.stroke();
     }
 
-    const frac = Math.max(0, Math.min(1, state.speedKmh / 80));
+    const absSpd = Math.abs(state.speedKmh);
+    const frac = Math.max(0, Math.min(1, absSpd / 80));
     if (!isRetro) {
       ctx.beginPath();
       ctx.arc(dialX, dialY, dialR, startA, startA + sweepA * frac);
       ctx.strokeStyle = state.overspeed ? '#ef4444' : isModern ? '#38bdf8' : '#2dd4bf';
-      ctx.lineWidth = 10;
+      ctx.lineWidth = 11;
       ctx.stroke();
     }
 
     const needleA = startA + sweepA * frac;
     ctx.beginPath();
     ctx.moveTo(dialX, dialY);
-    ctx.lineTo(dialX + Math.cos(needleA) * (dialR - 8), dialY + Math.sin(needleA) * (dialR - 8));
+    ctx.lineTo(dialX + Math.cos(needleA) * (dialR - 10), dialY + Math.sin(needleA) * (dialR - 10));
     ctx.strokeStyle = isRetro ? '#dc2626' : '#f97316';
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 4;
     ctx.stroke();
 
     ctx.fillStyle = state.overspeed ? '#ef4444' : isRetro ? '#1c1917' : '#f8fafc';
-    ctx.font = 'bold 34px system-ui, sans-serif';
+    ctx.font = 'bold 40px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(Math.round(state.speedKmh)), dialX, dialY + 4);
+    ctx.fillText(String(Math.round(absSpd)), dialX, dialY + 2);
     ctx.fillStyle = isRetro ? '#57534e' : '#94a3b8';
-    ctx.font = 'bold 12px system-ui, sans-serif';
-    ctx.fillText('km/h', dialX, dialY + 30);
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.fillText(state.speedKmh < -0.5 ? 'COUV km/h' : 'km/h', dialX, dialY + 34);
 
+    // Center: Speed limit sign, Door status, Controller / Cruise, Switch direction, Status chips
     ctx.beginPath();
-    ctx.arc(210, 52, 24, 0, Math.PI * 2);
+    ctx.arc(224, 86, 26, 0, Math.PI * 2);
     ctx.fillStyle = state.overspeed ? '#dc2626' : '#f8fafc';
     ctx.fill();
-    ctx.lineWidth = 4.5;
+    ctx.lineWidth = 5;
     ctx.strokeStyle = '#ef4444';
     ctx.stroke();
     ctx.fillStyle = state.overspeed ? '#ffffff' : '#0f172a';
-    ctx.font = 'bold 20px system-ui, sans-serif';
-    ctx.fillText(String(Math.round(state.speedLimitKmh)), 210, 53);
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillText(String(roundLim), 224, 87);
 
+    // Door indicator pill
     const doorsClosed = state.doorPhase === 'closed';
     ctx.fillStyle = doorsClosed
       ? '#16a34a'
       : state.doorPhase === 'closing'
         ? '#f59e0b'
         : '#ef4444';
-    ctx.fillRect(168, 96, 134, 32);
+    ctx.fillRect(262, 66, 98, 38);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 14px system-ui, sans-serif';
     ctx.fillText(
       doorsClosed ? 'DVEŘE OK' : state.doorPhase === 'closing' ? 'ZAVÍRÁNÍ' : 'OTEVŘENO',
-      235,
-      113
+      311,
+      85
     );
 
-    const ctrlPct = Math.round(state.controller * 100);
+    // Switch direction pill
+    ctx.fillStyle = state.switchAhead ? '#0369a1' : '#1e293b';
+    ctx.fillRect(190, 118, 170, 34);
+    ctx.fillStyle = state.switchAhead ? '#f0f9ff' : '#94a3b8';
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    const swText = swLabel
+      ? `VÝHYBKA: ${swLabel}${swDist >= 0 ? ` ${swDist}m` : ''}`
+      : state.switchAhead
+        ? `VÝHYBKA${swDist >= 0 ? ` ${swDist}m` : ''}`
+        : 'VÝHYBKA: —';
+    ctx.fillText(swText, 275, 135, 160);
+
+    // Controller / Cruise readout
     ctx.fillStyle = state.magneticBrakeActive
       ? '#ef4444'
-      : ctrlPct > 0
+      : state.cruiseActive
         ? '#38bdf8'
-        : ctrlPct < 0
-          ? '#fbbf24'
-          : '#94a3b8';
-    ctx.font = 'bold 16px system-ui, sans-serif';
+        : ctrlPct > 0
+          ? '#2dd4bf'
+          : ctrlPct < 0
+            ? '#fbbf24'
+            : '#cbd5e1';
+    ctx.font = 'bold 18px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(
-      state.magneticBrakeActive ? 'MAG BRZDA' : `ŘADIČ ${ctrlPct >= 0 ? '+' : ''}${ctrlPct}%`,
-      168,
-      154
-    );
+    const ctrlLine = state.magneticBrakeActive
+      ? 'MAG. BRZDA'
+      : state.cruiseActive && state.cruiseTargetKmh != null
+        ? `TEMP ${Math.round(state.cruiseTargetKmh)} km/h`
+        : `ŘADIČ ${ctrlPct >= 0 ? '+' : ''}${ctrlPct}%`;
+    ctx.fillText(ctrlLine, 190, 176, 172);
 
+    // Bottom status row: slip/sand/slippery + wiper label + blinkers
     if (state.wheelSlipActive) {
       ctx.fillStyle = '#fde047';
-      ctx.fillRect(168, 165, 68, 18);
+      ctx.fillRect(190, 198, 72, 24);
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('SKLUZ', 202, 174);
-    } else if (state.sandingActive) {
-      ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 13px system-ui, sans-serif';
-      ctx.fillText('PÍSEK', 168, 174);
+      ctx.textAlign = 'center';
+      ctx.fillText('SKLUZ', 226, 210);
+    } else if (state.sandingActive) {
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.fillText('PÍSEK', 190, 210);
     } else if (state.slipperyRails) {
       ctx.fillStyle = '#fbbf24';
       ctx.font = 'bold 13px system-ui, sans-serif';
-      ctx.fillText('KLUZKÉ KOLEJE', 168, 174);
+      ctx.fillText('KLUZKO', 190, 210);
+    } else if (wiperTxt) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.fillText(`STĚR: ${wiperTxt}`, 190, 210, 108);
     }
 
-    const blinkLeftOn =
-      Boolean(state.blinkerPhaseOn) &&
-      (state.blinkerState === 'left' || state.blinkerState === 'hazard');
-    const blinkRightOn =
-      Boolean(state.blinkerPhaseOn) &&
-      (state.blinkerState === 'right' || state.blinkerState === 'hazard');
-    ctx.font = 'bold 20px system-ui, sans-serif';
+    ctx.font = 'bold 24px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = blinkLeftOn ? '#4ade80' : '#1e293b';
-    ctx.fillText('◀', 260, 173);
+    ctx.fillText('◀', 302, 224);
     ctx.fillStyle = blinkRightOn ? '#4ade80' : '#1e293b';
-    ctx.fillText('▶', 292, 173);
+    ctx.fillText('▶', 342, 224);
 
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(344, 18, 148, 156);
+    // Right: Upcoming tram signal ("čočky") box
+    ctx.fillStyle = '#0b1220';
+    ctx.fillRect(374, 58, 126, 182);
     ctx.strokeStyle = state.upcomingSignal?.aspect === 'stop' ? '#ef4444' : '#334155';
     ctx.lineWidth = 3;
-    ctx.strokeRect(344, 18, 148, 156);
+    ctx.strokeRect(374, 58, 126, 182);
 
     const dots = state.upcomingSignal ? getCockyDots(state.upcomingSignal.aspect) : null;
     const drawDot = (x: number, y: number, on: boolean): void => {
@@ -1377,18 +1586,18 @@ export class StadlerTangoNF2 {
       ctx.fillStyle = on ? '#fef08a' : '#1e293b';
       ctx.fill();
     };
-    drawDot(378, 58, Boolean(dots?.topLeft));
-    drawDot(418, 58, Boolean(dots?.topCenter));
-    drawDot(458, 58, Boolean(dots?.topRight));
-    drawDot(418, 108, Boolean(dots?.bottomCenter));
+    drawDot(401, 102, Boolean(dots?.topLeft));
+    drawDot(437, 102, Boolean(dots?.topCenter));
+    drawDot(473, 102, Boolean(dots?.topRight));
+    drawDot(437, 152, Boolean(dots?.bottomCenter));
 
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 14px system-ui, sans-serif';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 16px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      state.upcomingSignal ? `${state.upcomingSignal.distanceMeters} m` : 'TRAŤ',
-      418,
-      152
+      state.upcomingSignal ? `${Math.round(state.upcomingSignal.distanceMeters)} m` : 'TRAŤ',
+      437,
+      208
     );
 
     this.cabDashTexture.needsUpdate = true;
@@ -1438,6 +1647,11 @@ export class StadlerTangoNF2 {
     this.interiorGlowMat.emissiveIntensity = n * 0.65;
     this.interiorCeilingMat.emissiveIntensity = 0.08 + n * 0.2;
     this.interiorCeilingLightMat.emissiveIntensity = 0.25 + n * 1.55;
+    if (this.cabBacklightMat) {
+      const backlight = computeCabBacklightFactor(n);
+      this.cabBacklightMat.emissiveIntensity = backlight * 0.85;
+    }
+    this.interior.setNightFactor(n);
     for (const l of this.interiorLights) {
       l.intensity = 0.65 + n * 5.2;
     }

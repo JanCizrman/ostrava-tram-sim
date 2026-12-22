@@ -60,4 +60,6 @@ export * from './vehicleModelsMath.ts';
 export * from './devConsole.ts';
 export * from './frameProfiler.ts';
 export * from './chunkScheduler.ts';
+export * from './cabDynamics.ts';
+export * from './audioMixModel.ts';
 export * from './dispecer/index.ts';
