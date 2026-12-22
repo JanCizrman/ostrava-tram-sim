@@ -4,6 +4,8 @@ import { Y_SLEEPERS } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
 import { getTramLiveryTextures } from './vehicleTextures.ts';
 import {
+  TRAM_DOOR_LOCAL_Z,
+  TRAM_INTERIOR_FLOOR_Y,
   buildInteriorPassengerSlots,
   computeCabBacklightFactor,
   computeLeverPitchRad,
@@ -548,7 +550,7 @@ export class StadlerTangoNF2 {
       // Inward-facing walkable interior shell (floor, bright ceiling, lower/upper side panels & clear side windows)
       pushStatic(
         interiorFloorMat,
-        makeTransformedPlane(2.26, length - 0.06, 0, 0.59, 0, -Math.PI * 0.5, 0)
+        makeTransformedPlane(2.26, length - 0.06, 0, TRAM_INTERIOR_FLOOR_Y, 0, -Math.PI * 0.5, 0)
       );
       pushStatic(
         this.interiorCeilingMat,
@@ -969,8 +971,8 @@ export class StadlerTangoNF2 {
       const doorLeaves: DoorInstanceSpec[] = [];
       for (const side of [-1, 1]) {
         const baseX = side * (width * 0.5 - 0.012);
-        for (const dz of [-2.4, 2.2]) {
-          pushStatic(stepMetalMat, makeTransformedBox(0.36, 0.04, 1.26, side * 1.05, 0.59, dz));
+        for (const dz of TRAM_DOOR_LOCAL_Z) {
+          pushStatic(stepMetalMat, makeTransformedBox(0.36, 0.04, 1.26, side * 1.05, TRAM_INTERIOR_FLOOR_Y, dz));
           pushStatic(safetyYellowMat, makeTransformedBox(0.045, 0.032, 1.26, side * 1.21, 0.602, dz));
           pushStatic(doorLowerMat, makeTransformedBox(0.22, 0.11, 1.24, side * 0.96, 0.66, dz));
           pushStatic(safetyYellowMat, makeTransformedBox(0.035, 2.15, 0.035, side * 0.94, 1.665, dz));

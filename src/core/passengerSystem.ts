@@ -2,6 +2,10 @@ import type { Vec2 } from './trackGraph.ts';
 import type { ControlledIntersection, RoadLightAspect } from './trafficSignals.ts';
 import type { TimeOfDay } from './lightingPresets.ts';
 import type { ArticulatedPose } from './tramPhysics.ts';
+import {
+  TRAM_DOOR_SPREAD_HALF_M,
+  getTramDoorLocalSpecs,
+} from './articulatedKinematics.ts';
 
 export type PedestrianDensityMode = 'auto' | 'low' | 'normal' | 'rush';
 export type PedestrianWeatherKind = 'clear' | 'rain' | 'winter';
@@ -50,9 +54,28 @@ export interface PedestrianPlatformInfo {
 export interface TramDoorWorldPoint {
   readonly x: number;
   readonly z: number;
+  readonly thresholdX: number;
+  readonly thresholdZ: number;
+  readonly interiorX: number;
+  readonly interiorZ: number;
+  readonly interiorY: number;
   readonly normalX: number;
   readonly normalZ: number;
+  readonly inwardNormalX: number;
+  readonly inwardNormalZ: number;
+  readonly tangentX: number;
+  readonly tangentZ: number;
+  readonly doorWidth: number;
+  readonly section: 'front' | 'rear';
+  readonly localZ: number;
   readonly side: -1 | 1;
+}
+
+export interface PlatformObstacleRect {
+  readonly minLx: number;
+  readonly maxLx: number;
+  readonly minLz: number;
+  readonly maxLz: number;
 }
 
 export interface PedestrianAgent {
@@ -87,6 +110,14 @@ export interface PedestrianAgent {
   currentSpeedMs: number;
   headYawOffset: number;
   boardingProgress01: number;
+  tramFloorBlend01: number;
+  viaX: number;
+  viaZ: number;
+  hasViaWaypoint: boolean;
+  doorInteriorX: number;
+  doorInteriorZ: number;
+  doorStepOutX: number;
+  doorStepOutZ: number;
   isRunner?: boolean;
 }
 
@@ -97,6 +128,7 @@ export interface PedestrianStepInput {
   readonly doorsOpen: boolean;
   readonly activeStopId: number | null;
   readonly pose: ArticulatedPose;
+  readonly tramModelId?: string;
   readonly getRoadAspect?: (intersectionId: string) => RoadLightAspect;
   readonly timeOfDay?: TimeOfDay;
   readonly weather?: PedestrianWeatherKind;
@@ -137,8 +169,10 @@ export interface PedestrianPoseAngles {
 export const REFERENCE_PEDESTRIAN_HEIGHT_M = 1.74;
 export const MIN_PEDESTRIAN_HEIGHT_M = 1.62;
 export const MAX_PEDESTRIAN_HEIGHT_M = 1.86;
-export const BOARDING_DURATION_SEC = 0.25;
+export const BOARDING_DURATION_SEC = 0.72;
 export const UMBRELLA_RAIN_SHARE = 0.7;
+export const PLATFORM_CORRIDOR_LX = -0.34;
+export const PLATFORM_SHELTER_CLEARANCE_M = 0.35;
 
 const ACTIVATE_RADIUS_M = 180;
 const DEACTIVATE_RADIUS_M = 215;
@@ -148,8 +182,7 @@ const MAX_CROSSWALK_PEDESTRIANS_DAY = 16;
 const MAX_CROSSWALK_PEDESTRIANS_DUSK = 10;
 const MAX_CROSSWALK_PEDESTRIANS_NIGHT = 4;
 const APPROACH_TURN_RADIUS_M = 60;
-const DOOR_LOCAL_Z: readonly number[] = [-2.4, 2.2];
-const DOOR_THRESHOLD_OFFSET_X = 1.26;
+const DOOR_STEP_OUT_EXTRA_M = 0.36;
 
 // Realistic Central European urban coat/jacket palette (with occasional accents)
 const COAT_PALETTE: readonly number[] = [
@@ -274,9 +307,113 @@ function worldToPlatformLocal(
   };
 }
 
+/**
+ * Returns local-space no-go rectangles on a stop platform covering the glass
+ * shelter, bench, totem pole, bin, and rear railing with safety clearance.
+ * Coordinates match `chunkMeshBuilder.ts::emitStops()`.
+ */
+export function buildPlatformObstacleZones(plat: PedestrianPlatformInfo): PlatformObstacleRect[] {
+  const halfW = plat.width * 0.5;
+  const totemZ = Math.max(2.5, plat.length * 0.5 - 0.85);
+  const railHalfLen = Math.max(1.5, (plat.length - 1.4) * 0.5);
+  return [
+    // Shelter glass (lx=0.72, lz in [-2.0..2.0]), posts (lz=+-1.9), bench (lx=0.42, lz in [-0.95..0.95])
+    {
+      minLx: 0.12,
+      maxLx: halfW + PLATFORM_SHELTER_CLEARANCE_M,
+      minLz: -2.0 - PLATFORM_SHELTER_CLEARANCE_M,
+      maxLz: 2.0 + PLATFORM_SHELTER_CLEARANCE_M,
+    },
+    // Totem sign + timetable (lx=0.45, totemZ) and litter bin (lx=0.48, totemZ - 0.8)
+    {
+      minLx: 0.12,
+      maxLx: halfW + PLATFORM_SHELTER_CLEARANCE_M,
+      minLz: Math.max(1.8, totemZ - 0.8) - PLATFORM_SHELTER_CLEARANCE_M,
+      maxLz: totemZ + 0.3 + PLATFORM_SHELTER_CLEARANCE_M,
+    },
+    // Rear safety railing (lx = halfW - 0.1)
+    {
+      minLx: halfW - 0.32,
+      maxLx: halfW + 0.25,
+      minLz: -railHalfLen,
+      maxLz: railHalfLen,
+    },
+  ];
+}
+
+function pointInObstacleRect(lx: number, lz: number, r: PlatformObstacleRect): boolean {
+  return lx >= r.minLx && lx <= r.maxLx && lz >= r.minLz && lz <= r.maxLz;
+}
+
+export function isPointInsidePlatformObstacles(
+  plat: PedestrianPlatformInfo,
+  worldX: number,
+  worldZ: number
+): boolean {
+  const loc = worldToPlatformLocal(plat, worldX, worldZ);
+  const zones = buildPlatformObstacleZones(plat);
+  for (let i = 0; i < zones.length; i++) {
+    if (pointInObstacleRect(loc.lx, loc.lz, zones[i])) return true;
+  }
+  return false;
+}
+
+function segmentIntersectsRect2D(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  r: PlatformObstacleRect
+): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dz = bz - az;
+  const checks: readonly [number, number][] = [
+    [-dx, ax - r.minLx],
+    [dx, r.maxLx - ax],
+    [-dz, az - r.minLz],
+    [dz, r.maxLz - az],
+  ];
+  for (let i = 0; i < checks.length; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (Math.abs(p) < 1e-8) {
+      if (q < 0) return false;
+    } else {
+      const t = q / p;
+      if (p < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+export function segmentIntersectsPlatformObstacles(
+  plat: PedestrianPlatformInfo,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): boolean {
+  const la = worldToPlatformLocal(plat, ax, az);
+  const lb = worldToPlatformLocal(plat, bx, bz);
+  const zones = buildPlatformObstacleZones(plat);
+  for (let i = 0; i < zones.length; i++) {
+    if (segmentIntersectsRect2D(la.lx, la.lz, lb.lx, lb.lz, zones[i])) return true;
+  }
+  return false;
+}
+
 export function computePlatformFacingDoors(
   pose: ArticulatedPose,
-  platform: PedestrianPlatformInfo
+  platform: PedestrianPlatformInfo,
+  modelId?: string
 ): { side: -1 | 1; doors: TramDoorWorldPoint[] } {
   const jh = pose.joint.heading;
   // In Three.js rotation.y = h, local +X maps to (cos h, -sin h)
@@ -286,21 +423,40 @@ export function computePlatformFacingDoors(
   const toPlatZ = platform.z - pose.joint.z;
   const side: -1 | 1 = toPlatX * posNormalX + toPlatZ * posNormalZ >= 0 ? 1 : -1;
 
-  const sections = [pose.frontSection, pose.rearSection];
+  const specs = getTramDoorLocalSpecs(modelId);
   const doors: TramDoorWorldPoint[] = [];
-  for (const sec of sections) {
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    const sec = spec.section === 'front' ? pose.frontSection : pose.rearSection;
     const c = Math.cos(sec.heading);
     const s = Math.sin(sec.heading);
-    const lx = side * DOOR_THRESHOLD_OFFSET_X;
-    for (const lz of DOOR_LOCAL_Z) {
-      doors.push({
-        x: sec.x + lx * c + lz * s,
-        z: sec.z - lx * s + lz * c,
-        normalX: side * c,
-        normalZ: -side * s,
-        side,
-      });
-    }
+    const normalX = side * c;
+    const normalZ = -side * s;
+    const tangentX = s;
+    const tangentZ = c;
+    const tx = sec.x + side * spec.thresholdOffsetX * c + spec.localZ * s;
+    const tz = sec.z - side * spec.thresholdOffsetX * s + spec.localZ * c;
+    const ix = sec.x + side * spec.interiorOffsetX * c + spec.localZ * s;
+    const iz = sec.z - side * spec.interiorOffsetX * s + spec.localZ * c;
+    doors.push({
+      x: tx,
+      z: tz,
+      thresholdX: tx,
+      thresholdZ: tz,
+      interiorX: ix,
+      interiorZ: iz,
+      interiorY: spec.floorY,
+      normalX,
+      normalZ,
+      inwardNormalX: -normalX,
+      inwardNormalZ: -normalZ,
+      tangentX,
+      tangentZ,
+      doorWidth: spec.doorWidth,
+      section: spec.section,
+      localZ: spec.localZ,
+      side,
+    });
   }
   return { side, doors };
 }
@@ -465,10 +621,8 @@ export function computePedestrianPoseAngles(
   }
 
   out.headYawRad = agent.headYawOffset;
-  out.bodyScale =
-    agent.state === 'boarding'
-      ? Math.max(0.15, 1.0 - agent.boardingProgress01 * 0.85)
-      : 1.0;
+  // Milestone 29.1: always keep full natural body scale (never shrink under the tram)
+  out.bodyScale = 1.0;
   return out;
 }
 
@@ -775,8 +929,8 @@ export class PassengerSystem {
           cooldownSec: 0.25,
           doorCursor: 0,
         };
-        this.assignWaitingToDoors(activePlat, input.pose);
-        this.spawnRunningPassengers(activePlat, input.pose);
+        this.assignWaitingToDoors(activePlat, input.pose, input.tramModelId);
+        this.spawnRunningPassengers(activePlat, input.pose, input.tramModelId);
       }
     }
 
@@ -790,11 +944,13 @@ export class PassengerSystem {
           a.phase = 'waiting';
           a.delayRemainingSec = 0;
           a.boardingProgress01 = 0;
+          a.tramFloorBlend01 = 0;
+          a.hasViaWaypoint = false;
           a.currentSpeedMs = 0;
           const plat = this.platforms.get(a.stopId);
           if (plat) {
             const loc = worldToPlatformLocal(plat, a.x, a.z);
-            const clampedLx = Math.max(-plat.width * 0.5 + 0.38, loc.lx);
+            const clampedLx = Math.max(-plat.width * 0.5 + 0.42, Math.min(0.06, loc.lx));
             const clamped = platformLocalToWorld(plat, clampedLx, loc.lz);
             a.x = clamped.x;
             a.z = clamped.z;
@@ -805,11 +961,13 @@ export class PassengerSystem {
           a.state = 'missed_stopped';
           a.phase = 'waiting';
           a.delayRemainingSec = 1.6;
+          a.tramFloorBlend01 = 0;
+          a.hasViaWaypoint = false;
           a.currentSpeedMs = 0;
           const plat = this.platforms.get(a.stopId);
           if (plat) {
             const loc = worldToPlatformLocal(plat, a.x, a.z);
-            const safeLx = Math.max(-plat.width * 0.5 + 0.48, loc.lx);
+            const safeLx = Math.max(-plat.width * 0.5 + 0.48, Math.min(0.06, loc.lx));
             const safePt = platformLocalToWorld(plat, safeLx, loc.lz);
             a.x = safePt.x;
             a.z = safePt.z;
@@ -822,7 +980,7 @@ export class PassengerSystem {
       if (plat) {
         this.alightSchedule.cooldownSec -= clampedDt;
         if (this.alightSchedule.cooldownSec <= 0) {
-          const { doors } = computePlatformFacingDoors(input.pose, plat);
+          const { doors } = computePlatformFacingDoors(input.pose, plat, input.tramModelId);
           const door = doors[this.alightSchedule.doorCursor % doors.length];
           this.alightSchedule.doorCursor += 1;
           this.alightSchedule.remaining -= 1;
@@ -918,11 +1076,17 @@ export class PassengerSystem {
         if (a.delayRemainingSec <= 0) {
           a.state = 'leaving';
           a.phase = 'leaving';
+          const loc = worldToPlatformLocal(plat, a.x, a.z);
+          const sign = a.id % 2 === 0 ? 1 : -1;
+          const viaPt = platformLocalToWorld(plat, PLATFORM_CORRIDOR_LX, loc.lz);
           const exitPt = platformLocalToWorld(
             plat,
-            plat.width * 0.5 + 2.4,
-            (a.id % 2 === 0 ? 1 : -1) * (plat.length * 0.45)
+            PLATFORM_CORRIDOR_LX,
+            sign * (plat.length * 0.5 + 2.4)
           );
+          a.viaX = viaPt.x;
+          a.viaZ = viaPt.z;
+          a.hasViaWaypoint = Math.abs(loc.lx - PLATFORM_CORRIDOR_LX) > 0.18;
           a.targetX = exitPt.x;
           a.targetZ = exitPt.z;
         }
@@ -932,18 +1096,20 @@ export class PassengerSystem {
 
       if (a.state === 'boarding') {
         a.phase = 'boarding';
-        a.currentSpeedMs = a.walkSpeedMs * 0.55;
-        a.walkPhase += clampedDt * 5.2;
-        a.boardingProgress01 = Math.min(1, a.boardingProgress01 + clampedDt / BOARDING_DURATION_SEC);
-        const stepIn = a.currentSpeedMs * clampedDt;
-        const dx = a.targetX - a.x;
-        const dz = a.targetZ - a.z;
+        const boardSpeed = Math.max(1.35, a.walkSpeedMs);
+        a.currentSpeedMs = boardSpeed;
+        a.walkPhase += clampedDt * (boardSpeed * 5.6);
+        const dx = a.doorInteriorX - a.x;
+        const dz = a.doorInteriorZ - a.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > 0.05) {
-          a.x += (dx / dist) * Math.min(dist, stepIn);
-          a.z += (dz / dist) * Math.min(dist, stepIn);
-        }
-        if (a.boardingProgress01 >= 1) {
+        const stepIn = boardSpeed * clampedDt;
+        // Blend feet smoothly from platform surface up to tram interior floor (never below platform)
+        const totalInDist = Math.max(0.5, Math.hypot(a.doorInteriorX - a.targetX, a.doorInteriorZ - a.targetZ));
+        if (dist <= Math.max(0.12, stepIn)) {
+          a.x = a.doorInteriorX;
+          a.z = a.doorInteriorZ;
+          a.tramFloorBlend01 = 1.0;
+          a.boardingProgress01 = 1.0;
           a.state = 'boarded';
           a.currentSpeedMs = 0;
           if (a.isRunner) {
@@ -953,27 +1119,45 @@ export class PassengerSystem {
           }
           continue;
         }
+        a.x += (dx / dist) * stepIn;
+        a.z += (dz / dist) * stepIn;
+        a.yaw = Math.atan2(dx, dz);
+        const progress = Math.max(0, Math.min(1, 1 - (dist - stepIn) / totalInDist));
+        a.boardingProgress01 = progress;
+        a.tramFloorBlend01 = Math.max(a.tramFloorBlend01, progress);
         survivors.push(a);
         continue;
       }
 
       if (a.state === 'walking_to_door' || a.state === 'running_to_door') {
         a.phase = 'approaching_door';
+        a.tramFloorBlend01 = 0;
         if (a.delayRemainingSec > 0) {
           a.currentSpeedMs = 0;
           a.delayRemainingSec = Math.max(0, a.delayRemainingSec - clampedDt);
           survivors.push(a);
           continue;
         }
-        const dx = a.targetX - a.x;
-        const dz = a.targetZ - a.z;
+        const goalX = a.hasViaWaypoint ? a.viaX : a.targetX;
+        const goalZ = a.hasViaWaypoint ? a.viaZ : a.targetZ;
+        const dx = goalX - a.x;
+        const dz = goalZ - a.z;
         const dist = Math.hypot(dx, dz);
         const stepDist = a.walkSpeedMs * clampedDt;
-        if (dist <= Math.max(0.42, stepDist)) {
+        if (dist <= Math.max(0.22, stepDist)) {
+          a.x = goalX;
+          a.z = goalZ;
+          if (a.hasViaWaypoint) {
+            a.hasViaWaypoint = false;
+            survivors.push(a);
+            continue;
+          }
           a.state = 'boarding';
           a.phase = 'boarding';
           a.boardingProgress01 = 0;
-          a.currentSpeedMs = a.walkSpeedMs * 0.55;
+          a.tramFloorBlend01 = 0;
+          a.currentSpeedMs = Math.max(1.35, a.walkSpeedMs);
+          a.yaw = Math.atan2(a.doorInteriorX - a.x, a.doorInteriorZ - a.z);
           a.headYawOffset = 0;
           survivors.push(a);
           continue;
@@ -990,17 +1174,27 @@ export class PassengerSystem {
 
       if (a.state === 'alighting') {
         a.phase = 'alighting';
-        const dx = a.targetX - a.x;
-        const dz = a.targetZ - a.z;
+        const dx = a.doorStepOutX - a.x;
+        const dz = a.doorStepOutZ - a.z;
         const dist = Math.hypot(dx, dz);
         const stepDist = a.walkSpeedMs * clampedDt;
-        if (dist <= Math.max(0.25, stepDist)) {
-          a.x = a.targetX;
-          a.z = a.targetZ;
+        const totalOutDist = Math.max(
+          0.5,
+          Math.hypot(a.doorStepOutX - a.doorInteriorX, a.doorStepOutZ - a.doorInteriorZ)
+        );
+        if (dist <= Math.max(0.18, stepDist)) {
+          a.x = a.doorStepOutX;
+          a.z = a.doorStepOutZ;
+          a.tramFloorBlend01 = 0;
           a.state = 'leaving';
           a.phase = 'leaving';
-          const signZ = (a.id % 2 === 0 ? 1 : -1) * (plat.length * 0.42 + 2.2);
-          const exitPt = platformLocalToWorld(plat, plat.width * 0.5 + 2.1, signZ);
+          const loc = worldToPlatformLocal(plat, a.x, a.z);
+          const signZ = (a.id % 2 === 0 ? 1 : -1) * (plat.length * 0.5 + 1.8);
+          const viaPt = platformLocalToWorld(plat, PLATFORM_CORRIDOR_LX, loc.lz);
+          const exitPt = platformLocalToWorld(plat, PLATFORM_CORRIDOR_LX, signZ);
+          a.viaX = viaPt.x;
+          a.viaZ = viaPt.z;
+          a.hasViaWaypoint = Math.abs(loc.lx - PLATFORM_CORRIDOR_LX) > 0.16;
           a.targetX = exitPt.x;
           a.targetZ = exitPt.z;
           a.leaveDistRemaining = Math.hypot(exitPt.x - a.x, exitPt.z - a.z);
@@ -1013,17 +1207,28 @@ export class PassengerSystem {
         a.headYawOffset = 0;
         a.currentSpeedMs = a.walkSpeedMs;
         a.walkPhase += clampedDt * (a.walkSpeedMs * 5.8);
+        // Smoothly step down from tram floor (1.0) to platform surface (0.0)
+        a.tramFloorBlend01 = Math.max(0, Math.min(1, (dist - stepDist) / totalOutDist));
         survivors.push(a);
         continue;
       }
 
       if (a.state === 'leaving') {
         a.phase = 'leaving';
-        const dx = a.targetX - a.x;
-        const dz = a.targetZ - a.z;
+        a.tramFloorBlend01 = 0;
+        const goalX = a.hasViaWaypoint ? a.viaX : a.targetX;
+        const goalZ = a.hasViaWaypoint ? a.viaZ : a.targetZ;
+        const dx = goalX - a.x;
+        const dz = goalZ - a.z;
         const dist = Math.hypot(dx, dz);
         const stepDist = a.walkSpeedMs * clampedDt;
         if (dist <= Math.max(0.25, stepDist)) {
+          if (a.hasViaWaypoint) {
+            a.x = a.viaX;
+            a.z = a.viaZ;
+            a.hasViaWaypoint = false;
+            survivors.push(a);
+          }
           continue;
         }
         a.x += (dx / dist) * stepDist;
@@ -1080,6 +1285,14 @@ export class PassengerSystem {
         currentSpeedMs: 0,
         headYawOffset: 0,
         boardingProgress01: 0,
+        tramFloorBlend01: 0,
+        viaX: startX,
+        viaZ: startZ,
+        hasViaWaypoint: false,
+        doorInteriorX: startX,
+        doorInteriorZ: startZ,
+        doorStepOutX: startX,
+        doorStepOutZ: startZ,
       });
       this.crosswalkMetaByAgentId.set(id, { crosswalk: cw, side });
       this.activeCrosswalkPedCount++;
@@ -1095,14 +1308,21 @@ export class PassengerSystem {
     const rng = seededRandom(plat.stopId * 2654435761 + seedOffset * 97);
     const trackFacingYaw = Math.atan2(-Math.cos(plat.angle), Math.sin(plat.angle));
     const maxZ = Math.max(2.5, plat.length * 0.4);
+    const obstacles = buildPlatformObstacleZones(plat);
 
     for (let i = 0; i < count; i++) {
       const id = this.nextAgentId++;
       const t = count > 1 ? i / (count - 1) - 0.5 : 0;
       let lz = t * maxZ * 1.8 + (rng() - 0.5) * 0.9;
       lz = Math.max(-maxZ, Math.min(maxZ, lz));
-      // Keep clear of shelter back glass (+0.72) & yellow safety rim (-0.84)
-      const lx = Math.abs(lz) < 2.2 ? -0.35 + rng() * 0.45 : -0.35 + rng() * 0.72;
+      // Strictly stay inside the open corridor between yellow safety line (-0.84) and shelter front (+0.12)
+      let lx = -0.5 + rng() * 0.52;
+      for (let o = 0; o < obstacles.length; o++) {
+        if (pointInObstacleRect(lx, lz, obstacles[o])) {
+          lx = PLATFORM_CORRIDOR_LX;
+          break;
+        }
+      }
       const world = platformLocalToWorld(plat, lx, lz);
       const app = buildAgentAppearance(id, rng);
 
@@ -1110,12 +1330,12 @@ export class PassengerSystem {
         id,
         stopId: plat.stopId,
         ...app,
-        walkSpeedMs: 1.38 + rng() * 0.28,
+        walkSpeedMs: 1.48 + rng() * 0.24,
         state: 'waiting',
         phase: 'waiting',
         x: world.x,
         z: world.z,
-        yaw: trackFacingYaw + (rng() - 0.5) * 0.35,
+        yaw: trackFacingYaw + (rng() - 0.5) * 0.3,
         walkPhase: rng() * Math.PI * 2,
         opacity: 1,
         delayRemainingSec: 0,
@@ -1125,12 +1345,24 @@ export class PassengerSystem {
         currentSpeedMs: 0,
         headYawOffset: 0,
         boardingProgress01: 0,
+        tramFloorBlend01: 0,
+        viaX: world.x,
+        viaZ: world.z,
+        hasViaWaypoint: false,
+        doorInteriorX: world.x,
+        doorInteriorZ: world.z,
+        doorStepOutX: world.x,
+        doorStepOutZ: world.z,
       });
     }
   }
 
-  private assignWaitingToDoors(plat: PedestrianPlatformInfo, pose: ArticulatedPose): void {
-    const { doors } = computePlatformFacingDoors(pose, plat);
+  private assignWaitingToDoors(
+    plat: PedestrianPlatformInfo,
+    pose: ArticulatedPose,
+    modelId?: string
+  ): void {
+    const { doors } = computePlatformFacingDoors(pose, plat, modelId);
     let idx = 0;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -1140,24 +1372,47 @@ export class PassengerSystem {
       let bestDistSq = Infinity;
       for (let dIdx = 0; dIdx < doors.length; dIdx++) {
         const d = doors[dIdx];
-        const dSq = (d.x - a.x) ** 2 + (d.z - a.z) ** 2;
+        const dSq = (d.thresholdX - a.x) ** 2 + (d.thresholdZ - a.z) ** 2;
         if (dSq < bestDistSq) {
           bestDistSq = dSq;
           bestDoor = d;
         }
       }
+      // Small spread within the real clear door opening (never hits body panels)
+      const spread = (((idx % 3) - 1) * 0.2) * (TRAM_DOOR_SPREAD_HALF_M / 0.25);
+      const tx = bestDoor.thresholdX + bestDoor.tangentX * spread;
+      const tz = bestDoor.thresholdZ + bestDoor.tangentZ * spread;
+      const ix = bestDoor.interiorX + bestDoor.tangentX * spread;
+      const iz = bestDoor.interiorZ + bestDoor.tangentZ * spread;
+      const doorLoc = worldToPlatformLocal(plat, tx, tz);
+      const agentLoc = worldToPlatformLocal(plat, a.x, a.z);
+      const needsVia = Math.abs(doorLoc.lz - agentLoc.lz) > 0.65;
+      const viaWorld = platformLocalToWorld(plat, PLATFORM_CORRIDOR_LX, doorLoc.lz);
+
       a.state = 'walking_to_door';
       a.phase = 'approaching_door';
-      a.targetX = bestDoor.x;
-      a.targetZ = bestDoor.z;
-      a.delayRemainingSec = 0.2 + (idx % 5) * 0.18;
+      a.targetX = tx;
+      a.targetZ = tz;
+      a.doorInteriorX = ix;
+      a.doorInteriorZ = iz;
+      a.doorStepOutX = tx;
+      a.doorStepOutZ = tz;
+      a.viaX = viaWorld.x;
+      a.viaZ = viaWorld.z;
+      a.hasViaWaypoint = needsVia;
+      a.delayRemainingSec = 0.2 + (idx % 5) * 0.16;
       a.boardingProgress01 = 0;
+      a.tramFloorBlend01 = 0;
       idx += 1;
     }
   }
 
-  private spawnRunningPassengers(plat: PedestrianPlatformInfo, pose: ArticulatedPose): void {
-    const { doors } = computePlatformFacingDoors(pose, plat);
+  private spawnRunningPassengers(
+    plat: PedestrianPlatformInfo,
+    pose: ArticulatedPose,
+    modelId?: string
+  ): void {
+    const { doors } = computePlatformFacingDoors(pose, plat, modelId);
     if (doors.length === 0) return;
 
     const rng = seededRandom(plat.stopId * 9187 + this.nextAgentId);
@@ -1166,20 +1421,28 @@ export class PassengerSystem {
     for (let r = 0; r < runnerCount; r++) {
       const id = this.nextAgentId++;
       const signZ = r === 0 ? 1 : -1;
-      const startLx = plat.width * 0.5 + 2.8 + rng() * 2.2;
-      const startLz = signZ * (plat.length * 0.5 + 2.5 + rng() * 2.0);
+      // Spawn cleanly at the open ends of the platform inside the clear walking corridor
+      const startLx = PLATFORM_CORRIDOR_LX;
+      const startLz = signZ * (plat.length * 0.5 + 1.8 + rng() * 1.4);
       const startWorld = platformLocalToWorld(plat, startLx, startLz);
 
       let bestDoor = doors[0];
       let bestDistSq = Infinity;
       for (let dIdx = 0; dIdx < doors.length; dIdx++) {
         const d = doors[dIdx];
-        const dSq = (d.x - startWorld.x) ** 2 + (d.z - startWorld.z) ** 2;
+        const dSq = (d.thresholdX - startWorld.x) ** 2 + (d.thresholdZ - startWorld.z) ** 2;
         if (dSq < bestDistSq) {
           bestDistSq = dSq;
           bestDoor = d;
         }
       }
+      const spread = (r === 0 ? 0.12 : -0.12);
+      const tx = bestDoor.thresholdX + bestDoor.tangentX * spread;
+      const tz = bestDoor.thresholdZ + bestDoor.tangentZ * spread;
+      const ix = bestDoor.interiorX + bestDoor.tangentX * spread;
+      const iz = bestDoor.interiorZ + bestDoor.tangentZ * spread;
+      const doorLoc = worldToPlatformLocal(plat, tx, tz);
+      const viaWorld = platformLocalToWorld(plat, PLATFORM_CORRIDOR_LX, doorLoc.lz);
       const app = buildAgentAppearance(id, rng);
 
       this.agents.push({
@@ -1191,16 +1454,24 @@ export class PassengerSystem {
         phase: 'approaching_door',
         x: startWorld.x,
         z: startWorld.z,
-        yaw: Math.atan2(bestDoor.x - startWorld.x, bestDoor.z - startWorld.z),
+        yaw: Math.atan2(viaWorld.x - startWorld.x, viaWorld.z - startWorld.z),
         walkPhase: rng() * Math.PI * 2,
         opacity: 1,
         delayRemainingSec: 0.15 + r * 0.35,
-        targetX: bestDoor.x,
-        targetZ: bestDoor.z,
+        targetX: tx,
+        targetZ: tz,
         leaveDistRemaining: 0,
         currentSpeedMs: 0,
         headYawOffset: 0,
         boardingProgress01: 0,
+        tramFloorBlend01: 0,
+        viaX: viaWorld.x,
+        viaZ: viaWorld.z,
+        hasViaWaypoint: true,
+        doorInteriorX: ix,
+        doorInteriorZ: iz,
+        doorStepOutX: tx,
+        doorStepOutZ: tz,
         isRunner: true,
       });
     }
@@ -1209,19 +1480,22 @@ export class PassengerSystem {
   private spawnAlightingAgent(plat: PedestrianPlatformInfo, door: TramDoorWorldPoint): void {
     const id = this.nextAgentId++;
     const rng = seededRandom(id * 1103515245);
-    const stepOutX = door.x + door.normalX * 1.15;
-    const stepOutZ = door.z + door.normalZ * 1.15;
+    const spread = ((id % 3) - 1) * 0.18;
+    const startX = door.interiorX + door.tangentX * spread;
+    const startZ = door.interiorZ + door.tangentZ * spread;
+    const stepOutX = door.thresholdX + door.normalX * DOOR_STEP_OUT_EXTRA_M + door.tangentX * spread;
+    const stepOutZ = door.thresholdZ + door.normalZ * DOOR_STEP_OUT_EXTRA_M + door.tangentZ * spread;
     const app = buildAgentAppearance(id, rng);
 
     this.agents.push({
       id,
       stopId: plat.stopId,
       ...app,
-      walkSpeedMs: 1.42 + rng() * 0.25,
+      walkSpeedMs: 1.52 + rng() * 0.2,
       state: 'alighting',
       phase: 'alighting',
-      x: door.x,
-      z: door.z,
+      x: startX,
+      z: startZ,
       yaw: Math.atan2(door.normalX, door.normalZ),
       walkPhase: 0,
       opacity: 1,
@@ -1229,9 +1503,17 @@ export class PassengerSystem {
       targetX: stepOutX,
       targetZ: stepOutZ,
       leaveDistRemaining: 0,
-      currentSpeedMs: 1.42,
+      currentSpeedMs: 1.52,
       headYawOffset: 0,
       boardingProgress01: 0,
+      tramFloorBlend01: 1.0,
+      viaX: stepOutX,
+      viaZ: stepOutZ,
+      hasViaWaypoint: false,
+      doorInteriorX: startX,
+      doorInteriorZ: startZ,
+      doorStepOutX: stepOutX,
+      doorStepOutZ: stepOutZ,
     });
   }
 }

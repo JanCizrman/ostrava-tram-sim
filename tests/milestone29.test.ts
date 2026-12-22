@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PLATFORM_CORRIDOR_LX,
   PassengerSystem,
+  TRAM_DOOR_CLEAR_WIDTH_M,
+  TRAM_DOOR_INTERIOR_OFFSET_X,
+  TRAM_DOOR_LOCAL_Z,
+  TRAM_DOOR_SPREAD_HALF_M,
+  TRAM_DOOR_THRESHOLD_OFFSET_X,
+  TRAM_INTERIOR_FLOOR_Y,
   autocompleteDevCommand,
   buildCabDisplaySnapshot,
   computePedestrianPoseAngles,
@@ -9,8 +16,10 @@ import {
   createDefaultCheatState,
   createEmptyPoseAngles,
   executeDevCommand,
+  isPointInsidePlatformObstacles,
   parseDevCommand,
   resolveEffectiveSpeedLimitKmh,
+  segmentIntersectsPlatformObstacles,
   shouldAgentHoldUmbrella,
   shouldAgentWearBeanie,
   type ArticulatedPose,
@@ -170,9 +179,13 @@ describe('Milestone 29 — PassengerSystem state machine & safety abort', () => 
     const walkers = sys.getActiveAgents().filter((a) => a.state === 'walking_to_door');
     expect(walkers.length).toBe(waitingCount);
     for (const w of walkers) {
-      const matchesDoor = doors.some(
-        (d) => Math.abs(d.x - w.targetX) < 0.01 && Math.abs(d.z - w.targetZ) < 0.01
-      );
+      const matchesDoor = doors.some((d) => {
+        const dx = w.targetX - d.thresholdX;
+        const dz = w.targetZ - d.thresholdZ;
+        const along = Math.abs(dx * d.tangentX + dz * d.tangentZ);
+        const perp = Math.abs(dx * d.normalX + dz * d.normalZ);
+        return along <= TRAM_DOOR_SPREAD_HALF_M + 0.01 && perp < 0.02;
+      });
       expect(matchesDoor).toBe(true);
     }
 
@@ -435,5 +448,171 @@ describe('Milestone 29 — Dev console peds command', () => {
     expect(resetRes.ok).toBe(true);
     expect(state.pedestrianDensityMode).toBe('auto');
     expect(actions.setPedestrianDensity).toHaveBeenCalledWith('auto');
+  });
+});
+
+describe('Milestone 29.1 — Full-scale boarding, exact doors, and shelter clearance', () => {
+  it('keeps bodyScale === 1.0 during boarding/alighting and smoothly blends feet to tram interior floor', () => {
+    const out = createEmptyPoseAngles();
+    for (const state of ['boarding', 'alighting'] as const) {
+      for (const prog of [0, 0.25, 0.5, 0.85, 1]) {
+        const p = computePedestrianPoseAngles(
+          {
+            state,
+            currentSpeedMs: 1.45,
+            walkPhase: 0.7,
+            idleSeed: 0.2,
+            headYawOffset: 0,
+            boardingProgress01: prog,
+          },
+          1.2,
+          false,
+          out
+        );
+        expect(p.bodyScale).toBe(1.0);
+      }
+    }
+
+    const sys = new PassengerSystem();
+    sys.registerPlatforms([STOP_PLATFORM]);
+    const pose = makePose(0, 0, 0);
+    sys.step(0.05, {
+      tramPos: pose.joint,
+      tramNosePos: pose.cabEye,
+      tramSpeedMs: 0,
+      doorsOpen: false,
+      activeStopId: STOP_PLATFORM.stopId,
+      pose,
+    });
+
+    let maxBoardBlend = 0;
+    let sawAlightStartHigh = false;
+    let sawAlightDropLow = false;
+    const minPlatformY = 0.28;
+    for (let i = 0; i < 90; i++) {
+      sys.step(0.1, {
+        tramPos: pose.joint,
+        tramNosePos: pose.cabEye,
+        tramSpeedMs: 0,
+        doorsOpen: true,
+        activeStopId: STOP_PLATFORM.stopId,
+        pose,
+        tramModelId: 'stadler_nova',
+      });
+      for (const a of sys.getActiveAgents()) {
+        expect(a.tramFloorBlend01).toBeGreaterThanOrEqual(0);
+        expect(a.tramFloorBlend01).toBeLessThanOrEqual(1);
+        const footY = minPlatformY + (TRAM_INTERIOR_FLOOR_Y - minPlatformY) * a.tramFloorBlend01;
+        expect(footY).toBeGreaterThanOrEqual(minPlatformY);
+        if (a.state === 'boarding') {
+          maxBoardBlend = Math.max(maxBoardBlend, a.tramFloorBlend01);
+        }
+        if (a.state === 'alighting') {
+          if (a.tramFloorBlend01 > 0.7) sawAlightStartHigh = true;
+          if (a.tramFloorBlend01 < 0.4) sawAlightDropLow = true;
+        }
+      }
+    }
+    expect(maxBoardBlend).toBeGreaterThan(0.5);
+    expect(sawAlightStartHigh).toBe(true);
+    expect(sawAlightDropLow).toBe(true);
+  });
+
+  it('aligns doorWorldTargets precisely to actual doorway openings in both travel directions', () => {
+    for (const heading of [0, Math.PI]) {
+      const pose = makePose(0, 0, heading);
+      const { side, doors } = computePlatformFacingDoors(pose, STOP_PLATFORM, 'stadler_nova');
+      expect(doors).toHaveLength(4);
+      for (const d of doors) {
+        const sec = d.section === 'front' ? pose.frontSection : pose.rearSection;
+        const c = Math.cos(sec.heading);
+        const s = Math.sin(sec.heading);
+        const tdx = d.thresholdX - sec.x;
+        const tdz = d.thresholdZ - sec.z;
+        const tLocalX = tdx * c - tdz * s;
+        const tLocalZ = tdx * s + tdz * c;
+
+        const idx = d.interiorX - sec.x;
+        const idz = d.interiorZ - sec.z;
+        const iLocalX = idx * c - idz * s;
+        const iLocalZ = idx * s + idz * c;
+
+        expect(TRAM_DOOR_LOCAL_Z).toContain(d.localZ);
+        expect(d.doorWidth).toBe(TRAM_DOOR_CLEAR_WIDTH_M);
+        expect(d.interiorY).toBe(TRAM_INTERIOR_FLOOR_Y);
+        expect(tLocalZ).toBeCloseTo(d.localZ, 4);
+        expect(iLocalZ).toBeCloseTo(d.localZ, 4);
+        expect(tLocalX).toBeCloseTo(side * TRAM_DOOR_THRESHOLD_OFFSET_X, 4);
+        expect(iLocalX).toBeCloseTo(side * TRAM_DOOR_INTERIOR_OFFSET_X, 4);
+        expect(d.inwardNormalX).toBeCloseTo(-d.normalX, 5);
+        expect(d.inwardNormalZ).toBeCloseTo(-d.normalZ, 5);
+      }
+    }
+  });
+
+  it('keeps waiting spots and walking/leaving corridors strictly clear of shelter and totem obstacles', () => {
+    const sys = new PassengerSystem();
+    sys.registerPlatforms([STOP_PLATFORM]);
+    const pose = makePose(0, 0, 0);
+
+    sys.step(0.05, {
+      tramPos: pose.joint,
+      tramNosePos: pose.cabEye,
+      tramSpeedMs: 0,
+      doorsOpen: false,
+      activeStopId: null,
+      pose,
+      timeOfDay: 'day',
+      densityMode: 'rush',
+    });
+
+    for (const a of sys.getActiveAgents()) {
+      expect(isPointInsidePlatformObstacles(STOP_PLATFORM, a.x, a.z)).toBe(false);
+    }
+
+    sys.step(0.1, {
+      tramPos: pose.joint,
+      tramNosePos: pose.cabEye,
+      tramSpeedMs: 0,
+      doorsOpen: true,
+      activeStopId: STOP_PLATFORM.stopId,
+      pose,
+    });
+
+    // Check every planned corridor path segment (waiting -> via -> door, and runners)
+    for (const a of sys.getActiveAgents()) {
+      if (a.state === 'walking_to_door' || a.state === 'running_to_door') {
+        if (a.hasViaWaypoint) {
+          expect(
+            segmentIntersectsPlatformObstacles(STOP_PLATFORM, a.x, a.z, a.viaX, a.viaZ)
+          ).toBe(false);
+          expect(
+            segmentIntersectsPlatformObstacles(STOP_PLATFORM, a.viaX, a.viaZ, a.targetX, a.targetZ)
+          ).toBe(false);
+        } else {
+          expect(
+            segmentIntersectsPlatformObstacles(STOP_PLATFORM, a.x, a.z, a.targetX, a.targetZ)
+          ).toBe(false);
+        }
+      }
+    }
+    expect(PLATFORM_CORRIDOR_LX).toBeLessThan(0);
+
+    // Advance so alighting/leaving agents walk out along the open corridor — never inside shelter
+    for (let i = 0; i < 45; i++) {
+      sys.step(0.1, {
+        tramPos: pose.joint,
+        tramNosePos: pose.cabEye,
+        tramSpeedMs: 0,
+        doorsOpen: true,
+        activeStopId: STOP_PLATFORM.stopId,
+        pose,
+      });
+      for (const a of sys.getActiveAgents()) {
+        if (a.state === 'waiting' || a.state === 'leaving' || a.state === 'walking_to_door') {
+          expect(isPointInsidePlatformObstacles(STOP_PLATFORM, a.x, a.z)).toBe(false);
+        }
+      }
+    }
   });
 });

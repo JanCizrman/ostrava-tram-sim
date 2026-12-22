@@ -9,6 +9,7 @@ import {
   type PedestrianWeatherKind,
 } from '../core/passengerSystem.ts';
 import type { GraphicsPresetId } from '../core/graphicsPresets.ts';
+import { TRAM_INTERIOR_FLOOR_Y } from '../core/articulatedKinematics.ts';
 import type { PlacedPlatform } from '../world/stopPlacement.ts';
 import { Y_PLATFORM_TOP, Y_ROAD_ASPHALT, Y_SIDEWALK } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
@@ -469,11 +470,14 @@ export class PedestrianVisualManager {
       const hasUmbrella = isRain && shouldAgentHoldUmbrella(a, weather);
       const hasBeanie = shouldAgentWearBeanie(a, weather);
       const pose = computePedestrianPoseAngles(a, nowSec, hasUmbrella, scratchPose);
-      const scale = a.heightScale * pose.bodyScale;
-      const groundY = this.resolveAgentGroundY(a);
+      // Milestone 29.1: always full natural height (never shrink toward ground under the tram)
+      const scale = a.heightScale;
+      const baseGroundY = this.resolveAgentGroundY(a);
+      const floorBlend = a.tramFloorBlend01 > 0 ? Math.min(1, a.tramFloorBlend01) : 0;
+      const footY = baseGroundY + (TRAM_INTERIOR_FLOOR_Y - baseGroundY) * floorBlend;
 
-      // Contact shadow
-      scratchRootPos.set(a.x, groundY + 0.008, a.z);
+      // Contact shadow (follows feet cleanly from platform up onto tram floor)
+      scratchRootPos.set(a.x, footY + 0.008, a.z);
       scratchRootEuler.set(0, a.yaw, 0, 'YXZ');
       scratchRootQuat.setFromEuler(scratchRootEuler);
       scratchRootScale.set(scale, scale, scale);
@@ -481,7 +485,7 @@ export class PedestrianVisualManager {
       this.shadowInst.setMatrixAt(visCount, scratchRootMat);
 
       // Body root matrix (feet sit precisely at local y = 0.0)
-      scratchRootPos.set(a.x, groundY + pose.bobY, a.z);
+      scratchRootPos.set(a.x, footY + pose.bobY, a.z);
       scratchRootEuler.set(pose.torsoLeanX, a.yaw, pose.torsoRollZ, 'YXZ');
       scratchRootQuat.setFromEuler(scratchRootEuler);
       scratchRootScale.set(scale, scale, scale);

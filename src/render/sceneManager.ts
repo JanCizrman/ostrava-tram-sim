@@ -3794,6 +3794,7 @@ export class OstravaSceneManager {
       doorsOpen: tt.doorPhase === 'open',
       activeStopId: tt.activeStopId,
       pose,
+      tramModelId: this.activeTramProfile.modelId,
       getRoadAspect: this.getRoadAspectForPed,
       timeOfDay: atmPreset.timeOfDayEquivalent,
       weather: pedWeather,

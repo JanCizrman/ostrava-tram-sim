@@ -34,6 +34,68 @@ export const TANGO_NF2_GEOMETRY: ArticulatedTramGeometry = {
   minGuardRadius: 8,
 };
 
+/** Shared physical body & doorway dimensions matching StadlerTangoNF2 (used by all tram profiles). */
+export const TRAM_BODY_HALF_WIDTH_M = 1.23; // 2.46 m wide
+export const TRAM_INTERIOR_FLOOR_Y = 0.59;
+export const TRAM_DOOR_LOCAL_Z: readonly number[] = [-2.4, 2.2];
+export const TRAM_DOOR_CLEAR_WIDTH_M = 1.3;
+export const TRAM_DOOR_SPREAD_HALF_M = 0.25;
+export const TRAM_DOOR_THRESHOLD_OFFSET_X = 1.48;
+export const TRAM_DOOR_INTERIOR_OFFSET_X = 0.35;
+
+export interface TramDoorLocalSpec {
+  readonly section: 'front' | 'rear';
+  readonly localZ: number;
+  readonly doorWidth: number;
+  readonly thresholdOffsetX: number;
+  readonly interiorOffsetX: number;
+  readonly floorY: number;
+}
+
+const SHARED_TRAM_DOOR_LOCAL_SPECS: readonly TramDoorLocalSpec[] = [
+  {
+    section: 'front',
+    localZ: TRAM_DOOR_LOCAL_Z[0],
+    doorWidth: TRAM_DOOR_CLEAR_WIDTH_M,
+    thresholdOffsetX: TRAM_DOOR_THRESHOLD_OFFSET_X,
+    interiorOffsetX: TRAM_DOOR_INTERIOR_OFFSET_X,
+    floorY: TRAM_INTERIOR_FLOOR_Y,
+  },
+  {
+    section: 'front',
+    localZ: TRAM_DOOR_LOCAL_Z[1],
+    doorWidth: TRAM_DOOR_CLEAR_WIDTH_M,
+    thresholdOffsetX: TRAM_DOOR_THRESHOLD_OFFSET_X,
+    interiorOffsetX: TRAM_DOOR_INTERIOR_OFFSET_X,
+    floorY: TRAM_INTERIOR_FLOOR_Y,
+  },
+  {
+    section: 'rear',
+    localZ: TRAM_DOOR_LOCAL_Z[0],
+    doorWidth: TRAM_DOOR_CLEAR_WIDTH_M,
+    thresholdOffsetX: TRAM_DOOR_THRESHOLD_OFFSET_X,
+    interiorOffsetX: TRAM_DOOR_INTERIOR_OFFSET_X,
+    floorY: TRAM_INTERIOR_FLOOR_Y,
+  },
+  {
+    section: 'rear',
+    localZ: TRAM_DOOR_LOCAL_Z[1],
+    doorWidth: TRAM_DOOR_CLEAR_WIDTH_M,
+    thresholdOffsetX: TRAM_DOOR_THRESHOLD_OFFSET_X,
+    interiorOffsetX: TRAM_DOOR_INTERIOR_OFFSET_X,
+    floorY: TRAM_INTERIOR_FLOOR_Y,
+  },
+];
+
+/**
+ * Returns the exact local doorway definitions for the given tram model ID.
+ * All current profiles (`stadler_nova`, `vario_lf`, `t3_solo`, `t3_pair`) share
+ * the `StadlerTangoNF2` articulated body shell and doorway geometry.
+ */
+export function getTramDoorLocalSpecs(_modelId?: string): readonly TramDoorLocalSpec[] {
+  return SHARED_TRAM_DOOR_LOCAL_SPECS;
+}
+
 /** Distance between section centres measured along the track. */
 export function sectionCentreSpacing(g: ArticulatedTramGeometry = TANGO_NF2_GEOMETRY): number {
   return g.sectionLength + g.jointGap;
