@@ -2213,6 +2213,7 @@ export class OstravaSceneManager {
     this.timeOfDay = preset.timeOfDayEquivalent;
     this.mainMenu.setTimeOfDay(this.timeOfDay);
     this.applyResolvedAtmosphere(preset, true);
+    this.tram.setInteriorWeather(preset.snowCover > 0.5);
     this.aiTraffic?.setTimeContext(this.timeOfDay, null);
     if (atm === 'winter' && !this.christmasLights) {
       this.christmasLights = true;

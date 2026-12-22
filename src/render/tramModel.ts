@@ -26,6 +26,7 @@ import {
   type UpcomingTramSignal,
 } from '../core/index.ts';
 import { TramInterior } from './tramInterior.ts';
+import { getSharedCharacterAssets } from './characterGeometry.ts';
 
 export interface CabInstrumentState {
   readonly speedKmh: number;
@@ -140,12 +141,23 @@ export class StadlerTangoNF2 {
   private readonly accentStripeMeshes: THREE.Mesh[] = [];
   private readonly interiorPassengerBatches: {
     readonly section: InteriorSectionId;
+    readonly maxCount: number;
     readonly torsoInst: THREE.InstancedMesh;
     readonly headInst: THREE.InstancedMesh;
-    readonly legsInst: THREE.InstancedMesh;
-    readonly seatedLegCount: number;
+    readonly headFaceAttr: THREE.InstancedBufferAttribute;
+    readonly headFaceArray: Float32Array;
+    readonly hairShortInst: THREE.InstancedMesh;
+    readonly hairBobInst: THREE.InstancedMesh;
+    readonly hairBeanieInst: THREE.InstancedMesh;
+    readonly leftArmInst: THREE.InstancedMesh;
+    readonly rightArmInst: THREE.InstancedMesh;
+    readonly standLeftLegInst: THREE.InstancedMesh;
+    readonly standRightLegInst: THREE.InstancedMesh;
+    readonly seatLeftLegInst: THREE.InstancedMesh;
+    readonly seatRightLegInst: THREE.InstancedMesh;
   }[] = [];
   private readonly interiorSlotList: readonly InteriorPassengerSlot[];
+  private interiorIsWinter = false;
   private excludeNearSalonPoint: { readonly section: InteriorSectionId; readonly x: number; readonly z: number } | null = null;
   private lastPassengerCount = 0;
   private lastPassengerCapacity = 100;
@@ -430,22 +442,7 @@ export class StadlerTangoNF2 {
       metalness: 0.08,
     });
     this.seatMat = interiorSeatMat;
-    const interiorPaxMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.74,
-      metalness: 0.04,
-    });
-    const paxTorsoGeom = mergeBatch([
-      makeTransformedBox(0.36, 0.52, 0.22, 0, 0.26, 0),
-      makeTransformedBox(0.42, 0.12, 0.2, 0, 0.46, 0),
-    ]);
-    const paxHeadGeom = mergeBatch([
-      makeTransformedBox(0.2, 0.22, 0.2, 0, 0.11, 0),
-    ]);
-    const paxLegsGeom = mergeBatch([
-      makeTransformedBox(0.13, 0.74, 0.16, -0.09, 0.37, 0),
-      makeTransformedBox(0.13, 0.74, 0.16, 0.09, 0.37, 0),
-    ]);
+    const charAssets = getSharedCharacterAssets();
     this.interiorSlotList = buildInteriorPassengerSlots();
     this.doorSignalLedMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
@@ -1032,22 +1029,54 @@ export class StadlerTangoNF2 {
 
       const sectionId: InteriorSectionId = isFront ? 'front' : 'rear';
       const maxSectionSlots = this.interiorSlotList.filter((s) => s.section === sectionId).length;
-      const torsoInst = new THREE.InstancedMesh(paxTorsoGeom, interiorPaxMat, maxSectionSlots);
-      const headInst = new THREE.InstancedMesh(paxHeadGeom, interiorPaxMat, maxSectionSlots);
-      const legsInst = new THREE.InstancedMesh(paxLegsGeom, interiorPaxMat, maxSectionSlots);
-      torsoInst.frustumCulled = false;
-      headInst.frustumCulled = false;
-      legsInst.frustumCulled = false;
-      torsoInst.count = 0;
-      headInst.count = 0;
-      legsInst.count = 0;
-      sec.add(torsoInst, headInst, legsInst);
+      const headGeoClone = charAssets.headGeo.clone();
+      headGeoClone.userData.sharedGeometry = true;
+      const headFaceArray = new Float32Array(maxSectionSlots);
+      const headFaceAttr = new THREE.InstancedBufferAttribute(headFaceArray, 1);
+      headGeoClone.setAttribute('aFaceIndex', headFaceAttr);
+
+      const makePaxInst = (
+        geo: THREE.BufferGeometry,
+        mat: THREE.Material
+      ): THREE.InstancedMesh => {
+        const inst = new THREE.InstancedMesh(geo, mat, maxSectionSlots);
+        inst.castShadow = false;
+        inst.receiveShadow = false;
+        inst.frustumCulled = false;
+        inst.count = 0;
+        inst.visible = false;
+        sec.add(inst);
+        return inst;
+      };
+
+      const torsoInst = makePaxInst(charAssets.torsoGeo, charAssets.clothMat);
+      const headInst = makePaxInst(headGeoClone, charAssets.headFaceMat);
+      const hairShortInst = makePaxInst(charAssets.hairShortGeo, charAssets.hairMat);
+      const hairBobInst = makePaxInst(charAssets.hairBobGeo, charAssets.hairMat);
+      const hairBeanieInst = makePaxInst(charAssets.hairBeanieGeo, charAssets.hairMat);
+      const leftArmInst = makePaxInst(charAssets.armGeo, charAssets.limbVertexMat);
+      const rightArmInst = makePaxInst(charAssets.armGeo, charAssets.limbVertexMat);
+      const standLeftLegInst = makePaxInst(charAssets.legGeo, charAssets.limbVertexMat);
+      const standRightLegInst = makePaxInst(charAssets.legGeo, charAssets.limbVertexMat);
+      const seatLeftLegInst = makePaxInst(charAssets.seatedLegGeo, charAssets.limbVertexMat);
+      const seatRightLegInst = makePaxInst(charAssets.seatedLegGeo, charAssets.limbVertexMat);
+
       this.interiorPassengerBatches.push({
         section: sectionId,
+        maxCount: maxSectionSlots,
         torsoInst,
         headInst,
-        legsInst,
-        seatedLegCount: maxSectionSlots,
+        headFaceAttr,
+        headFaceArray,
+        hairShortInst,
+        hairBobInst,
+        hairBeanieInst,
+        leftArmInst,
+        rightArmInst,
+        standLeftLegInst,
+        standRightLegInst,
+        seatLeftLegInst,
+        seatRightLegInst,
       });
 
       // Emit one merged Mesh per material in this section
@@ -1880,6 +1909,12 @@ export class StadlerTangoNF2 {
     this.updateInteriorOccupancy(this.lastPassengerCount, this.lastPassengerCapacity, true);
   }
 
+  setInteriorWeather(isWinter: boolean): void {
+    if (this.interiorIsWinter === isWinter) return;
+    this.interiorIsWinter = isWinter;
+    this.updateInteriorOccupancy(this.lastPassengerCount, this.lastPassengerCapacity, true);
+  }
+
   private lastOccupancySignature = '';
 
   updateInteriorOccupancy(passengerCount: number, capacity: number, force = false): void {
@@ -1890,7 +1925,7 @@ export class StadlerTangoNF2 {
       capacity,
       this.interiorSlotList.length
     );
-    const sig = `${visibleTotal}|${this.excludeNearSalonPoint ? `${this.excludeNearSalonPoint.section}:${this.excludeNearSalonPoint.x.toFixed(1)}:${this.excludeNearSalonPoint.z.toFixed(1)}` : 'none'}`;
+    const sig = `${visibleTotal}|${this.interiorIsWinter ? 1 : 0}|${this.excludeNearSalonPoint ? `${this.excludeNearSalonPoint.section}:${this.excludeNearSalonPoint.x.toFixed(1)}:${this.excludeNearSalonPoint.z.toFixed(1)}` : 'none'}`;
     if (!force && sig === this.lastOccupancySignature) return;
     this.lastOccupancySignature = sig;
 
@@ -1899,71 +1934,133 @@ export class StadlerTangoNF2 {
       visibleTotal,
       this.excludeNearSalonPoint
     );
-    const dummy = new THREE.Object3D();
+    const rootPos = new THREE.Vector3();
+    const rootQuat = new THREE.Quaternion();
+    const rootScale = new THREE.Vector3();
+    const rootEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const rootMat = new THREE.Matrix4();
+    const partPos = new THREE.Vector3();
+    const partQuat = new THREE.Quaternion();
+    const partScale = new THREE.Vector3();
+    const partEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const partMat = new THREE.Matrix4();
     const col = new THREE.Color();
+
+    const setPart = (
+      inst: THREE.InstancedMesh,
+      index: number,
+      lx: number,
+      ly: number,
+      lz: number,
+      rx: number,
+      ry: number,
+      rz: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      colorHex: number
+    ): void => {
+      partPos.set(lx, ly, lz);
+      partEuler.set(rx, ry, rz, 'YXZ');
+      partQuat.setFromEuler(partEuler);
+      partScale.set(sx, sy, sz);
+      partMat.compose(partPos, partQuat, partScale);
+      partMat.premultiply(rootMat);
+      inst.setMatrixAt(index, partMat);
+      col.setHex(colorHex);
+      inst.setColorAt(index, col);
+    };
+
+    const syncInst = (inst: THREE.InstancedMesh, c: number): void => {
+      inst.count = c;
+      inst.visible = c > 0;
+      if (c > 0) {
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      }
+    };
 
     for (const batch of this.interiorPassengerBatches) {
       const list = batch.section === 'front' ? split.front : split.rear;
-      const count = Math.min(batch.seatedLegCount, list.length);
+      const count = Math.min(batch.maxCount, list.length);
+      let shortCount = 0;
+      let bobCount = 0;
+      let beanieCount = 0;
+      let standCount = 0;
+      let seatCount = 0;
+
       for (let i = 0; i < count; i++) {
         const s = list[i];
+        const hS = s.heightScale;
+        const shS = s.shoulderScale;
+        const hwS = s.headWidthScale;
+        const hhS = s.headHeightScale;
+        const armX = 0.22 * shS;
+        const wearsBeanie = this.interiorIsWinter ? s.beanieRoll01 < 0.72 : s.hairStyle === 2 && s.beanieRoll01 < 0.45;
+
         if (s.seated) {
-          dummy.position.set(s.x, 0.61, s.z + 0.14);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 0.63, 1.05);
-          dummy.updateMatrix();
-          batch.legsInst.setMatrixAt(i, dummy.matrix);
+          // Seated posture: hips at seat top (y=1.09), thighs forward, shins down to floor (0.59)
+          rootPos.set(s.x, 1.09, s.z - 0.02);
+          rootEuler.set(0, s.yaw, 0, 'YXZ');
+          rootQuat.setFromEuler(rootEuler);
+          rootScale.set(hS, hS, hS);
+          rootMat.compose(rootPos, rootQuat, rootScale);
 
-          dummy.position.set(s.x, 1.08, s.z - 0.02);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          batch.torsoInst.setMatrixAt(i, dummy.matrix);
+          setPart(batch.torsoInst, i, 0, 0.27, 0, 0, 0, 0, shS, 1, 1, s.colorHex);
+          setPart(batch.headInst, i, 0, 0.56, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.skinHex);
+          setPart(batch.leftArmInst, i, -armX, 0.45, 0.02, -0.36, 0.08, 0.06, 1, 1, 1, s.colorHex);
+          setPart(batch.rightArmInst, i, armX, 0.45, 0.02, -0.36, -0.08, -0.06, 1, 1, 1, s.colorHex);
+          setPart(batch.seatLeftLegInst, seatCount, -0.095, 0.0, 0.02, 0, 0, 0, 1, 1, 1, s.pantsHex);
+          setPart(batch.seatRightLegInst, seatCount, 0.095, 0.0, 0.02, 0, 0, 0, 1, 1, 1, s.pantsHex);
+          seatCount++;
 
-          dummy.position.set(s.x, 1.62, s.z - 0.02);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          batch.headInst.setMatrixAt(i, dummy.matrix);
+          if (wearsBeanie) {
+            setPart(batch.hairBeanieInst, beanieCount++, 0, 0.56, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.beanieHex);
+          } else if (s.hairStyle === 1) {
+            setPart(batch.hairBobInst, bobCount++, 0, 0.56, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.hairHex);
+          } else {
+            setPart(batch.hairShortInst, shortCount++, 0, 0.56, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.hairHex);
+          }
         } else {
-          dummy.position.set(s.x, 0.59, s.z);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          batch.legsInst.setMatrixAt(i, dummy.matrix);
+          // Standing posture: identical proportions and heights to outdoor pedestrians
+          rootPos.set(s.x, 0.59, s.z);
+          rootEuler.set(0, s.yaw, 0, 'YXZ');
+          rootQuat.setFromEuler(rootEuler);
+          rootScale.set(hS, hS, hS);
+          rootMat.compose(rootPos, rootQuat, rootScale);
 
-          dummy.position.set(s.x, 1.33, s.z);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          batch.torsoInst.setMatrixAt(i, dummy.matrix);
+          setPart(batch.torsoInst, i, 0, 1.15, 0, 0, 0, 0, shS, 1, 1, s.colorHex);
+          setPart(batch.headInst, i, 0, 1.44, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.skinHex);
+          setPart(batch.leftArmInst, i, -armX, 1.36, 0, -0.06, 0, 0.05, 1, 1, 1, s.colorHex);
+          setPart(batch.rightArmInst, i, armX, 1.36, 0, -0.14, 0, -0.05, 1, 1, 1, s.colorHex);
+          setPart(batch.standLeftLegInst, standCount, -0.095, 0.88, 0, 0, 0, 0, 1, 1, 1, s.pantsHex);
+          setPart(batch.standRightLegInst, standCount, 0.095, 0.88, 0, 0, 0, 0, 1, 1, 1, s.pantsHex);
+          standCount++;
 
-          dummy.position.set(s.x, 1.87, s.z);
-          dummy.rotation.set(0, s.yaw, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          batch.headInst.setMatrixAt(i, dummy.matrix);
+          if (wearsBeanie) {
+            setPart(batch.hairBeanieInst, beanieCount++, 0, 1.44, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.beanieHex);
+          } else if (s.hairStyle === 1) {
+            setPart(batch.hairBobInst, bobCount++, 0, 1.44, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.hairHex);
+          } else {
+            setPart(batch.hairShortInst, shortCount++, 0, 1.44, 0, 0, s.headYawOffset, 0, hwS, hhS, hwS, s.hairHex);
+          }
         }
 
-        col.setHex(s.colorHex);
-        batch.torsoInst.setColorAt(i, col);
-        col.setHex(s.skinHex);
-        batch.headInst.setColorAt(i, col);
-        col.setHex(s.pantsHex);
-        batch.legsInst.setColorAt(i, col);
+        batch.headFaceArray[i] = s.faceIndex;
       }
 
-      batch.torsoInst.count = count;
-      batch.headInst.count = count;
-      batch.legsInst.count = count;
-      if (count > 0) {
-        batch.torsoInst.instanceMatrix.needsUpdate = true;
-        batch.headInst.instanceMatrix.needsUpdate = true;
-        batch.legsInst.instanceMatrix.needsUpdate = true;
-        if (batch.torsoInst.instanceColor) batch.torsoInst.instanceColor.needsUpdate = true;
-        if (batch.headInst.instanceColor) batch.headInst.instanceColor.needsUpdate = true;
-        if (batch.legsInst.instanceColor) batch.legsInst.instanceColor.needsUpdate = true;
-      }
+      syncInst(batch.torsoInst, count);
+      syncInst(batch.headInst, count);
+      if (count > 0) batch.headFaceAttr.needsUpdate = true;
+      syncInst(batch.hairShortInst, shortCount);
+      syncInst(batch.hairBobInst, bobCount);
+      syncInst(batch.hairBeanieInst, beanieCount);
+      syncInst(batch.leftArmInst, count);
+      syncInst(batch.rightArmInst, count);
+      syncInst(batch.standLeftLegInst, standCount);
+      syncInst(batch.standRightLegInst, standCount);
+      syncInst(batch.seatLeftLegInst, seatCount);
+      syncInst(batch.seatRightLegInst, seatCount);
     }
   }
 

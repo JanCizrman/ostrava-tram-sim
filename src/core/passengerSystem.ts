@@ -95,6 +95,11 @@ export interface PedestrianAgent {
   readonly idleSeed: number;
   readonly heightMeters: number;
   readonly heightScale: number;
+  readonly faceIndex: number; // 0..15 into shared 4x4 face atlas
+  readonly hairStyle: 0 | 1 | 2; // 0 = short, 1 = bob/longer, 2 = beanie/cap
+  readonly shoulderScale: number;
+  readonly headWidthScale: number;
+  readonly headHeightScale: number;
   readonly walkSpeedMs: number;
   state: PedestrianState;
   phase: PassengerPhase;
@@ -645,12 +650,19 @@ function buildAgentAppearance(
   | 'idleSeed'
   | 'heightMeters'
   | 'heightScale'
+  | 'faceIndex'
+  | 'hairStyle'
+  | 'shoulderScale'
+  | 'headWidthScale'
+  | 'headHeightScale'
 > {
   const heightMeters =
     MIN_PEDESTRIAN_HEIGHT_M + rng() * (MAX_PEDESTRIAN_HEIGHT_M - MIN_PEDESTRIAN_HEIGHT_M);
   const accRoll = rng();
   const accessory: PedestrianAccessoryKind =
     accRoll < 0.27 ? 'backpack' : accRoll < 0.45 ? 'shoulder_bag' : 'none';
+  const styleRoll = rng();
+  const hairStyle: 0 | 1 | 2 = styleRoll < 0.5 ? 0 : styleRoll < 0.84 ? 1 : 2;
   return {
     coatColor: COAT_PALETTE[Math.floor(rng() * COAT_PALETTE.length)],
     pantsColor: PANTS_PALETTE[Math.floor(rng() * PANTS_PALETTE.length)],
@@ -666,6 +678,11 @@ function buildAgentAppearance(
     idleSeed: rng() * Math.PI * 2,
     heightMeters,
     heightScale: heightMeters / REFERENCE_PEDESTRIAN_HEIGHT_M,
+    faceIndex: (id * 7 + Math.floor(rng() * 16)) % 16,
+    hairStyle,
+    shoulderScale: 0.91 + rng() * 0.18,
+    headWidthScale: 0.93 + rng() * 0.14,
+    headHeightScale: 0.94 + rng() * 0.12,
   };
 }
 

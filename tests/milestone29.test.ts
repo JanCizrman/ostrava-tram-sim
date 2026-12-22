@@ -10,6 +10,7 @@ import {
   TRAM_INTERIOR_FLOOR_Y,
   autocompleteDevCommand,
   buildCabDisplaySnapshot,
+  buildInteriorPassengerSlots,
   computePedestrianPoseAngles,
   computePlatformFacingDoors,
   computeTargetStopPassengerCount,
@@ -614,5 +615,31 @@ describe('Milestone 29.1 — Full-scale boarding, exact doors, and shelter clear
         }
       }
     }
+  });
+});
+
+describe('Milestone 29.2 — Unified sculpted characters & unique faces', () => {
+  it('gives interior and outdoor passengers diverse unique faces, hairstyles, and body proportions', () => {
+    const slots = buildInteriorPassengerSlots();
+    const faces = new Set(slots.map((s) => s.faceIndex));
+    const styles = new Set(slots.map((s) => s.hairStyle));
+    const coats = new Set(slots.map((s) => s.colorHex));
+    expect(faces.size).toBeGreaterThanOrEqual(8);
+    expect(styles.size).toBe(3);
+    expect(coats.size).toBeGreaterThanOrEqual(8);
+
+    // Every passenger has valid proportions & face index in 0..15
+    const signatures = new Set<string>();
+    for (const s of slots) {
+      expect(s.faceIndex).toBeGreaterThanOrEqual(0);
+      expect(s.faceIndex).toBeLessThanOrEqual(15);
+      expect(s.heightScale).toBeGreaterThan(0.9);
+      expect(s.heightScale).toBeLessThan(1.1);
+      expect(s.shoulderScale).toBeGreaterThan(0.88);
+      expect(s.shoulderScale).toBeLessThan(1.12);
+      signatures.add(`${s.faceIndex}|${s.hairStyle}|${s.colorHex}|${s.skinHex}|${s.hairHex}`);
+    }
+    // Every single slot has a unique visual combination
+    expect(signatures.size).toBe(slots.length);
   });
 });

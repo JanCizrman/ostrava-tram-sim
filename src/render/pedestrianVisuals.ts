@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   computePedestrianPoseAngles,
   createEmptyPoseAngles,
@@ -13,6 +12,7 @@ import { TRAM_INTERIOR_FLOOR_Y } from '../core/articulatedKinematics.ts';
 import type { PlacedPlatform } from '../world/stopPlacement.ts';
 import { Y_PLATFORM_TOP, Y_ROAD_ASPHALT, Y_SIDEWALK } from './surfaceLayers.ts';
 import { getSharedTextureLibrary } from './textures.ts';
+import { getSharedCharacterAssets } from './characterGeometry.ts';
 
 export const MAX_PEDESTRIANS = 128;
 
@@ -43,167 +43,11 @@ const scratchPartMat = new THREE.Matrix4();
 
 const scratchColor = new THREE.Color();
 const scratchPose = createEmptyPoseAngles();
-const scratchWhite = new THREE.Color(0xffffff);
-const scratchShoeTint = new THREE.Color(0x3a3734);
-const scratchSkinHandTint = new THREE.Color(0xe6bfa0);
-const scratchHandleGripTint = new THREE.Color(0x1f1f23);
-const scratchHandleShaftTint = new THREE.Color(0x9ca3af);
-
-function toPlainNonIndexed(geo: THREE.BufferGeometry): THREE.BufferGeometry {
-  const out = geo.index ? geo.toNonIndexed() : geo.clone();
-  out.deleteAttribute('uv');
-  if (!out.attributes.normal) {
-    out.computeVertexNormals();
-  }
-  geo.dispose();
-  return out;
-}
-
-function applyVertexColor(geo: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeometry {
-  const count = geo.attributes.position.count;
-  const arr = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    arr[i * 3] = color.r;
-    arr[i * 3 + 1] = color.g;
-    arr[i * 3 + 2] = color.b;
-  }
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-function safeMerge(parts: THREE.BufferGeometry[], markShared = true): THREE.BufferGeometry {
-  const merged = mergeGeometries(parts, false);
-  for (let i = 0; i < parts.length; i++) parts[i].dispose();
-  const result = merged ?? new THREE.BoxGeometry(0.1, 0.1, 0.1);
-  if (markShared) {
-    result.userData.sharedGeometry = true;
-  }
-  return result;
-}
-
-function createTorsoGeometry(): THREE.BufferGeometry {
-  // Tapered jacket/coat torso centered at origin (extends ~y=-0.30..+0.28)
-  const chest = new THREE.CylinderGeometry(0.19, 0.148, 0.50, 8, 1);
-  chest.scale(1.06, 1.0, 0.62);
-  chest.translate(0, 0.0, 0);
-
-  // Subtle jacket hem / coat skirt
-  const hem = new THREE.CylinderGeometry(0.152, 0.172, 0.14, 8, 1);
-  hem.scale(1.04, 1.0, 0.64);
-  hem.translate(0, -0.25, 0);
-
-  // Soft collar ring
-  const collar = new THREE.CylinderGeometry(0.088, 0.112, 0.075, 8, 1);
-  collar.translate(0, 0.27, 0);
-
-  return safeMerge([toPlainNonIndexed(chest), toPlainNonIndexed(hem), toPlainNonIndexed(collar)]);
-}
-
-function createHeadGeometry(): THREE.BufferGeometry {
-  // Slightly elongated head + short neck, pivot at base of neck (y = 0)
-  const neck = new THREE.CylinderGeometry(0.052, 0.06, 0.08, 7);
-  neck.translate(0, 0.04, 0);
-
-  const cranium = new THREE.SphereGeometry(0.108, 9, 7);
-  cranium.scale(0.92, 1.12, 0.98);
-  cranium.translate(0, 0.165, 0.008);
-
-  return safeMerge([toPlainNonIndexed(neck), toPlainNonIndexed(cranium)]);
-}
-
-function createHairBeanieGeometry(): THREE.BufferGeometry {
-  // Cap covering crown & back of head, pivot matched to head origin
-  const cap = new THREE.SphereGeometry(0.116, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  cap.scale(0.96, 1.10, 1.03);
-  cap.rotateX(-0.18);
-  cap.translate(0, 0.172, -0.002);
-  return safeMerge([toPlainNonIndexed(cap)]);
-}
-
-function createLegGeometry(): THREE.BufferGeometry {
-  // Pivot at hip (y = 0), leg goes down to y = -0.88 m; uses vertexColors for pants + dark shoe
-  const upper = new THREE.CylinderGeometry(0.074, 0.058, 0.41, 7);
-  upper.translate(0, -0.205, 0);
-  const lower = new THREE.CylinderGeometry(0.056, 0.046, 0.37, 7);
-  lower.translate(0, -0.585, 0);
-
-  const shoe = new THREE.BoxGeometry(0.095, 0.095, 0.205);
-  shoe.translate(0, -0.825, 0.042);
-
-  return safeMerge([
-    applyVertexColor(toPlainNonIndexed(upper), scratchWhite),
-    applyVertexColor(toPlainNonIndexed(lower), scratchWhite),
-    applyVertexColor(toPlainNonIndexed(shoe), scratchShoeTint),
-  ]);
-}
-
-function createArmGeometry(): THREE.BufferGeometry {
-  // Pivot at shoulder (y = 0), arm goes down ~0.58 m with slight elbow bend + hand
-  const upper = new THREE.CylinderGeometry(0.052, 0.043, 0.29, 7);
-  upper.translate(0, -0.145, 0);
-
-  const forearm = new THREE.CylinderGeometry(0.042, 0.036, 0.25, 6);
-  forearm.rotateX(-0.14);
-  forearm.translate(0, -0.39, 0.018);
-
-  const hand = new THREE.SphereGeometry(0.037, 6, 5);
-  hand.scale(0.9, 1.15, 0.9);
-  hand.translate(0, -0.535, 0.036);
-
-  return safeMerge([
-    applyVertexColor(toPlainNonIndexed(upper), scratchWhite),
-    applyVertexColor(toPlainNonIndexed(forearm), scratchWhite),
-    applyVertexColor(toPlainNonIndexed(hand), scratchSkinHandTint),
-  ]);
-}
-
-function createBagGeometry(): THREE.BufferGeometry {
-  // Rounded backpack/bag body centered at origin
-  const body = new THREE.BoxGeometry(0.24, 0.34, 0.12);
-  const top = new THREE.CylinderGeometry(0.115, 0.12, 0.12, 7);
-  top.rotateX(Math.PI * 0.5);
-  top.translate(0, 0.14, 0);
-  const pocket = new THREE.BoxGeometry(0.18, 0.15, 0.04);
-  pocket.translate(0, -0.05, -0.075);
-  return safeMerge([
-    toPlainNonIndexed(body),
-    toPlainNonIndexed(top),
-    toPlainNonIndexed(pocket),
-  ]);
-}
-
-function createUmbrellaCanopyGeometry(): THREE.BufferGeometry {
-  // Curved 10-sided dome centered at apex-bottom (y = 0 at canopy rim)
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(0.0, 0.24),
-    new THREE.Vector2(0.14, 0.20),
-    new THREE.Vector2(0.32, 0.12),
-    new THREE.Vector2(0.47, 0.04),
-    new THREE.Vector2(0.54, -0.03),
-  ];
-  const dome = new THREE.LatheGeometry(pts, 10);
-  dome.computeVertexNormals();
-  const tip = new THREE.ConeGeometry(0.018, 0.07, 6);
-  tip.translate(0, 0.265, 0);
-  return safeMerge([toPlainNonIndexed(dome), toPlainNonIndexed(tip)]);
-}
-
-function createUmbrellaHandleGeometry(): THREE.BufferGeometry {
-  // Shaft rising from grip (y = 0) up into canopy (y = 0.72)
-  const shaft = new THREE.CylinderGeometry(0.01, 0.01, 0.72, 6);
-  shaft.translate(0, 0.36, 0);
-  const grip = new THREE.CylinderGeometry(0.018, 0.018, 0.11, 6);
-  grip.translate(0, -0.02, 0);
-  return safeMerge([
-    applyVertexColor(toPlainNonIndexed(shaft), scratchHandleShaftTint),
-    applyVertexColor(toPlainNonIndexed(grip), scratchHandleGripTint),
-  ]);
-}
 
 /**
- * Instanced 3D articulated pedestrian renderer (Milestone 29):
- * renders up to 128 stylized low-poly people with animated limbs,
- * backpacks/bags, winter beanies, and rain umbrellas in 8-11 draw calls total.
+ * Instanced 3D articulated pedestrian renderer (Milestone 29.2):
+ * shares sculpted character geometries, 3 hairstyles, and the 4x4 unique face atlas
+ * with tram interior passengers so outdoor & indoor people look identical and unique.
  * Zero allocations in sync(); castShadow = false on every layer.
  */
 export class PedestrianVisualManager {
@@ -212,7 +56,9 @@ export class PedestrianVisualManager {
   private readonly shadowInst: THREE.InstancedMesh;
   private readonly torsoInst: THREE.InstancedMesh;
   private readonly headInst: THREE.InstancedMesh;
-  private readonly hairInst: THREE.InstancedMesh;
+  private readonly hairShortInst: THREE.InstancedMesh;
+  private readonly hairBobInst: THREE.InstancedMesh;
+  private readonly hairBeanieInst: THREE.InstancedMesh;
   private readonly leftArmInst: THREE.InstancedMesh;
   private readonly rightArmInst: THREE.InstancedMesh;
   private readonly leftLegInst: THREE.InstancedMesh;
@@ -221,9 +67,10 @@ export class PedestrianVisualManager {
   private readonly umbrellaCanopyInst: THREE.InstancedMesh;
   private readonly umbrellaHandleInst: THREE.InstancedMesh;
 
-  private readonly geometries: THREE.BufferGeometry[] = [];
-  private readonly materials: THREE.Material[] = [];
-  private readonly allInstMeshes: readonly THREE.InstancedMesh[];
+  private readonly headFaceAttr: THREE.InstancedBufferAttribute;
+  private readonly headFaceArray = new Float32Array(MAX_PEDESTRIANS);
+  private readonly localDisposables: { dispose(): void }[] = [];
+  private readonly bodyInstMeshes: readonly THREE.InstancedMesh[];
   private readonly platformByStopId = new Map<number, PlacedPlatform>();
 
   private quality: PedestrianQualityConfig = QUALITY_CONFIGS.medium;
@@ -234,64 +81,11 @@ export class PedestrianVisualManager {
   constructor() {
     this.group.name = 'pedestrians-layer';
 
+    const charAssets = getSharedCharacterAssets();
+
     const shadowGeo = new THREE.CircleGeometry(0.27, 10);
     shadowGeo.rotateX(-Math.PI * 0.5);
     shadowGeo.userData.sharedGeometry = true;
-
-    const torsoGeo = createTorsoGeometry();
-    const headGeo = createHeadGeometry();
-    const hairGeo = createHairBeanieGeometry();
-    const legGeo = createLegGeometry();
-    const armGeo = createArmGeometry();
-    const bagGeo = createBagGeometry();
-    const umbrellaCanopyGeo = createUmbrellaCanopyGeometry();
-    const umbrellaHandleGeo = createUmbrellaHandleGeometry();
-
-    this.geometries.push(
-      shadowGeo,
-      torsoGeo,
-      headGeo,
-      hairGeo,
-      legGeo,
-      armGeo,
-      bagGeo,
-      umbrellaCanopyGeo,
-      umbrellaHandleGeo
-    );
-
-    const clothMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.82,
-      metalness: 0.04,
-    });
-    const limbVertexMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.8,
-      metalness: 0.04,
-    });
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.72,
-      metalness: 0.02,
-    });
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.88,
-      metalness: 0.02,
-    });
-    const umbrellaCanopyMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.42,
-      metalness: 0.08,
-      side: THREE.DoubleSide,
-    });
-    const umbrellaHandleMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.45,
-      metalness: 0.45,
-    });
 
     const contactTex = getSharedTextureLibrary().contactShadow;
     const shadowMat = new THREE.MeshBasicMaterial({
@@ -304,16 +98,14 @@ export class PedestrianVisualManager {
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -4,
     });
+    this.localDisposables.push(shadowGeo, shadowMat);
 
-    this.materials.push(
-      clothMat,
-      limbVertexMat,
-      skinMat,
-      hairMat,
-      umbrellaCanopyMat,
-      umbrellaHandleMat,
-      shadowMat
-    );
+    // Shallow clone shares GPU vertex buffers while isolating our per-instance aFaceIndex attribute
+    const headGeoInstance = charAssets.headGeo.clone();
+    headGeoInstance.userData.sharedGeometry = true;
+    this.headFaceAttr = new THREE.InstancedBufferAttribute(this.headFaceArray, 1);
+    headGeoInstance.setAttribute('aFaceIndex', this.headFaceAttr);
+    this.localDisposables.push(headGeoInstance);
 
     const makeInst = (
       geo: THREE.BufferGeometry,
@@ -332,37 +124,63 @@ export class PedestrianVisualManager {
     };
 
     this.shadowInst = makeInst(shadowGeo, shadowMat, 'pedestrians-shadows');
-    this.torsoInst = makeInst(torsoGeo, clothMat, 'pedestrians-torsos');
-    this.headInst = makeInst(headGeo, skinMat, 'pedestrians-heads');
-    this.hairInst = makeInst(hairGeo, hairMat, 'pedestrians-hair-beanie');
-    this.leftArmInst = makeInst(armGeo, limbVertexMat, 'pedestrians-left-arms');
-    this.rightArmInst = makeInst(armGeo, limbVertexMat, 'pedestrians-right-arms');
-    this.leftLegInst = makeInst(legGeo, limbVertexMat, 'pedestrians-left-legs');
-    this.rightLegInst = makeInst(legGeo, limbVertexMat, 'pedestrians-right-legs');
-    this.bagInst = makeInst(bagGeo, clothMat, 'pedestrians-bags');
+    this.torsoInst = makeInst(charAssets.torsoGeo, charAssets.clothMat, 'pedestrians-torsos');
+    this.headInst = makeInst(headGeoInstance, charAssets.headFaceMat, 'pedestrians-heads');
+    this.hairShortInst = makeInst(
+      charAssets.hairShortGeo,
+      charAssets.hairMat,
+      'pedestrians-hair-short'
+    );
+    this.hairBobInst = makeInst(
+      charAssets.hairBobGeo,
+      charAssets.hairMat,
+      'pedestrians-hair-bob'
+    );
+    this.hairBeanieInst = makeInst(
+      charAssets.hairBeanieGeo,
+      charAssets.hairMat,
+      'pedestrians-hair-beanie'
+    );
+    this.leftArmInst = makeInst(
+      charAssets.armGeo,
+      charAssets.limbVertexMat,
+      'pedestrians-left-arms'
+    );
+    this.rightArmInst = makeInst(
+      charAssets.armGeo,
+      charAssets.limbVertexMat,
+      'pedestrians-right-arms'
+    );
+    this.leftLegInst = makeInst(
+      charAssets.legGeo,
+      charAssets.limbVertexMat,
+      'pedestrians-left-legs'
+    );
+    this.rightLegInst = makeInst(
+      charAssets.legGeo,
+      charAssets.limbVertexMat,
+      'pedestrians-right-legs'
+    );
+    this.bagInst = makeInst(charAssets.bagGeo, charAssets.clothMat, 'pedestrians-bags');
     this.umbrellaCanopyInst = makeInst(
-      umbrellaCanopyGeo,
-      umbrellaCanopyMat,
+      charAssets.umbrellaCanopyGeo,
+      charAssets.umbrellaCanopyMat,
       'pedestrians-umbrella-canopies'
     );
     this.umbrellaHandleInst = makeInst(
-      umbrellaHandleGeo,
-      umbrellaHandleMat,
+      charAssets.umbrellaHandleGeo,
+      charAssets.umbrellaHandleMat,
       'pedestrians-umbrella-handles'
     );
 
-    this.allInstMeshes = [
+    this.bodyInstMeshes = [
       this.shadowInst,
       this.torsoInst,
       this.headInst,
-      this.hairInst,
       this.leftArmInst,
       this.rightArmInst,
       this.leftLegInst,
       this.rightLegInst,
-      this.bagInst,
-      this.umbrellaCanopyInst,
-      this.umbrellaHandleInst,
     ];
   }
 
@@ -454,6 +272,9 @@ export class PedestrianVisualManager {
     const hasCamera = Number.isFinite(cameraX) && Number.isFinite(cameraZ);
 
     let visCount = 0;
+    let shortCount = 0;
+    let bobCount = 0;
+    let beanieCount = 0;
     let bagCount = 0;
     let umbrellaCount = 0;
 
@@ -472,6 +293,9 @@ export class PedestrianVisualManager {
       const pose = computePedestrianPoseAngles(a, nowSec, hasUmbrella, scratchPose);
       // Milestone 29.1: always full natural height (never shrink toward ground under the tram)
       const scale = a.heightScale;
+      const shoulderS = a.shoulderScale ?? 1.0;
+      const headWS = a.headWidthScale ?? 1.0;
+      const headHS = a.headHeightScale ?? 1.0;
       const baseGroundY = this.resolveAgentGroundY(a);
       const floorBlend = a.tramFloorBlend01 > 0 ? Math.min(1, a.tramFloorBlend01) : 0;
       const footY = baseGroundY + (TRAM_INTERIOR_FLOOR_Y - baseGroundY) * floorBlend;
@@ -480,7 +304,7 @@ export class PedestrianVisualManager {
       scratchRootPos.set(a.x, footY + 0.008, a.z);
       scratchRootEuler.set(0, a.yaw, 0, 'YXZ');
       scratchRootQuat.setFromEuler(scratchRootEuler);
-      scratchRootScale.set(scale, scale, scale);
+      scratchRootScale.set(scale * shoulderS, scale, scale);
       scratchRootMat.compose(scratchRootPos, scratchRootQuat, scratchRootScale);
       this.shadowInst.setMatrixAt(visCount, scratchRootMat);
 
@@ -491,7 +315,20 @@ export class PedestrianVisualManager {
       scratchRootScale.set(scale, scale, scale);
       scratchRootMat.compose(scratchRootPos, scratchRootQuat, scratchRootScale);
 
-      this.setPartTransform(this.torsoInst, visCount, 0, 1.15, 0, 0, 0, 0, 1, 1, 1, a.coatColor);
+      this.setPartTransform(
+        this.torsoInst,
+        visCount,
+        0,
+        1.15,
+        0,
+        0,
+        0,
+        0,
+        shoulderS,
+        1,
+        1,
+        a.coatColor
+      );
       this.setPartTransform(
         this.headInst,
         visCount,
@@ -501,35 +338,70 @@ export class PedestrianVisualManager {
         0,
         pose.headYawRad,
         0,
-        1,
-        1,
-        1,
+        headWS,
+        headHS,
+        headWS,
         a.skinColor
       );
-      this.setPartTransform(
-        this.hairInst,
-        visCount,
-        0,
-        1.44,
-        0,
-        0,
-        pose.headYawRad,
-        0,
-        hasBeanie ? 1.08 : 1.0,
-        hasBeanie ? 1.12 : 1.0,
-        hasBeanie ? 1.08 : 1.0,
-        hasBeanie ? a.beanieColor : a.hairColor
-      );
+      this.headFaceArray[visCount] = a.faceIndex ?? (a.id % 16);
 
+      if (hasBeanie) {
+        this.setPartTransform(
+          this.hairBeanieInst,
+          beanieCount++,
+          0,
+          1.44,
+          0,
+          0,
+          pose.headYawRad,
+          0,
+          headWS,
+          headHS,
+          headWS,
+          a.beanieColor
+        );
+      } else if (a.hairStyle === 1) {
+        this.setPartTransform(
+          this.hairBobInst,
+          bobCount++,
+          0,
+          1.44,
+          0,
+          0,
+          pose.headYawRad,
+          0,
+          headWS,
+          headHS,
+          headWS,
+          a.hairColor
+        );
+      } else {
+        this.setPartTransform(
+          this.hairShortInst,
+          shortCount++,
+          0,
+          1.44,
+          0,
+          0,
+          pose.headYawRad,
+          0,
+          headWS,
+          headHS,
+          headWS,
+          a.hairColor
+        );
+      }
+
+      const armX = 0.22 * shoulderS;
       this.setPartTransform(
         this.leftArmInst,
         visCount,
-        -0.235,
-        1.37,
+        -armX,
+        1.36,
         0,
         pose.leftArmPitchRad,
         0,
-        0.05,
+        0.04,
         1,
         1,
         1,
@@ -538,12 +410,12 @@ export class PedestrianVisualManager {
       this.setPartTransform(
         this.rightArmInst,
         visCount,
-        0.235,
-        1.37,
+        armX,
+        1.36,
         0,
         pose.rightArmPitchRad,
         0,
-        -0.05,
+        -0.04,
         1,
         1,
         1,
@@ -596,11 +468,10 @@ export class PedestrianVisualManager {
             a.bagColor
           );
         } else {
-          // shoulder_bag resting at left hip
           this.setPartTransform(
             this.bagInst,
             bagCount,
-            -0.21,
+            -0.21 * shoulderS,
             0.94,
             0.02,
             0.02,
@@ -616,8 +487,7 @@ export class PedestrianVisualManager {
       }
 
       if (hasUmbrella) {
-        // Seated in the raised right hand (x=0.235, y=1.37 tilted forward)
-        const handX = 0.24;
+        const handX = 0.24 * shoulderS;
         const handY = 1.46;
         const handZ = 0.34;
         this.setPartTransform(
@@ -653,11 +523,9 @@ export class PedestrianVisualManager {
       visCount++;
     }
 
-    // Update core body layers
-    const bodyLayers = this.allInstMeshes;
     let activeDrawCalls = 0;
-    for (let i = 0; i < 8; i++) {
-      const inst = bodyLayers[i];
+    for (let i = 0; i < this.bodyInstMeshes.length; i++) {
+      const inst = this.bodyInstMeshes[i];
       inst.count = visCount;
       inst.visible = visCount > 0;
       if (visCount > 0) {
@@ -666,33 +534,26 @@ export class PedestrianVisualManager {
         activeDrawCalls++;
       }
     }
-
-    // Optional bags layer
-    this.bagInst.count = bagCount;
-    this.bagInst.visible = bagCount > 0;
-    if (bagCount > 0) {
-      this.bagInst.instanceMatrix.needsUpdate = true;
-      if (this.bagInst.instanceColor) this.bagInst.instanceColor.needsUpdate = true;
-      activeDrawCalls++;
+    if (visCount > 0) {
+      this.headFaceAttr.needsUpdate = true;
     }
 
-    // Rain-only umbrella layers (0 draw calls outside rain)
-    this.umbrellaCanopyInst.count = umbrellaCount;
-    this.umbrellaCanopyInst.visible = umbrellaCount > 0;
-    if (umbrellaCount > 0) {
-      this.umbrellaCanopyInst.instanceMatrix.needsUpdate = true;
-      if (this.umbrellaCanopyInst.instanceColor) {
-        this.umbrellaCanopyInst.instanceColor.needsUpdate = true;
+    const syncOptional = (inst: THREE.InstancedMesh, count: number): void => {
+      inst.count = count;
+      inst.visible = count > 0;
+      if (count > 0) {
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        activeDrawCalls++;
       }
-      activeDrawCalls++;
-    }
+    };
 
-    this.umbrellaHandleInst.count = umbrellaCount;
-    this.umbrellaHandleInst.visible = umbrellaCount > 0;
-    if (umbrellaCount > 0) {
-      this.umbrellaHandleInst.instanceMatrix.needsUpdate = true;
-      activeDrawCalls++;
-    }
+    syncOptional(this.hairShortInst, shortCount);
+    syncOptional(this.hairBobInst, bobCount);
+    syncOptional(this.hairBeanieInst, beanieCount);
+    syncOptional(this.bagInst, bagCount);
+    syncOptional(this.umbrellaCanopyInst, umbrellaCount);
+    syncOptional(this.umbrellaHandleInst, umbrellaCount);
 
     this.lastVisibleCount = visCount;
     this.lastUmbrellaCount = umbrellaCount;
@@ -700,11 +561,8 @@ export class PedestrianVisualManager {
   }
 
   dispose(): void {
-    for (let i = 0; i < this.geometries.length; i++) {
-      this.geometries[i].dispose();
-    }
-    for (let i = 0; i < this.materials.length; i++) {
-      this.materials[i].dispose();
+    for (let i = 0; i < this.localDisposables.length; i++) {
+      this.localDisposables[i].dispose();
     }
     this.group.clear();
   }

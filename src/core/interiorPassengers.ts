@@ -1,5 +1,7 @@
 export type InteriorSectionId = 'front' | 'rear';
 
+export type CharacterHairStyle = 0 | 1 | 2; // 0 = short, 1 = bob/longer, 2 = winter beanie
+
 export interface InteriorPassengerSlot {
   readonly id: number;
   readonly section: InteriorSectionId;
@@ -11,6 +13,16 @@ export interface InteriorPassengerSlot {
   readonly colorHex: number;
   readonly skinHex: number;
   readonly pantsHex: number;
+  readonly hairHex: number;
+  readonly beanieHex: number;
+  readonly hairStyle: CharacterHairStyle;
+  readonly beanieRoll01: number;
+  readonly faceIndex: number; // 0..15 into shared 4x4 face atlas
+  readonly heightScale: number;
+  readonly shoulderScale: number;
+  readonly headWidthScale: number;
+  readonly headHeightScale: number;
+  readonly headYawOffset: number;
 }
 
 export interface SectionPassengerSplit {
@@ -24,31 +36,102 @@ export const INTERIOR_CEILING_Y = 2.74;
 export const INTERIOR_HALF_WIDTH = 1.12;
 export const INTERIOR_MIN_SLOT_SPACING_M = 0.36;
 
+// Realistic Central European urban coat/jacket palette matching outdoor pedestrians
 const COAT_PALETTE = [
-  0x1e3a8a,
-  0x334155,
-  0x991b1b,
-  0x065f46,
-  0x7c2d12,
-  0x475569,
-  0x312e81,
-  0x0f766e,
-  0x6b21a8,
-  0x1f2937,
+  0x1e3a5f, // navy
+  0x2c3e50, // dark slate blue
+  0x4b5563, // charcoal grey
+  0x6b7280, // urban grey
+  0x3f4f3c, // olive
+  0x556042, // muted khaki-olive
+  0xa89275, // beige / camel
+  0x8c7355, // warm taupe
+  0x6e2636, // burgundy
+  0x1f2933, // near-black
+  0x28363d, // dark petrol
+  0x9a3412, // occasional rust accent
+  0x1d4ed8, // occasional blue accent
+  0x0f766e, // occasional teal accent
 ] as const;
 
-const SKIN_PALETTE = [0xf1c27d, 0xe5b887, 0xd9a066, 0xf5cfa0] as const;
-const PANTS_PALETTE = [0x1e293b, 0x0f172a, 0x334155, 0x27272a] as const;
+const SKIN_PALETTE = [0xf2cbb0, 0xe8bc9b, 0xddb08d, 0xf6d4be, 0xc99672, 0xeec4a4] as const;
+const PANTS_PALETTE = [0x1e293b, 0x334155, 0x0f172a, 0x3f3f46, 0x3b4958, 0x4a463f] as const;
+const HAIR_PALETTE = [0x231a15, 0x3b2a22, 0x5c3d2e, 0x7c5c3b, 0xa88a64, 0x6b7280, 0x472d20] as const;
+const BEANIE_PALETTE = [0x1e293b, 0x7f1d1d, 0x365314, 0x92400e, 0x374151, 0x1e3a5f, 0x52525b] as const;
+
+function seededRand(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeAppearance(
+  slotSeed: number,
+  prevCoat: number,
+  prevFace: number
+): Pick<
+  InteriorPassengerSlot,
+  | 'colorHex'
+  | 'skinHex'
+  | 'pantsHex'
+  | 'hairHex'
+  | 'beanieHex'
+  | 'hairStyle'
+  | 'beanieRoll01'
+  | 'faceIndex'
+  | 'heightScale'
+  | 'shoulderScale'
+  | 'headWidthScale'
+  | 'headHeightScale'
+  | 'headYawOffset'
+> {
+  const rng = seededRand(slotSeed * 2654435761 + 1013);
+  let colorHex = COAT_PALETTE[Math.floor(rng() * COAT_PALETTE.length)];
+  if (colorHex === prevCoat) {
+    colorHex = COAT_PALETTE[(COAT_PALETTE.indexOf(colorHex) + 3) % COAT_PALETTE.length];
+  }
+  let faceIndex = Math.floor(rng() * 16);
+  if (faceIndex === prevFace) {
+    faceIndex = (faceIndex + 5) % 16;
+  }
+  const styleRoll = rng();
+  const hairStyle: CharacterHairStyle = styleRoll < 0.5 ? 0 : styleRoll < 0.84 ? 1 : 2;
+  const heightMeters = 1.62 + rng() * 0.24;
+  return {
+    colorHex,
+    skinHex: SKIN_PALETTE[Math.floor(rng() * SKIN_PALETTE.length)],
+    pantsHex: PANTS_PALETTE[Math.floor(rng() * PANTS_PALETTE.length)],
+    hairHex: HAIR_PALETTE[Math.floor(rng() * HAIR_PALETTE.length)],
+    beanieHex: BEANIE_PALETTE[Math.floor(rng() * BEANIE_PALETTE.length)],
+    hairStyle,
+    beanieRoll01: rng(),
+    faceIndex,
+    heightScale: heightMeters / 1.74,
+    shoulderScale: 0.91 + rng() * 0.18,
+    headWidthScale: 0.93 + rng() * 0.14,
+    headHeightScale: 0.94 + rng() * 0.12,
+    headYawOffset: (rng() - 0.5) * 0.42,
+  };
+}
 
 function buildSectionSeatedSlots(section: InteriorSectionId): InteriorPassengerSlot[] {
   const maxInteriorZ = section === 'front' ? 3.1 : 4.25;
   const rows: InteriorPassengerSlot[] = [];
-  let idx = section === 'front' ? 0 : 17;
+  let idx = section === 'front' ? 1 : 101;
+  let prevCoat = -1;
+  let prevFace = -1;
 
   for (let z = -4.2; z <= maxInteriorZ + 1e-4; z += 1.05) {
     if (Math.abs(z + 2.4) < 0.75 || Math.abs(z - 2.2) < 0.75) continue;
     for (const side of [-1, 1] as const) {
       const zr = Math.round(z * 100) / 100;
+      const app = makeAppearance(idx, prevCoat, prevFace);
+      prevCoat = app.colorHex;
+      prevFace = app.faceIndex;
       rows.push({
         id: 0,
         section,
@@ -57,9 +140,7 @@ function buildSectionSeatedSlots(section: InteriorSectionId): InteriorPassengerS
         z: zr + 0.04,
         yaw: 0,
         seated: true,
-        colorHex: COAT_PALETTE[idx % COAT_PALETTE.length],
-        skinHex: SKIN_PALETTE[idx % SKIN_PALETTE.length],
-        pantsHex: PANTS_PALETTE[idx % PANTS_PALETTE.length],
+        ...app,
       });
       idx++;
     }
@@ -97,8 +178,13 @@ function buildSectionStandingSlots(section: InteriorSectionId): InteriorPassenge
           { x: 0.5, z: 3.65, yaw: -Math.PI * 0.4 },
         ];
 
-  let idx = section === 'front' ? 5 : 23;
+  let idx = section === 'front' ? 201 : 301;
+  let prevCoat = -1;
+  let prevFace = -1;
   return coords.map((c) => {
+    const app = makeAppearance(idx, prevCoat, prevFace);
+    prevCoat = app.colorHex;
+    prevFace = app.faceIndex;
     const slot: InteriorPassengerSlot = {
       id: 0,
       section,
@@ -107,9 +193,7 @@ function buildSectionStandingSlots(section: InteriorSectionId): InteriorPassenge
       z: c.z,
       yaw: c.yaw,
       seated: false,
-      colorHex: COAT_PALETTE[idx % COAT_PALETTE.length],
-      skinHex: SKIN_PALETTE[idx % SKIN_PALETTE.length],
-      pantsHex: PANTS_PALETTE[idx % PANTS_PALETTE.length],
+      ...app,
     };
     idx++;
     return slot;
