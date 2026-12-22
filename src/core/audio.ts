@@ -168,11 +168,16 @@ export class TramAudioEngine {
   private tractionOscA: OscillatorNode | null = null;
   private tractionOscB: OscillatorNode | null = null;
   private tractionOscC: OscillatorNode | null = null;
+  private tractionBaseGainNode: GainNode | null = null;
+  private tractionHarmonicGainNode: GainNode | null = null;
+  private tractionGearNoiseGainNode: GainNode | null = null;
+  private tractionGearNoiseFilter: BiquadFilterNode | null = null;
   private tractionBandpass: BiquadFilterNode | null = null;
   private tractionLowpass: BiquadFilterNode | null = null;
   private tractionPulseLfo: OscillatorNode | null = null;
   private tractionPulseDepth: GainNode | null = null;
   private tractionGain: GainNode | null = null;
+  private lastTractionGainTarget = 0;
   private rumbleFilter: BiquadFilterNode | null = null;
   private rumbleGain: GainNode | null = null;
   private squealOsc: OscillatorNode | null = null;
@@ -279,15 +284,10 @@ export class TramAudioEngine {
   private applyTractionWaveforms(): void {
     if (!this.tractionOscA || !this.tractionOscB || !this.tractionOscC) return;
     try {
-      if (this.audioProfile === 'classic_t3') {
-        this.tractionOscA.type = 'sawtooth';
-        this.tractionOscB.type = 'triangle';
-        this.tractionOscC.type = 'sine';
-      } else {
-        this.tractionOscA.type = 'triangle';
-        this.tractionOscB.type = 'sine';
-        this.tractionOscC.type = 'sine';
-      }
+      // Rounded waveforms only (no harsh sawtooth/square synthesizer buzz)
+      this.tractionOscA.type = 'triangle';
+      this.tractionOscB.type = 'sine';
+      this.tractionOscC.type = 'sine';
     } catch {
       // Ignore oscillator waveform errors on restricted implementations
     }
@@ -452,54 +452,82 @@ export class TramAudioEngine {
   }
 
   private setupContinuousGraphs(ctx: AudioContext, master: GainNode, exteriorBus: GainNode): void {
-    // 1. Multi-harmonic traction drive (IGBT whine vs classic T3 pulsing thyristor/accelerator)
+    // 1. Realistic traction drive (warm low-mid hum + rounded IGBT harmonics + filtered gearbox noise)
     const tractionBandpass = ctx.createBiquadFilter();
-    tractionBandpass.type = 'peaking';
-    tractionBandpass.frequency.value = 520;
-    tractionBandpass.Q.value = 1.6;
-    tractionBandpass.gain.value = 4.5;
+    tractionBandpass.type = 'bandpass';
+    tractionBandpass.frequency.value = 320;
+    tractionBandpass.Q.value = 1.35;
 
     const tractionLowpass = ctx.createBiquadFilter();
     tractionLowpass.type = 'lowpass';
-    tractionLowpass.frequency.value = 2100;
+    tractionLowpass.frequency.value = 1200;
+    tractionLowpass.Q.value = 0.7;
 
     const tractionGain = ctx.createGain();
     tractionGain.gain.value = 0;
 
+    const tractionBaseGainNode = ctx.createGain();
+    tractionBaseGainNode.gain.value = 0;
+
+    const tractionHarmonicGainNode = ctx.createGain();
+    tractionHarmonicGainNode.gain.value = 0;
+
+    const tractionGearNoiseGainNode = ctx.createGain();
+    tractionGearNoiseGainNode.gain.value = 0;
+
     const oscA = ctx.createOscillator();
     oscA.type = 'triangle';
-    oscA.frequency.value = 180;
+    oscA.frequency.value = 72;
 
     const oscB = ctx.createOscillator();
     oscB.type = 'sine';
-    oscB.frequency.value = 360;
+    oscB.frequency.value = 144;
 
     const oscC = ctx.createOscillator();
     oscC.type = 'sine';
-    oscC.frequency.value = 540;
+    oscC.frequency.value = 216;
 
-    const oscBGain = ctx.createGain();
-    oscBGain.gain.value = 0.42;
     const oscCGain = ctx.createGain();
-    oscCGain.gain.value = 0.2;
+    oscCGain.gain.value = 0.36;
 
     const pulseLfo = ctx.createOscillator();
-    pulseLfo.type = 'triangle';
-    pulseLfo.frequency.value = 22;
+    pulseLfo.type = 'sine';
+    pulseLfo.frequency.value = 18;
     const pulseDepth = ctx.createGain();
     pulseDepth.gain.value = 0;
     pulseLfo.connect(pulseDepth);
     pulseDepth.connect(tractionGain.gain);
     pulseLfo.start();
 
-    oscA.connect(tractionBandpass);
-    oscB.connect(oscBGain);
-    oscBGain.connect(tractionBandpass);
+    oscA.connect(tractionBaseGainNode);
+    tractionBaseGainNode.connect(tractionLowpass);
+
+    oscB.connect(tractionBandpass);
     oscC.connect(oscCGain);
     oscCGain.connect(tractionBandpass);
-    tractionBandpass.connect(tractionLowpass);
+    tractionBandpass.connect(tractionHarmonicGainNode);
+    tractionHarmonicGainNode.connect(tractionLowpass);
+
+    if (this.noiseBuffer) {
+      const gearNoiseSrc = ctx.createBufferSource();
+      gearNoiseSrc.buffer = this.noiseBuffer;
+      gearNoiseSrc.loop = true;
+
+      const gearNoiseFilter = ctx.createBiquadFilter();
+      gearNoiseFilter.type = 'bandpass';
+      gearNoiseFilter.frequency.value = 240;
+      gearNoiseFilter.Q.value = 3.0;
+
+      gearNoiseSrc.connect(gearNoiseFilter);
+      gearNoiseFilter.connect(tractionGearNoiseGainNode);
+      tractionGearNoiseGainNode.connect(tractionLowpass);
+      gearNoiseSrc.start();
+      this.tractionGearNoiseFilter = gearNoiseFilter;
+    }
+
+    // Route through exteriorBus so closed cab low-pass further softens inverter tones naturally
     tractionLowpass.connect(tractionGain);
-    tractionGain.connect(master);
+    tractionGain.connect(exteriorBus);
 
     oscA.start();
     oscB.start();
@@ -508,6 +536,9 @@ export class TramAudioEngine {
     this.tractionOscA = oscA;
     this.tractionOscB = oscB;
     this.tractionOscC = oscC;
+    this.tractionBaseGainNode = tractionBaseGainNode;
+    this.tractionHarmonicGainNode = tractionHarmonicGainNode;
+    this.tractionGearNoiseGainNode = tractionGearNoiseGainNode;
     this.tractionBandpass = tractionBandpass;
     this.tractionLowpass = tractionLowpass;
     this.tractionPulseLfo = pulseLfo;
@@ -1580,49 +1611,74 @@ export class TramAudioEngine {
         this.environmentLowpass.frequency.setTargetAtTime(mix.environmentLowpassHz, now, 0.14);
       }
 
-      // 2. Multi-harmonic traction drive (modern IGBT vs classic T3 thyristor)
+      // 2. Realistic traction drive (warm low-mid hum + rounded IGBT harmonics + filtered gearbox noise)
       if (this.tractionOscA && this.tractionOscB && this.tractionOscC && this.tractionGain) {
         const pitchScale = activeProfile === 'classic_t3' ? 1.0 : this.vehiclePitchMultiplier;
         this.tractionOscA.frequency.setTargetAtTime(
-          Math.min(1800, mix.tractionFreq1Hz * pitchScale),
+          Math.min(480, mix.tractionFreq1Hz * pitchScale),
           now,
-          0.06
+          0.09
         );
         this.tractionOscB.frequency.setTargetAtTime(
-          Math.min(2600, mix.tractionFreq2Hz * pitchScale),
+          Math.min(1500, mix.tractionFreq2Hz * pitchScale),
           now,
-          0.06
+          0.09
         );
         this.tractionOscC.frequency.setTargetAtTime(
-          Math.min(3200, mix.tractionFreq3Hz * pitchScale),
+          Math.min(2200, mix.tractionFreq3Hz * pitchScale),
           now,
-          0.06
+          0.09
         );
         if (this.tractionBandpass) {
-          this.tractionBandpass.frequency.setTargetAtTime(mix.tractionBandpassHz, now, 0.08);
+          this.tractionBandpass.frequency.setTargetAtTime(mix.tractionBandpassHz, now, 0.1);
         }
         if (this.tractionLowpass) {
-          this.tractionLowpass.frequency.setTargetAtTime(
-            activeProfile === 'classic_t3' ? 1150 : 2500,
+          this.tractionLowpass.frequency.setTargetAtTime(mix.tractionLowpassHz, now, 0.12);
+        }
+        if (this.tractionGearNoiseFilter) {
+          const gearHz = Math.min(420, 160 + Math.min(95, absSpeed * 3.6) * 2.8);
+          this.tractionGearNoiseFilter.frequency.setTargetAtTime(gearHz, now, 0.1);
+        }
+
+        const isActive = !this.muted && mix.tractionGain > 0;
+        const targetGain = isActive ? Math.min(0.115, mix.tractionGain) : 0;
+        const isRising = targetGain > this.lastTractionGainTarget;
+        // Soft natural attack (~180 ms) and smooth coast release (~240 ms)
+        const tau = isRising ? 0.18 : 0.24;
+        this.lastTractionGainTarget = targetGain;
+
+        this.tractionGain.gain.setTargetAtTime(isActive ? 1.0 : 0.0, now, tau);
+        if (this.tractionBaseGainNode) {
+          this.tractionBaseGainNode.gain.setTargetAtTime(
+            isActive ? mix.tractionBaseGain : 0,
             now,
-            0.08
+            tau
           );
         }
-        const targetGain =
-          !this.muted && mix.tractionGain > 0
-            ? Math.min(0.18, mix.tractionGain + (params.braking ? 0.025 : 0))
-            : 0;
-        this.tractionGain.gain.setTargetAtTime(targetGain, now, 0.08);
+        if (this.tractionHarmonicGainNode) {
+          this.tractionHarmonicGainNode.gain.setTargetAtTime(
+            isActive ? mix.tractionHarmonicGain : 0,
+            now,
+            tau
+          );
+        }
+        if (this.tractionGearNoiseGainNode) {
+          this.tractionGearNoiseGainNode.gain.setTargetAtTime(
+            isActive ? mix.tractionGearNoiseGain : 0,
+            now,
+            tau
+          );
+        }
 
         if (this.tractionPulseLfo && this.tractionPulseDepth) {
           const pulseDepth =
-            !this.muted && mix.tractionPulseHz > 0 && targetGain > 0.005 ? targetGain * 0.22 : 0;
+            isActive && mix.tractionPulseHz > 0 && targetGain > 0.005 ? 0.16 : 0;
           this.tractionPulseLfo.frequency.setTargetAtTime(
-            Math.max(12, mix.tractionPulseHz || 18),
+            Math.max(12, mix.tractionPulseHz || 16),
             now,
-            0.06
+            0.09
           );
-          this.tractionPulseDepth.gain.setTargetAtTime(pulseDepth, now, 0.06);
+          this.tractionPulseDepth.gain.setTargetAtTime(pulseDepth, now, 0.12);
         }
       }
 

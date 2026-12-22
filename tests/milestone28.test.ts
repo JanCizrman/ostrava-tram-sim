@@ -8,6 +8,7 @@ import {
   CAB_SWAY_MAX_PITCH_RAD,
   CAB_SWAY_MAX_ROLL_RAD,
   autocompleteDevCommand,
+  buildCabDisplaySnapshot,
   commitCabDisplaySignature,
   computeAudioMix,
   computeCabBacklightFactor,
@@ -86,11 +87,53 @@ describe('Milestone 28 — audioMixModel', () => {
       cameraView: 'cab',
     });
 
-    expect(igbt.tractionFreq1Hz).toBeGreaterThan(t3.tractionFreq1Hz * 1.8);
+    expect(igbt.tractionFreq1Hz).toBeGreaterThan(t3.tractionFreq1Hz);
     expect(igbt.tractionPulseHz).toBe(0);
-    expect(t3.tractionPulseHz).toBeGreaterThan(20);
+    expect(t3.tractionPulseHz).toBeGreaterThan(14);
+    expect(t3.tractionLowpassHz).toBeLessThanOrEqual(850);
+    expect(igbt.tractionLowpassHz).toBeLessThanOrEqual(2400);
     expect(igbt.tractionGain).toBeGreaterThan(0);
     expect(t3.tractionGain).toBeGreaterThan(0);
+  });
+
+  it('models soft IGBT launch (0-10 km/h), mid-speed peak (10-38 km/h), fade >40 km/h, coast silence, and regen', () => {
+    const base = {
+      vehicleProfile: 'modern_igbt' as const,
+      curvature: 0,
+      switchImpact: 0,
+      doorsOpen: false,
+      weather: 'clear' as const,
+      wipersActive: false,
+      cameraView: 'cab' as const,
+    };
+
+    const launch5 = computeAudioMix({ ...base, speedKmh: 5, throttleBrake: 0.7 });
+    const mid24 = computeAudioMix({ ...base, speedKmh: 24, throttleBrake: 0.7 });
+    const fast60 = computeAudioMix({ ...base, speedKmh: 60, throttleBrake: 0.7 });
+    const coast = computeAudioMix({ ...base, speedKmh: 24, throttleBrake: 0 });
+    const regen = computeAudioMix({ ...base, speedKmh: 24, throttleBrake: -0.7 });
+
+    // Soft start: warm low-mid base present, harmonics suppressed relative to mid-speed
+    expect(launch5.tractionFreq1Hz).toBeGreaterThanOrEqual(65);
+    expect(launch5.tractionFreq1Hz).toBeLessThanOrEqual(180);
+    expect(launch5.tractionBaseGain).toBeGreaterThan(0);
+    expect(launch5.tractionHarmonicGain).toBeLessThan(mid24.tractionHarmonicGain * 0.45);
+
+    // Mid-speed peak & high-speed fade beneath rolling noise
+    expect(mid24.tractionHarmonicGain).toBeGreaterThan(fast60.tractionHarmonicGain);
+    expect(fast60.tractionGain).toBeLessThan(mid24.tractionGain);
+    expect(fast60.tractionGain).toBeLessThan(fast60.rollingGain);
+
+    // Clean coast silence
+    expect(coast.tractionGain).toBe(0);
+    expect(coast.tractionBaseGain).toBe(0);
+    expect(coast.tractionHarmonicGain).toBe(0);
+    expect(coast.tractionGearNoiseGain).toBe(0);
+
+    // Regen braking: slightly deeper pitch and quieter gain than traction drive
+    expect(regen.tractionRegenActive).toBe(true);
+    expect(regen.tractionFreq1Hz).toBeLessThan(mid24.tractionFreq1Hz);
+    expect(regen.tractionGain).toBeLessThan(mid24.tractionGain);
   });
 
   it('scales rolling noise monotonically with speed', () => {
@@ -200,7 +243,8 @@ describe('Milestone 28 — audioMixModel', () => {
 
     for (const mix of [fwd200, rev150]) {
       expect(Number.isFinite(mix.tractionFreq1Hz)).toBe(true);
-      expect(mix.tractionFreq3Hz).toBeLessThanOrEqual(3100);
+      expect(mix.tractionFreq3Hz).toBeLessThanOrEqual(2400);
+      expect(mix.tractionLowpassHz).toBeLessThanOrEqual(2400);
       expect(mix.squealFreqHz).toBeLessThanOrEqual(3100);
       expect(mix.rollingGain).toBeLessThanOrEqual(0.175);
       expect(mix.switchImpactGain).toBeLessThanOrEqual(0.32);
@@ -313,6 +357,40 @@ describe('Milestone 28 — Cab 2.0 dynamics, wipers, and display throttle', () =
     expect(computeCabBacklightFactor(0.45)).toBeGreaterThan(0);
     expect(computeCabBacklightFactor(0.45)).toBeLessThan(1);
     expect(computeCabBacklightFactor(0.9)).toBe(1);
+  });
+
+  it('builds a single shared cab display snapshot so left and center displays match exactly', () => {
+    const fwd = buildCabDisplaySnapshot({
+      speedKmh: 34.49,
+      limitKmh: 50,
+      notchIndex: 2,
+      controller: 0.5,
+      doorsOpen: false,
+      magneticBrakeActive: false,
+      sandingActive: false,
+      sandLevel01: 0.84,
+      wiperModeLabel: 'Automaticky',
+      upcomingStops: ['Stodolní', 'Náměstí Republiky', 'Karolina', 'Dolní Vítkovice'],
+    });
+    expect(fwd.displayKmh).toBe(34);
+    expect(fwd.isReverse).toBe(false);
+    expect(fwd.sandPercent).toBe(84);
+    expect(fwd.upcomingStops).toEqual(['Stodolní', 'Náměstí Republiky', 'Karolina']);
+
+    const rev = buildCabDisplaySnapshot({
+      speedKmh: -18.7,
+      limitKmh: 30,
+      notchIndex: -2,
+      controller: -0.5,
+      doorsOpen: false,
+      magneticBrakeActive: false,
+      sandingActive: true,
+      sandLevel01: 0.42,
+      wiperModeLabel: 'Zapnuto',
+      upcomingStops: ['Hlavní nádraží'],
+    });
+    expect(rev.displayKmh).toBe(19);
+    expect(rev.isReverse).toBe(true);
   });
 });
 

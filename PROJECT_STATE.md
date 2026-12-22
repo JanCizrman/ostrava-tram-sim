@@ -166,6 +166,15 @@ Tento dokument shrnuje aktuální architekturu repozitáře, dokončené milník
     - `window.__tramQA` rozšířen o `setCameraMode`, `setCleanCabMode` a telemetrii `cameraMode`, `cleanCabMode`, `cab`, `audio`; `status`/`stats` vypisují řádek `Cab: ... | Audio: ...`.
   - **Ověření (`tests/milestone28.test.ts` + `/browser` QA `1920×1080`, profil `Střední`):** `48` testovacích souborů / `226` testů (`vitest`, `10/10` v `milestone28.test.ts`), `0` chyb `tsc`/`build`. V `/browser` (Tatra T3 + den/noc/déšť/čistá kabina `H`/jízda): **`0 console.error`**, **`0 HTTP 404`**, **Draw Calls `296–323 / 400 (OK)`** (snížení oproti M27 baseline `318` v kabině až na `296–309` díky sloučení skel zrcátek a stěračů!), v neomezeném běhu `65 FPS` (`15.4 ms avg`, `Max3s: 27.7 ms`, `P95: 20.9 ms`, `CPU ai=0.20–0.80 ms`, `render=6.20–8.00 ms`), potvrzeno `lpf=1350Hz` v kabině vs `7400Hz` mimo kabinu, zastavení `dashRedraws` mimo kabinu (`184 -> 184`), funkční `wipers`/`cabsway`/`auto` stěrače v dešti i plná čitelnost 3D displeje v režimu čisté kabiny `H` (den i noc). *(Pozn.: finální screenshot byl zachycen po Chromium rAF throttlingu na 1 Hz při `CPU render: 6.20 ms`.)*
 
+- **Milník 28.1 (Doladění zvuku rozjezdu trakce & 3 opravy v 3D kabině `Cab 2.0.1`):**
+  - **Realističtější trakční výzbroj (`src/core/audioMixModel.ts`, `src/core/audio.ts`):** Nahrazen syntetický tón trakce vícesložkovým zaobleným modelem bez `sawtooth`/`square` oscilátorů (`triangle` + `sine` + úzce filtrovaný teplý šum převodovky `160–420 Hz`, směrovaný do `exteriorBus` pro přirozené tlumení v kabině). Moderní vozy (`modern_igbt`): měkký nízkostřední rozjezd `0–10 km/h` (`65–180 Hz`, potlačené vyšší harmonické), zaoblený vrchol IGBT harmonických v pásmu `10–38 km/h`, plynulý útlum nad `40 km/h` pod valivý hluk kolejí, tichý výběh (`0` při `throttle=0`) a hlubší/tišší rekuperační brzdění (`attack ~180 ms`, `release ~240 ms`). Klasické vozy (`classic_t3`): teplé pulzující vrčení (`72–235 Hz`, `lowpass <= 820 Hz`). Ostatní vrstvy Audio 2.0 (koleje, výhybky, skřípání, déšť, stěrače, akustika kabiny) zůstaly nedotčeny.
+  - **Oprava tyrkysového pruhu, synchronizace displejů & stěrače (`src/core/cabDynamics.ts`, `src/render/tramModel.ts`, `src/render/tramInterior.ts`, `src/render/sceneManager.ts`):**
+    - Spodní část kokpitu pod pultem kompletně utěsněna až na podlahu (`cabRubberMat`, `y = 0.59`, `0` nových Draw Calls) — žádný prosvítající tyrkysový pruh na `Stadler Tango NF2` ve dne, v noci ani v `H`.
+    - Nový `buildCabDisplaySnapshot` počítá jednotné `displayKmh = Math.round(Math.abs(speedKmh))` a `TramModel.updateCabInstruments` vrací `didRedrawMain`, takže levý, středový i pravý displej se překreslují v 100% synchronním taktu (`46 === 46` za jízdy).
+    - Prodloužená a výše ukotvená ramena stěračů (`0.78 m`, lišta `0.64 m`, zdvih `-1.48 .. +0.54 rad`) zřetelně stírající čelní sklo v dešti.
+    - Přepracovaný pravý LCD panel na **`Stadler Tango NF2`**: místo duplicity s horní tabulí zobrazuje kompaktní provozní panel **`TRASA • DALŠÍ ZASTÁVKY`** (3 příští zastávky začínající přesně na `tt.nextScheduledStopName`, dveře, trakce/brzda/MAG, písek `%` a stav stěračů).
+  - **Ověření (`tests/milestone28.test.ts` + `/browser` QA `1920×1080`, `Střední`, `Stadler Tango NF2`):** `48/48` testovacích souborů (`228` testů, `12/12` v `milestone28.test.ts`), `0` chyb `tsc`/`build`. V `/browser`: **`0 console.error`**, **`0 HTTP 404`**, **Draw Calls `231–295 / 400 (OK)`**, `CPU ai=0.50 ms / render=5.50 ms`, `ChunkQueue: 0/0`, ověřen čistý spodek pultu bez tyrkysového pruhu (den/noc/`H`), synchronní rychlost (`7=7`, `13=13`, `46=46 km/h`), nový pravý LCD panel i zřetelné stěrače v dešti.
+
 ## Dev/QA API (`window.__tramQA`) a herní konzole
 
 Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění otevřete hru v dev režimu nebo s parametrem `?qa=1` (v produkčním buildu bez `?qa=1` objekt neexistuje), případně rovnou s parametrem `?qa=1&stop=Mírové%20náměstí` pro okamžitý teleport po startu.
@@ -185,7 +194,7 @@ Pro rychlou `/browser` kontrolu vzdálenějších zastávek bez popojíždění 
 
 - Dev server: `npm run dev`
 - Typecheck a produkční build: `npx tsc --noEmit && npm run build`
-- Jednotkové testy (48 souborů, 226 testů): `npx vitest run --bail 1`
+- Jednotkové testy (48 souborů, 228 testů): `npx vitest run --bail 1`
 - Desktop Electron vývoj: `npm run electron:dev`
 - Desktop rozbalený testovací build: `npm run electron:pack`
 - Desktop Windows portable `.exe` build: `npm run electron:build`

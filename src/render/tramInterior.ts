@@ -33,8 +33,18 @@ export interface TramInteriorUpdateState {
   readonly notchIndex: number;
   readonly emergency: boolean;
   readonly speedKmh: number;
+  readonly displayKmh?: number;
+  readonly syncDisplayTick?: boolean;
   readonly limitKmh: number;
   readonly doorsOpen: boolean;
+  readonly doorPhaseLabel?: string;
+  readonly controller?: number;
+  readonly magneticBrakeActive?: boolean;
+  readonly sandingActive?: boolean;
+  readonly sandPercent?: number;
+  readonly wiperModeLabel?: string;
+  readonly upcomingStops?: readonly string[];
+  readonly nextStopDistanceMeters?: number | null;
   readonly lineNumber: string;
   readonly destination: string;
   readonly nextStop: string;
@@ -601,6 +611,7 @@ export class TramInterior {
   }
 
   private drawCockpitDisplays(s: TramInteriorUpdateState): void {
+    const shownKmh = s.displayKmh !== undefined ? s.displayKmh : Math.round(Math.abs(s.speedKmh));
     if (this.cabStyle === 'modern') {
       const ctx = this.modernLcdCtx;
       ctx.fillStyle = '#071324';
@@ -613,10 +624,10 @@ export class TramInterior {
       ctx.font = '900 44px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${Math.round(s.speedKmh)}`, 18, 48);
+      ctx.fillText(`${shownKmh}`, 18, 48);
       ctx.fillStyle = '#94a3b8';
       ctx.font = 'bold 16px system-ui, sans-serif';
-      ctx.fillText(`km/h / ${s.limitKmh}`, 94, 54);
+      ctx.fillText(`km/h / ${Math.round(s.limitKmh)}`, 94, 54);
 
       ctx.fillStyle = s.doorsOpen ? '#f59e0b' : '#4ade80';
       ctx.font = 'bold 18px system-ui, sans-serif';
@@ -630,22 +641,34 @@ export class TramInterior {
       lctx.lineWidth = 3;
       lctx.strokeRect(2, 2, 252, 156);
 
-      lctx.fillStyle = s.speedKmh > s.limitKmh + 2 ? '#f87171' : '#38bdf8';
+      lctx.fillStyle = shownKmh > s.limitKmh + 2 ? '#f87171' : '#38bdf8';
       lctx.font = '900 54px system-ui, sans-serif';
       lctx.textAlign = 'left';
       lctx.textBaseline = 'middle';
-      lctx.fillText(`${Math.round(s.speedKmh)}`, 18, 56);
+      lctx.fillText(`${shownKmh}`, 18, 56);
 
       lctx.fillStyle = '#cbd5e1';
       lctx.font = 'bold 18px system-ui, sans-serif';
-      lctx.fillText(`km/h • MAX ${s.limitKmh}`, 18, 102);
+      lctx.fillText(`km/h • MAX ${Math.round(s.limitKmh)}`, 18, 102);
 
-      const notchLabel =
-        s.notchIndex > 0 ? `J${s.notchIndex}` : s.notchIndex < 0 ? `B${-s.notchIndex}` : 'N';
-      lctx.fillStyle = s.notchIndex > 0 ? '#5eead4' : s.notchIndex < 0 ? '#fb923c' : '#e2e8f0';
+      const notchLabel = s.magneticBrakeActive
+        ? 'MAG'
+        : s.notchIndex > 0
+          ? `J${s.notchIndex}`
+          : s.notchIndex < 0
+            ? `B${-s.notchIndex}`
+            : 'N';
+      lctx.fillStyle = s.magneticBrakeActive
+        ? '#f87171'
+        : s.notchIndex > 0
+          ? '#5eead4'
+          : s.notchIndex < 0
+            ? '#fb923c'
+            : '#e2e8f0';
       lctx.fillText(`ŘADIČ: ${notchLabel}`, 18, 136);
       this.digitalLeftTex.needsUpdate = true;
 
+      // Right LCD: Compact DPO operational panel (next 3 stops + doors/traction/sand/wipers)
       const rctx = this.digitalRightCtx;
       rctx.fillStyle = '#060c18';
       rctx.fillRect(0, 0, 256, 160);
@@ -653,19 +676,70 @@ export class TramInterior {
       rctx.lineWidth = 3;
       rctx.strokeRect(2, 2, 252, 156);
 
-      rctx.fillStyle = '#fbbf24';
-      rctx.font = '900 22px system-ui, sans-serif';
+      rctx.fillStyle = '#0f172a';
+      rctx.fillRect(3, 3, 250, 26);
+      rctx.fillStyle = '#38bdf8';
+      rctx.font = 'bold 12px system-ui, sans-serif';
       rctx.textAlign = 'left';
       rctx.textBaseline = 'middle';
-      rctx.fillText(`L${s.lineNumber} ${s.destination}`, 14, 34, 228);
+      rctx.fillText('TRASA • DALŠÍ ZASTÁVKY', 10, 16);
 
-      rctx.fillStyle = '#7dd3fc';
-      rctx.font = 'bold 17px system-ui, sans-serif';
-      rctx.fillText(s.nextStop ? `Příští: ${s.nextStop}` : 'DPO Ostrava', 14, 76, 228);
+      const stops = s.upcomingStops && s.upcomingStops.length > 0
+        ? s.upcomingStops
+        : [s.nextStop || s.destination || 'DPO Ostrava'];
+      for (let i = 0; i < 3; i++) {
+        const y = 46 + i * 24;
+        const name = stops[i];
+        if (!name) {
+          rctx.fillStyle = '#334155';
+          rctx.font = '600 13px system-ui, sans-serif';
+          rctx.fillText(`${i + 1}. —`, 10, y, 236);
+          continue;
+        }
+        const distSuffix =
+          i === 0 && s.nextStopDistanceMeters != null && Number.isFinite(s.nextStopDistanceMeters)
+            ? ` (${Math.round(s.nextStopDistanceMeters)} m)`
+            : '';
+        rctx.fillStyle = i === 0 ? '#f0f9ff' : '#94a3b8';
+        rctx.font = i === 0 ? 'bold 14px system-ui, sans-serif' : '600 13px system-ui, sans-serif';
+        rctx.fillText(`${i + 1}. ${name}${distSuffix}`, 10, y, 236);
+      }
 
+      // Bottom operational status bar: doors | traction/brake | sand
+      rctx.fillStyle = '#0f172a';
+      rctx.fillRect(3, 114, 250, 43);
+
+      const doorTxt = s.doorPhaseLabel ?? (s.doorsOpen ? 'OTEVŘ.' : 'ZAVŘ.');
       rctx.fillStyle = s.doorsOpen ? '#fbbf24' : '#4ade80';
-      rctx.font = 'bold 18px system-ui, sans-serif';
-      rctx.fillText(s.doorsOpen ? 'DVEŘE: OTEVŘENO' : 'DVEŘE: ZAVŘENO', 14, 124);
+      rctx.font = 'bold 12px system-ui, sans-serif';
+      rctx.fillText(`DV: ${doorTxt}`, 10, 128, 86);
+
+      const ctrl = s.controller ?? 0;
+      const modeTxt = s.magneticBrakeActive
+        ? 'MAG'
+        : ctrl > 0.04
+          ? 'TAH'
+          : ctrl < -0.04
+            ? 'BRZDA'
+            : 'VÝBĚH';
+      rctx.fillStyle = s.magneticBrakeActive
+        ? '#f87171'
+        : ctrl > 0.04
+          ? '#2dd4bf'
+          : ctrl < -0.04
+            ? '#fb923c'
+            : '#cbd5e1';
+      rctx.fillText(modeTxt, 102, 128, 66);
+
+      const sandPct = s.sandPercent ?? 100;
+      rctx.fillStyle = s.sandingActive ? '#f59e0b' : '#94a3b8';
+      rctx.fillText(`PÍS ${sandPct}%`, 176, 128, 72);
+
+      if (s.wiperModeLabel) {
+        rctx.fillStyle = '#7dd3fc';
+        rctx.font = '600 11px system-ui, sans-serif';
+        rctx.fillText(`STĚRAČE: ${s.wiperModeLabel}`, 10, 146, 236);
+      }
       this.digitalRightTex.needsUpdate = true;
     }
   }
@@ -695,10 +769,19 @@ export class TramInterior {
       return;
     }
 
+    if (state.syncDisplayTick !== undefined) {
+      if (state.syncDisplayTick) {
+        this.drawCockpitDisplays(state);
+      }
+      return;
+    }
+
     this.lcdTimerSec += clampedDt;
     if (this.lcdTimerSec >= 0.22) {
       this.lcdTimerSec = 0;
-      const key = `${this.cabStyle}|${Math.round(state.speedKmh)}|${Math.round(state.limitKmh)}|${state.notchIndex}|${state.doorsOpen ? 1 : 0}|${state.lineNumber}|${state.nextStop}`;
+      const shownKmh =
+        state.displayKmh !== undefined ? state.displayKmh : Math.round(Math.abs(state.speedKmh));
+      const key = `${this.cabStyle}|${shownKmh}|${Math.round(state.limitKmh)}|${state.notchIndex}|${state.doorsOpen ? 1 : 0}|${state.lineNumber}|${state.nextStop}`;
       if (key !== this.lastCockpitKey) {
         this.lastCockpitKey = key;
         this.drawCockpitDisplays(state);

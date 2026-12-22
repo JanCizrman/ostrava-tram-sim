@@ -235,3 +235,51 @@ export function shouldRedrawCabDisplay(
   }
   return commitCabDisplaySignature(state, nowMs, signature, force);
 }
+
+export interface CabDisplaySnapshot {
+  readonly displayKmh: number;
+  readonly isReverse: boolean;
+  readonly limitKmh: number;
+  readonly notchIndex: number;
+  readonly controllerPct: number;
+  readonly doorsOpen: boolean;
+  readonly magneticBrakeActive: boolean;
+  readonly sandingActive: boolean;
+  readonly sandPercent: number;
+  readonly wiperModeLabel: string;
+  readonly upcomingStops: readonly string[];
+}
+
+/**
+ * Computes a single shared display snapshot so left, center, and right cab displays
+ * always render the exact same integer speed (`displayKmh`) in lockstep.
+ */
+export function buildCabDisplaySnapshot(params: {
+  speedKmh: number;
+  limitKmh: number;
+  notchIndex: number;
+  controller: number;
+  doorsOpen: boolean;
+  magneticBrakeActive: boolean;
+  sandingActive: boolean;
+  sandLevel01: number;
+  wiperModeLabel: string;
+  upcomingStops: readonly string[];
+}): CabDisplaySnapshot {
+  const safeSpeed = Number.isFinite(params.speedKmh) ? params.speedKmh : 0;
+  const safeLimit = Number.isFinite(params.limitKmh) ? params.limitKmh : 50;
+  const safeSand = clamp(params.sandLevel01, 0, 1);
+  return {
+    displayKmh: Math.round(Math.abs(safeSpeed)),
+    isReverse: safeSpeed < -0.5,
+    limitKmh: Math.round(Math.max(0, safeLimit)),
+    notchIndex: params.notchIndex,
+    controllerPct: Math.round(clamp(params.controller, -1, 1) * 100),
+    doorsOpen: Boolean(params.doorsOpen),
+    magneticBrakeActive: Boolean(params.magneticBrakeActive),
+    sandingActive: Boolean(params.sandingActive),
+    sandPercent: Math.round(safeSand * 100),
+    wiperModeLabel: params.wiperModeLabel,
+    upcomingStops: params.upcomingStops.slice(0, 3),
+  };
+}

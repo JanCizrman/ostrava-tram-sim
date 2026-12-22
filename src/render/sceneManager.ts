@@ -20,6 +20,7 @@ import {
   applyCareerXp,
   applyCheatPhysicsOverrides,
   buildCrosswalksFromIntersections,
+  buildCabDisplaySnapshot,
   buildTramSectionObbs,
   calculateTakeoverRewardCzk,
   canLeaveCab,
@@ -314,6 +315,8 @@ export class OstravaSceneManager {
   private activeDerailCause = '';
   private readonly wiperState: WiperState = createWiperState('auto');
   private lastWipersMoving = false;
+  private cachedUpcomingStopsKey = '';
+  private cachedUpcomingStops3: string[] = [];
   private dropsCoverage = 0;
   private cabDoorOpen01 = 0;
   private readonly playerModel: PlayerModel;
@@ -4045,8 +4048,48 @@ export class OstravaSceneManager {
       : null;
 
     const isCabViewNow = cameraMode === 'cab' || this.onFoot.isActive();
-    this.tram.updateCabInstruments({
+    const upcomingStopsKey = `${this.activeLineId}|${tt.stopsServiced}|${tt.nextScheduledStopName ?? ''}`;
+    if (upcomingStopsKey !== this.cachedUpcomingStopsKey) {
+      this.cachedUpcomingStopsKey = upcomingStopsKey;
+      const rows = this.timetable.getRouteScheduleRows();
+      const targetNext = tt.nextScheduledStopName;
+      const startIdx = targetNext ? rows.findIndex((r) => r.stopName === targetNext) : -1;
+      const nextList: string[] = [];
+      if (startIdx >= 0) {
+        for (let i = startIdx; i < rows.length && nextList.length < 3; i++) {
+          if (rows[i].status === 'serviced') continue;
+          nextList.push(rows[i].stopName);
+        }
+      } else {
+        for (const row of rows) {
+          if (row.status === 'serviced') continue;
+          nextList.push(row.stopName);
+          if (nextList.length >= 3) break;
+        }
+      }
+      if (nextList.length === 0 && (targetNext ?? stopName)) {
+        nextList.push(targetNext ?? stopName);
+      }
+      this.cachedUpcomingStops3 = nextList;
+    }
+
+    const wiperModeLabel = formatWiperModeLabel(this.wiperState.mode);
+    const cabSnap = buildCabDisplaySnapshot({
       speedKmh,
+      limitKmh: this.tramState.speedLimitKmh,
+      notchIndex: this.controllerNotchIndex,
+      controller: this.tramState.controller,
+      doorsOpen: tt.doorsOpen,
+      magneticBrakeActive: this.tramState.magneticBrakeActive,
+      sandingActive: Boolean(this.tramState.sandingActive),
+      sandLevel01: this.tramState.sandLevel01 ?? 1,
+      wiperModeLabel,
+      upcomingStops: this.cachedUpcomingStops3,
+    });
+
+    const didRedrawMain = this.tram.updateCabInstruments({
+      speedKmh,
+      displayKmh: cabSnap.displayKmh,
       speedLimitKmh: this.tramState.speedLimitKmh,
       overspeed: this.tramState.overspeed,
       doorPhase: tt.doorPhase,
@@ -4073,7 +4116,7 @@ export class OstravaSceneManager {
       lineNumber: this.activeLineNumber,
       formattedDeviation: tt.formattedDeviation,
       scheduleDeviationSec: tt.scheduleDeviationSec,
-      wiperModeLabel: formatWiperModeLabel(this.wiperState.mode),
+      wiperModeLabel,
       isCabView: isCabViewNow,
       upcomingSignal,
     });
@@ -4081,8 +4124,23 @@ export class OstravaSceneManager {
       notchIndex: this.controllerNotchIndex,
       emergency: this.controls.emergencyBrake,
       speedKmh,
+      displayKmh: cabSnap.displayKmh,
+      syncDisplayTick: didRedrawMain,
       limitKmh: this.tramState.speedLimitKmh,
       doorsOpen: tt.doorsOpen,
+      doorPhaseLabel:
+        tt.doorPhase === 'closed'
+          ? 'OK'
+          : tt.doorPhase === 'closing'
+            ? 'ZAVÍR.'
+            : 'OTEVŘ.',
+      controller: this.tramState.controller,
+      magneticBrakeActive: this.tramState.magneticBrakeActive,
+      sandingActive: Boolean(this.tramState.sandingActive),
+      sandPercent: cabSnap.sandPercent,
+      wiperModeLabel,
+      upcomingStops: this.cachedUpcomingStops3,
+      nextStopDistanceMeters: tt.nextScheduledStopDistanceMeters,
       lineNumber: this.activeLineNumber,
       destination: this.activeBuseDestination,
       nextStop: tt.nextScheduledStopName ?? stopName,

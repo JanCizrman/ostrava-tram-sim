@@ -27,6 +27,7 @@ import { TramInterior } from './tramInterior.ts';
 
 export interface CabInstrumentState {
   readonly speedKmh: number;
+  readonly displayKmh?: number;
   readonly speedLimitKmh: number;
   readonly overspeed: boolean;
   readonly doorPhase: DoorPhase;
@@ -780,16 +781,16 @@ export class StadlerTangoNF2 {
         // Animated dual windshield wipers (arm + blade merged into 1 mesh per pivot, charcoal rubber)
         const buildWiper = (wx: number): THREE.Group => {
           const pivot = new THREE.Group();
-          pivot.position.set(wx, 1.94, frontZ + 0.63);
+          pivot.position.set(wx, 1.96, frontZ + 0.62);
           pivot.rotation.x = -0.18;
           const wiperGeom = mergeBatch([
-            makeTransformedBox(0.026, 0.72, 0.022, 0, 0.36, 0),
-            makeTransformedBox(0.022, 0.58, 0.026, 0.022, 0.54, 0.012),
-            makeTransformedBox(0.055, 0.05, 0.038, 0, 0.02, 0),
+            makeTransformedBox(0.028, 0.78, 0.024, 0, 0.39, 0),
+            makeTransformedBox(0.024, 0.64, 0.028, 0.022, 0.56, 0.014),
+            makeTransformedBox(0.06, 0.055, 0.04, 0, 0.022, 0),
           ]);
           const wiperMesh = new THREE.Mesh(wiperGeom, cabRubberMat);
           pivot.add(wiperMesh);
-          pivot.rotation.z = -1.46;
+          pivot.rotation.z = -1.48;
           sec.add(pivot);
           return pivot;
         };
@@ -797,9 +798,12 @@ export class StadlerTangoNF2 {
         this.wiperRightPivot = buildWiper(0.32);
 
         // Two-tier ergonomic DPO control desk, anti-glare hood, side armrests & timetable clipboard (all merged)
-        // Lower knee apron & main lower console
-        pushStatic(doorLowerMat, makeTransformedBox(2.04, 0.56, 0.2, 0, 1.48, frontZ + 0.24));
-        pushStatic(cabRubberMat, makeTransformedBox(2.06, 0.24, 0.46, 0, 1.855, frontZ + 0.36));
+        // Full sealed lower bulkhead & floor plate down to y=0.59 so outer turquoise nose never peeks under desk
+        pushStatic(cabRubberMat, makeTransformedBox(2.34, 1.28, 0.54, 0, 1.22, frontZ + 0.14));
+        pushStatic(cabRubberMat, makeTransformedBox(0.08, 1.38, 0.52, -1.14, 1.28, frontZ + 0.16));
+        pushStatic(cabRubberMat, makeTransformedBox(0.08, 1.38, 0.52, 1.14, 1.28, frontZ + 0.16));
+        pushStatic(doorLowerMat, makeTransformedBox(2.04, 0.64, 0.24, 0, 1.44, frontZ + 0.22));
+        pushStatic(cabRubberMat, makeTransformedBox(2.12, 0.24, 0.50, 0, 1.855, frontZ + 0.34));
         // Rear upper lip kept cleanly behind the 3D DPO screen
         pushStatic(cabRubberMat, makeTransformedBox(1.88, 0.06, 0.2, 0, 1.98, frontZ + 0.50, 0.22));
         // Anti-glare hood shroud framing the raised 3D DPO terminal cleanly from behind/above & sides
@@ -1223,7 +1227,7 @@ export class StadlerTangoNF2 {
 
   setWiperAngle01(angle01: number): void {
     const clamped = Math.max(0, Math.min(1, angle01));
-    const angle = -1.46 + clamped * 1.78;
+    const angle = -1.48 + clamped * 2.02;
     if (this.wiperLeftPivot) this.wiperLeftPivot.rotation.z = angle;
     if (this.wiperRightPivot) this.wiperRightPivot.rotation.z = angle;
   }
@@ -1311,7 +1315,7 @@ export class StadlerTangoNF2 {
     this.cabInfoTexture.needsUpdate = true;
   }
 
-  updateCabInstruments(state: CabInstrumentState, force = false): void {
+  updateCabInstruments(state: CabInstrumentState, force = false): boolean {
     const isCabView = state.isCabView !== false;
 
     if (this.cabLeverPivot) {
@@ -1387,9 +1391,10 @@ export class StadlerTangoNF2 {
 
     // Strict performance guard: skip 100% outside cab view and throttle to max ~4.5 Hz
     const now = performance.now();
-    if (!isCabDisplayIntervalDue(this.cabDashThrottle, now, isCabView, force)) return;
+    if (!isCabDisplayIntervalDue(this.cabDashThrottle, now, isCabView, force)) return false;
 
-    const roundSpd = Math.round(state.speedKmh);
+    const roundSpd =
+      state.displayKmh !== undefined ? state.displayKmh : Math.round(Math.abs(state.speedKmh));
     const roundLim = Math.round(state.speedLimitKmh);
     const ctrlPct = Math.round(state.controller * 100);
     const lineNum = state.lineNumber ?? this.activeLineNumber;
@@ -1402,7 +1407,7 @@ export class StadlerTangoNF2 {
     const cruiseTxt = state.cruiseActive ? Math.round(state.cruiseTargetKmh ?? roundSpd) : -1;
     const wiperTxt = state.wiperModeLabel ?? '';
     const signature = `${this.cabStyle}|${roundSpd}|${roundLim}|${state.overspeed ? 1 : 0}|${state.doorPhase}|${ctrlPct}|${state.magneticBrakeActive ? 1 : 0}|${state.wheelSlipActive ? 1 : 0}|${state.sandingActive ? 1 : 0}|${blinkLeftOn ? 1 : 0}${blinkRightOn ? 1 : 0}|${lineNum}|${stopTxt}|${devTxt}|${swLabel}|${swDist}|${sigAspect}|${sigDist}|${cruiseTxt}|${wiperTxt}`;
-    if (!commitCabDisplaySignature(this.cabDashThrottle, now, signature, force)) return;
+    if (!commitCabDisplaySignature(this.cabDashThrottle, now, signature, force)) return false;
 
     const ctx = this.cabDashCtx;
     const isRetro = this.cabStyle === 'retro';
@@ -1479,7 +1484,7 @@ export class StadlerTangoNF2 {
     ctx.fillStyle = state.overspeed ? '#ef4444' : isRetro ? '#1c1917' : '#f8fafc';
     ctx.font = 'bold 40px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(String(Math.round(absSpd)), dialX, dialY + 2);
+    ctx.fillText(String(roundSpd), dialX, dialY + 2);
     ctx.fillStyle = isRetro ? '#57534e' : '#94a3b8';
     ctx.font = 'bold 13px system-ui, sans-serif';
     ctx.fillText(state.speedKmh < -0.5 ? 'COUV km/h' : 'km/h', dialX, dialY + 34);
@@ -1601,6 +1606,7 @@ export class StadlerTangoNF2 {
     );
 
     this.cabDashTexture.needsUpdate = true;
+    return true;
   }
 
   setHeadlightMode(mode: HeadlightMode): void {
