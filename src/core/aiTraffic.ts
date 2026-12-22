@@ -408,7 +408,13 @@ export function computePedestrianYieldDistance(
     if (ped.active === false) continue;
     const st = ped.state;
     if (st !== undefined) {
-      if (st === 'boarded' || st === 'waiting' || st === 'crossing_wait' || st === 'missed_stopped') {
+      if (
+        st === 'boarded' ||
+        st === 'waiting' ||
+        st === 'crossing_wait' ||
+        st === 'missed_stopped' ||
+        st === 'boarding'
+      ) {
         continue;
       }
     }

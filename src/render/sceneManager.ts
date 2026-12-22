@@ -71,6 +71,7 @@ import {
   resetSaveData,
   resolveDispecerLineTo3DLineId,
   resolveDpoLineShift,
+  resolveEffectiveSpeedLimitKmh,
   resolveTramAudioProfile,
   saveGameData,
   saveGraphicsPresetPreference,
@@ -97,6 +98,7 @@ import {
   type NetworkTramState,
   type OnFootTask,
   type OstravaSaveData,
+  type PedestrianWeatherKind,
   type RealismMode,
   type SavedLineRecord,
   type SessionKind,
@@ -136,7 +138,7 @@ import { OnFootModeController, type OnFootUpdateResult } from './onFootMode.ts';
 import { OnFootTaskVisuals } from './onFootTaskVisuals.ts';
 import { PantographSparkSystem } from './pantographSparks.ts';
 import { getCachedPbrTextureSet } from './pbrTextures.ts';
-import { PedestrianVisualManager } from './pedestrians.ts';
+import { PedestrianVisualManager } from './pedestrianVisuals.ts';
 import { PhotoModeController } from './photoMode.ts';
 import {
   GROUND_PLANE_SIZE,
@@ -340,6 +342,8 @@ export class OstravaSceneManager {
   private hazardWarningActive = false;
   private readonly pedestrianSim = new PedestrianSimulation();
   private pedestrianVisuals: PedestrianVisualManager | null = null;
+  private lastEffectiveLimitKmh = 50;
+  private lastCabOverspeed = false;
   private prevNosePos: { x: number; z: number } | null = null;
   private allTracks: OsmTrack[] = [];
   private allRoads: OsmRoad[] = [];
@@ -1180,6 +1184,7 @@ export class OstravaSceneManager {
     );
     this.pedestrianVisuals = new PedestrianVisualManager();
     this.pedestrianVisuals.setPlatforms(this.placedPlatforms);
+    this.pedestrianVisuals.setQualityPreset(this.graphicsPreset);
     this.scene.add(this.pedestrianVisuals.group);
 
     this.hazards = new WorldHazardManager();
@@ -1194,6 +1199,8 @@ export class OstravaSceneManager {
     );
     this.scene.add(this.landmarks.group);
     this.landmarks.updateVisibility(initialPose.joint);
+    const initPedWeather: PedestrianWeatherKind =
+      this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
     const initPedRes = this.pedestrianSim.step(0.016, {
       tramPos: initialPose.joint,
       tramNosePos: initialPose.cabEye,
@@ -1201,9 +1208,18 @@ export class OstravaSceneManager {
       doorsOpen: false,
       activeStopId: null,
       pose: initialPose,
+      timeOfDay: this.timeOfDay,
+      weather: initPedWeather,
+      densityMode: this.cheatState.pedestrianDensityMode,
     });
     if (initPedRes.activeCount >= 0) {
-      this.pedestrianVisuals.sync(this.pedestrianSim.getActiveAgents(), 0);
+      this.pedestrianVisuals.sync(
+        this.pedestrianSim.getActiveAgents(),
+        0,
+        initPedWeather,
+        this.cameraController.camera.position.x,
+        this.cameraController.camera.position.z
+      );
     }
 
     this.reachableStops = this.trackNetwork.getReachableStops(startPos, this.stops);
@@ -1463,6 +1479,8 @@ export class OstravaSceneManager {
         cabSwayEnabled: this.cameraController.isCabSwayEnabled(),
         nightBacklight: Math.round(computeCabBacklightFactor(atmPreset.nightFactor) * 100) / 100,
         displayRedrawCount: this.tram.getCabDisplayRedrawCount(),
+        effectiveLimitKmh: this.lastEffectiveLimitKmh,
+        overspeed: this.lastCabOverspeed,
       },
       audio: this.audio.getAudioTelemetry(),
       shiftSeed: this.currentShiftSeed,
@@ -1470,6 +1488,12 @@ export class OstravaSceneManager {
       shiftEventKinds: this.currentShiftPlan?.events.map((e) => e.kind) ?? [],
       heroCar: this.aiTrafficVisuals?.getHeroStats() ?? null,
       traffic: this.aiTraffic?.getTrafficStats(),
+      pedestrians: {
+        ...this.pedestrianSim.getStatsSnapshot(
+          this.pedestrianVisuals?.getActiveDrawCalls() ?? 0,
+          this.pedestrianVisuals?.getVisibleUmbrellaCount()
+        ),
+      },
       cheats: { ...this.cheatState },
       frameProfiler: this.frameProfiler.getSnapshot(performance.now()),
     };
@@ -1492,14 +1516,23 @@ export class OstravaSceneManager {
     this.controls.emergencyBrake = false;
     this.collisionImmunityUntilMs = performance.now() + 2000;
 
+    const localLimitInfo = this.trackNetwork.getSpeedLimitAtPosition(spawnPos);
     this.tramState = {
       ...this.tramState,
       position: spawnPos,
       speed: 0,
       acceleration: 0,
       controller: 0,
+      speedLimitKmh: localLimitInfo.limitKmh,
+      pendingSpeedLimitKmh: localLimitInfo.limitKmh,
+      pendingSpeedLimitDurationSec: 0,
+      inSwitchOrCurveZone:
+        localLimitInfo.limitKmh < DEFAULT_TRAM_CONFIG.standardSpeedLimitKmh ||
+        localLimitInfo.inSwitchZone,
       overspeed: false,
     };
+    this.lastEffectiveLimitKmh = localLimitInfo.limitKmh;
+    this.lastCabOverspeed = false;
 
     this.lastPose = null;
     const pose = this.trackNetwork.computeArticulatedPose(this.tramState.position, null);
@@ -1632,6 +1665,19 @@ export class OstravaSceneManager {
       },
       setTrafficDensity: (mode) => {
         this.aiTraffic?.setDensityMode(mode);
+      },
+      setPedestrianDensity: (mode) => {
+        this.pedestrianSim.setDensityMode(mode);
+      },
+      getPedestrianStatusLines: () => {
+        const ps = this.pedestrianSim.getStatsSnapshot(
+          this.pedestrianVisuals?.getActiveDrawCalls() ?? 0,
+          this.pedestrianVisuals?.getVisibleUmbrellaCount()
+        );
+        return [
+          `Cestující/chodci: active=${ps.active} waiting=${ps.waiting} boarding=${ps.boarding} alighting=${ps.alighting} leaving=${ps.leaving} crossing=${ps.crossing}`,
+          `Deštníky: ${ps.umbrellas} | DrawCalls: ${ps.drawCalls} | Hustota: ${ps.densityMode}`,
+        ];
       },
       clearNearbyTraffic: () => {
         if (!this.aiTraffic || !this.lastPose) {
@@ -1789,9 +1835,16 @@ export class OstravaSceneManager {
             `AI provoz: activeAI=${ts.activeAI} targetAI=${ts.targetAI} (${ts.densityMode}) | waitingRed=${ts.waitingRed} | antiGridlock=${ts.antiGridlockHolds} | pedYield=${ts.yieldingPedestrians}`
           );
         }
+        const ps = this.pedestrianSim.getStatsSnapshot(
+          this.pedestrianVisuals?.getActiveDrawCalls() ?? 0,
+          this.pedestrianVisuals?.getVisibleUmbrellaCount()
+        );
+        lines.push(
+          `Cestující/chodci: active=${ps.active} waiting=${ps.waiting} boarding=${ps.boarding} alighting=${ps.alighting} crossing=${ps.crossing} | umbrellas=${ps.umbrellas} | DC=${ps.drawCalls} | density=${ps.densityMode}`
+        );
         const aud = this.audio.getAudioTelemetry();
         lines.push(
-          `Cab: style=${this.activeTramProfile.cabStyle} wipers=${this.wiperState.mode}(${this.lastWipersMoving ? 'active' : 'park'}) cabsway=${this.cameraController.isCabSwayEnabled() ? 'on' : 'off'} dashRedraws=${this.tram.getCabDisplayRedrawCount()} | Audio: profile=${aud.audioProfile} lpf=${aud.environmentLowpassHz}Hz traction=${aud.tractionGain.toFixed(3)} rolling=${aud.rollingGain.toFixed(3)}`
+          `Cab: style=${this.activeTramProfile.cabStyle} limit=${this.lastEffectiveLimitKmh}km/h over=${this.lastCabOverspeed ? 1 : 0} wipers=${this.wiperState.mode}(${this.lastWipersMoving ? 'active' : 'park'}) cabsway=${this.cameraController.isCabSwayEnabled() ? 'on' : 'off'} dashRedraws=${this.tram.getCabDisplayRedrawCount()} | Audio: profile=${aud.audioProfile} lpf=${aud.environmentLowpassHz}Hz traction=${aud.tractionGain.toFixed(3)} rolling=${aud.rollingGain.toFixed(3)}`
         );
         return lines;
       },
@@ -2260,6 +2313,7 @@ export class OstravaSceneManager {
     const gfx = getGraphicsPreset(presetId);
     this.graphicsPreset = gfx.id;
     this.mainMenu.setGraphicsPreset(gfx.id);
+    this.pedestrianVisuals?.setQualityPreset(gfx.id);
     this.maybeStartHeroVehicleLoad(gfx.id);
 
     const texLib = getSharedTextureLibrary();
@@ -3730,6 +3784,9 @@ export class OstravaSceneManager {
       }
     }
 
+    const pedStartMs = performance.now();
+    const pedWeather: PedestrianWeatherKind =
+      this.atmosphere === 'rain' ? 'rain' : this.atmosphere === 'winter' ? 'winter' : 'clear';
     const pedRes = this.pedestrianSim.step(dt, {
       tramPos: pose.joint,
       tramNosePos: pose.cabEye,
@@ -3738,6 +3795,10 @@ export class OstravaSceneManager {
       activeStopId: tt.activeStopId,
       pose,
       getRoadAspect: this.getRoadAspectForPed,
+      timeOfDay: atmPreset.timeOfDayEquivalent,
+      weather: pedWeather,
+      tramPassengerCount: tt.passengerCount,
+      densityMode: this.cheatState.pedestrianDensityMode,
     });
     const totalBoarded = pedRes.boardedDelta + pedRes.runnerBoardedDelta;
     const pedNetDelta = totalBoarded - pedRes.alightedDelta;
@@ -3757,7 +3818,14 @@ export class OstravaSceneManager {
       pedNetDelta !== 0
         ? this.timetable.applyLivePassengerDelta(pedNetDelta)
         : tt.passengerCount;
-    this.pedestrianVisuals?.sync(this.pedestrianSim.getActiveAgents(), nowMs * 0.001);
+    this.pedestrianVisuals?.sync(
+      this.pedestrianSim.getActiveAgents(),
+      nowMs * 0.001,
+      pedWeather,
+      this.cameraController.camera.position.x,
+      this.cameraController.camera.position.z
+    );
+    aiMs += performance.now() - pedStartMs;
 
     if (this.tramState.passengerCount !== livePassengerCount) {
       this.tramState = {
@@ -4073,10 +4141,16 @@ export class OstravaSceneManager {
       this.cachedUpcomingStops3 = nextList;
     }
 
+    const effectiveSpeedLimitKmh = resolveEffectiveSpeedLimitKmh({
+      trackSpeedLimitKmh: this.tramState.speedLimitKmh,
+      slowZoneLimitKmh: slowEval.active ? slowEval.limitKmh : null,
+    });
     const wiperModeLabel = formatWiperModeLabel(this.wiperState.mode);
     const cabSnap = buildCabDisplaySnapshot({
       speedKmh,
-      limitKmh: this.tramState.speedLimitKmh,
+      limitKmh: effectiveSpeedLimitKmh,
+      slowZoneLimitKmh: slowEval.active ? slowEval.limitKmh : null,
+      overspeed: penaltyFree ? false : this.tramState.overspeed,
       notchIndex: this.controllerNotchIndex,
       controller: this.tramState.controller,
       doorsOpen: tt.doorsOpen,
@@ -4086,12 +4160,14 @@ export class OstravaSceneManager {
       wiperModeLabel,
       upcomingStops: this.cachedUpcomingStops3,
     });
+    this.lastEffectiveLimitKmh = cabSnap.limitKmh;
+    this.lastCabOverspeed = cabSnap.overspeed;
 
     const didRedrawMain = this.tram.updateCabInstruments({
       speedKmh,
       displayKmh: cabSnap.displayKmh,
-      speedLimitKmh: this.tramState.speedLimitKmh,
-      overspeed: this.tramState.overspeed,
+      speedLimitKmh: cabSnap.limitKmh,
+      overspeed: cabSnap.overspeed,
       doorPhase: tt.doorPhase,
       controller: this.tramState.controller,
       notchIndex: this.controllerNotchIndex,
@@ -4126,7 +4202,8 @@ export class OstravaSceneManager {
       speedKmh,
       displayKmh: cabSnap.displayKmh,
       syncDisplayTick: didRedrawMain,
-      limitKmh: this.tramState.speedLimitKmh,
+      limitKmh: cabSnap.limitKmh,
+      overspeed: cabSnap.overspeed,
       doorsOpen: tt.doorsOpen,
       doorPhaseLabel:
         tt.doorPhase === 'closed'
@@ -4213,7 +4290,7 @@ export class OstravaSceneManager {
 
     this.hud.update({
       speedKmh,
-      speedLimitKmh: this.tramState.speedLimitKmh,
+      speedLimitKmh: cabSnap.limitKmh,
       overspeed: penaltyFree ? false : this.tramState.overspeed,
       inSwitchOrCurveZone: this.tramState.inSwitchOrCurveZone,
       upcomingSpeedLimit: this.tramState.upcomingSpeedLimit,

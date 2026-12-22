@@ -240,6 +240,8 @@ export interface CabDisplaySnapshot {
   readonly displayKmh: number;
   readonly isReverse: boolean;
   readonly limitKmh: number;
+  readonly overspeed: boolean;
+  readonly overspeedSeverity: 'none' | 'warning' | 'danger';
   readonly notchIndex: number;
   readonly controllerPct: number;
   readonly doorsOpen: boolean;
@@ -251,12 +253,36 @@ export interface CabDisplaySnapshot {
 }
 
 /**
+ * Resolves the single authoritative effective speed limit (km/h) shared between
+ * the 2D HUD, overspeed check, and all 3D cab displays.
+ */
+export function resolveEffectiveSpeedLimitKmh(params: {
+  trackSpeedLimitKmh: number;
+  slowZoneLimitKmh?: number | null;
+  localLimitKmh?: number | null;
+}): number {
+  let effective = Infinity;
+  const candidates = [params.trackSpeedLimitKmh, params.slowZoneLimitKmh, params.localLimitKmh];
+  for (let i = 0; i < candidates.length; i++) {
+    const val = candidates[i];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0 && val < effective) {
+      effective = val;
+    }
+  }
+  return effective < Infinity ? effective : 50;
+}
+
+/**
  * Computes a single shared display snapshot so left, center, and right cab displays
- * always render the exact same integer speed (`displayKmh`) in lockstep.
+ * always render the exact same integer speed (`displayKmh`), effective speed limit,
+ * and overspeed state in lockstep with the 2D HUD.
  */
 export function buildCabDisplaySnapshot(params: {
   speedKmh: number;
   limitKmh: number;
+  slowZoneLimitKmh?: number | null;
+  localLimitKmh?: number | null;
+  overspeed?: boolean;
   notchIndex: number;
   controller: number;
   doorsOpen: boolean;
@@ -267,12 +293,22 @@ export function buildCabDisplaySnapshot(params: {
   upcomingStops: readonly string[];
 }): CabDisplaySnapshot {
   const safeSpeed = Number.isFinite(params.speedKmh) ? params.speedKmh : 0;
-  const safeLimit = Number.isFinite(params.limitKmh) ? params.limitKmh : 50;
+  const effectiveLimit = resolveEffectiveSpeedLimitKmh({
+    trackSpeedLimitKmh: params.limitKmh,
+    slowZoneLimitKmh: params.slowZoneLimitKmh,
+    localLimitKmh: params.localLimitKmh,
+  });
+  const absSpeed = Math.abs(safeSpeed);
+  const overspeed = Boolean(params.overspeed) || absSpeed > effectiveLimit + 1.0;
+  const overspeedSeverity: 'none' | 'warning' | 'danger' =
+    absSpeed > effectiveLimit + 5.0 ? 'danger' : overspeed ? 'warning' : 'none';
   const safeSand = clamp(params.sandLevel01, 0, 1);
   return {
-    displayKmh: Math.round(Math.abs(safeSpeed)),
+    displayKmh: Math.round(absSpeed),
     isReverse: safeSpeed < -0.5,
-    limitKmh: Math.round(Math.max(0, safeLimit)),
+    limitKmh: Math.round(Math.max(0, effectiveLimit)),
+    overspeed,
+    overspeedSeverity,
     notchIndex: params.notchIndex,
     controllerPct: Math.round(clamp(params.controller, -1, 1) * 100),
     doorsOpen: Boolean(params.doorsOpen),

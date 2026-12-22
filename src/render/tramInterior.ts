@@ -36,6 +36,7 @@ export interface TramInteriorUpdateState {
   readonly displayKmh?: number;
   readonly syncDisplayTick?: boolean;
   readonly limitKmh: number;
+  readonly overspeed?: boolean;
   readonly doorsOpen: boolean;
   readonly doorPhaseLabel?: string;
   readonly controller?: number;
@@ -612,6 +613,9 @@ export class TramInterior {
 
   private drawCockpitDisplays(s: TramInteriorUpdateState): void {
     const shownKmh = s.displayKmh !== undefined ? s.displayKmh : Math.round(Math.abs(s.speedKmh));
+    const isOver = Boolean(s.overspeed) || Math.abs(s.speedKmh) > s.limitKmh + 1.0;
+    const excess = Math.abs(s.speedKmh) - s.limitKmh;
+    const overColor = excess > 5 ? '#ef4444' : '#fb923c';
     if (this.cabStyle === 'modern') {
       const ctx = this.modernLcdCtx;
       ctx.fillStyle = '#071324';
@@ -620,12 +624,12 @@ export class TramInterior {
       ctx.lineWidth = 3;
       ctx.strokeRect(2, 2, 252, 124);
 
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = isOver ? overColor : '#f8fafc';
       ctx.font = '900 44px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(`${shownKmh}`, 18, 48);
-      ctx.fillStyle = '#94a3b8';
+      ctx.fillStyle = isOver ? '#fca5a5' : '#94a3b8';
       ctx.font = 'bold 16px system-ui, sans-serif';
       ctx.fillText(`km/h / ${Math.round(s.limitKmh)}`, 94, 54);
 
@@ -641,13 +645,13 @@ export class TramInterior {
       lctx.lineWidth = 3;
       lctx.strokeRect(2, 2, 252, 156);
 
-      lctx.fillStyle = shownKmh > s.limitKmh + 2 ? '#f87171' : '#38bdf8';
+      lctx.fillStyle = isOver ? overColor : '#38bdf8';
       lctx.font = '900 54px system-ui, sans-serif';
       lctx.textAlign = 'left';
       lctx.textBaseline = 'middle';
       lctx.fillText(`${shownKmh}`, 18, 56);
 
-      lctx.fillStyle = '#cbd5e1';
+      lctx.fillStyle = isOver ? '#fca5a5' : '#cbd5e1';
       lctx.font = 'bold 18px system-ui, sans-serif';
       lctx.fillText(`km/h • MAX ${Math.round(s.limitKmh)}`, 18, 102);
 

@@ -3,6 +3,7 @@ import type { TramAudioProfile } from '../core/audioMixModel.ts';
 import type { CheatState, DevConsoleCommandResult } from '../core/devConsole.ts';
 import type { FrameProfilerSnapshot } from '../core/frameProfiler.ts';
 import type { TimeOfDay } from '../core/lightingPresets.ts';
+import type { PedestrianDensityMode } from '../core/passengerSystem.ts';
 import type { StopPoint } from '../core/trackGraph.ts';
 import type { TramCabStyle } from '../core/tramProfiles.ts';
 import type { WiperMode } from '../core/wipers.ts';
@@ -37,6 +38,20 @@ export interface TramQaCabState {
   cabSwayEnabled: boolean;
   nightBacklight: number;
   displayRedrawCount: number;
+  effectiveLimitKmh?: number;
+  overspeed?: boolean;
+}
+
+export interface TramQaPedestriansState {
+  active: number;
+  waiting: number;
+  boarding: number;
+  alighting: number;
+  leaving: number;
+  crossing: number;
+  umbrellas: number;
+  drawCalls: number;
+  densityMode: PedestrianDensityMode;
 }
 
 export interface TramQaAudioState {
@@ -65,6 +80,7 @@ export interface TramQaStateSnapshot {
   shiftEventKinds?: readonly string[];
   heroCar?: TramQaHeroCarState | null;
   traffic?: AiTrafficStatsSnapshot;
+  pedestrians?: TramQaPedestriansState;
   cheats?: CheatState;
   frameProfiler?: FrameProfilerSnapshot;
 }

@@ -38,7 +38,7 @@ export * from './lightingPresets.ts';
 export * from './graphicsPresets.ts';
 export * from './keybindings.ts';
 export * from './articulatedKinematics.ts';
-export * from './pedestrians.ts';
+export * from './passengerSystem.ts';
 export * from './interiorPassengers.ts';
 export * from './tramProfiles.ts';
 export * from './platformSpawn.ts';

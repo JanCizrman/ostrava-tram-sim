@@ -1,6 +1,7 @@
 import type { TrafficDensityMode } from './aiTraffic.ts';
 import type { ShiftEventKind } from './hazards.ts';
 import type { TimeOfDay } from './lightingPresets.ts';
+import type { PedestrianDensityMode } from './passengerSystem.ts';
 import { DEFAULT_TRAM_CONFIG, type TramConfig } from './tramPhysics.ts';
 import type { CabWiperMode, WiperMode } from './wipers.ts';
 
@@ -14,6 +15,7 @@ export interface CheatState {
   infiniteSand: boolean;
   trafficEnabled: boolean;
   trafficDensityMode: TrafficDensityMode;
+  pedestrianDensityMode: PedestrianDensityMode;
   cheatedThisShift: boolean;
 }
 
@@ -28,6 +30,7 @@ export function createDefaultCheatState(): CheatState {
     infiniteSand: false,
     trafficEnabled: true,
     trafficDensityMode: 'auto',
+    pedestrianDensityMode: 'auto',
     cheatedThisShift: false,
   };
 }
@@ -148,6 +151,7 @@ export const DEV_CONSOLE_COMMANDS: readonly DevConsoleCommandSpec[] = [
   { name: 'time', usage: 'time <day|dusk|night|HH:MM>', description: 'Změna času dne / osvětlení' },
   { name: 'weather', usage: 'weather <clear|rain|snow>', description: 'Změna počasí a atmosféry' },
   { name: 'traffic', usage: 'traffic [on|off|clear|density <auto|low|normal|rush>]', description: 'AI provoz zap/vyp, odklizení nebo hustota (den/noc)' },
+  { name: 'peds', usage: 'peds [status|density <auto|low|normal|rush>]', description: 'Stav a hustota cestujících/chodců' },
   { name: 'porsche', usage: 'porsche [počet|clear|ai|status]', description: 'Spawn debug klonů Porsche (1–50), smazání, AI nebo stav' },
   { name: 'events', usage: 'events', description: 'Výpis shiftSeed a mimořádných událostí na lince' },
   { name: 'tpevent', usage: 'tpevent <index>', description: 'Teleport těsně před událost na trati' },
@@ -178,6 +182,8 @@ export type ParsedDevCommand =
   | { kind: 'weather'; weather: DevWeatherMode }
   | { kind: 'traffic'; mode: 'toggle' | 'on' | 'off' | 'clear' }
   | { kind: 'traffic_density'; density: TrafficDensityMode }
+  | { kind: 'peds_status' }
+  | { kind: 'peds_density'; density: PedestrianDensityMode }
   | { kind: 'porsche_spawn'; count: number }
   | { kind: 'porsche_clear' }
   | { kind: 'porsche_release' }
@@ -432,6 +438,27 @@ export function parseDevCommand(rawInput: string): ParsedDevCommand {
         : { kind: 'cabsway', mode: parsed };
     }
 
+    case 'peds': {
+      if (!arg1 || arg1.toLowerCase() === 'status') {
+        return { kind: 'peds_status' };
+      }
+      const sub = arg1.toLowerCase();
+      if (sub === 'density') {
+        const mode = (tokens[2] ?? '').toLowerCase();
+        if (mode === 'auto' || mode === 'low' || mode === 'normal' || mode === 'rush') {
+          return { kind: 'peds_density', density: mode };
+        }
+        return {
+          kind: 'error',
+          message: `Neplatná hustota chodců "${tokens[2] ?? ''}". Použij: peds density <auto|low|normal|rush>`,
+        };
+      }
+      return {
+        kind: 'error',
+        message: `Neplatný argument "${arg1}" pro peds. Použij: peds [status|density <auto|low|normal|rush>]`,
+      };
+    }
+
     case 'tpevent': {
       if (!arg1 || !/^\d+$/.test(arg1)) {
         return { kind: 'error', message: 'Použij: tpevent <index>' };
@@ -491,6 +518,24 @@ export function autocompleteDevCommand(input: string, stopNames: readonly string
     return found ? `traffic ${found}` : null;
   }
 
+  const pedsDensityMatch = /^peds\s+density\s+(.*)$/i.exec(leading);
+  if (pedsDensityMatch) {
+    const query = pedsDensityMatch[1].toLowerCase().trim();
+    const modes: readonly PedestrianDensityMode[] = ['auto', 'low', 'normal', 'rush'];
+    if (!query) return 'peds density auto';
+    const found = modes.find((m) => m.startsWith(query));
+    return found ? `peds density ${found}` : null;
+  }
+
+  const pedsMatch = /^peds\s+(.*)$/i.exec(leading);
+  if (pedsMatch) {
+    const query = pedsMatch[1].toLowerCase().trim();
+    const subs = ['status', 'density'];
+    if (!query) return 'peds status';
+    const found = subs.find((s) => s.startsWith(query));
+    return found ? `peds ${found}` : null;
+  }
+
   const porscheMatch = /^porsche\s+(.*)$/i.exec(leading);
   if (porscheMatch) {
     const query = porscheMatch[1].toLowerCase().trim();
@@ -534,6 +579,8 @@ export interface DevConsoleActions {
   setWeather(weather: DevWeatherMode): void;
   setTrafficEnabled(enabled: boolean): void;
   setTrafficDensity?(mode: TrafficDensityMode): void;
+  setPedestrianDensity?(mode: PedestrianDensityMode): void;
+  getPedestrianStatusLines?(): readonly string[];
   clearNearbyTraffic(): { clearedTrams: number; clearedCars: number };
   spawnPorsche(count: number): { ok: boolean; message: string };
   clearPorscheClones(): string;
@@ -886,6 +933,27 @@ export async function executeDevCommand(
       };
     }
 
+    case 'peds_status': {
+      const lines = actions.getPedestrianStatusLines?.() ?? [
+        `Cestující/chodci: hustota=${state.pedestrianDensityMode}`,
+      ];
+      return {
+        ok: true,
+        lines,
+        stateChanged: false,
+      };
+    }
+
+    case 'peds_density': {
+      state.pedestrianDensityMode = parsed.density;
+      actions.setPedestrianDensity?.(parsed.density);
+      return {
+        ok: true,
+        lines: [`Hustota cestujících/chodců nastavena na: ${parsed.density}`],
+        stateChanged: false,
+      };
+    }
+
     case 'status': {
       const activeFlags: string[] = [];
       if (state.godMode) activeFlags.push('GOD');
@@ -917,8 +985,10 @@ export async function executeDevCommand(
       state.infiniteSand = false;
       state.trafficEnabled = true;
       state.trafficDensityMode = 'auto';
+      state.pedestrianDensityMode = 'auto';
       actions.setTrafficEnabled(true);
       actions.setTrafficDensity?.('auto');
+      actions.setPedestrianDensity?.('auto');
       actions.setWiperMode?.('auto');
       actions.setCabSwayEnabled?.(true);
       actions.clearPorscheClones();

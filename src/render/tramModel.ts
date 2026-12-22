@@ -160,6 +160,8 @@ export class StadlerTangoNF2 {
   private readonly cabDashTexture: THREE.CanvasTexture;
   private cabDashMesh: THREE.Mesh | null = null;
   private readonly cabDashThrottle = createCabDisplayThrottleState();
+  private lastDrawnLimitKmh = -1;
+  private lastDrawnOverspeed = false;
   private cabLeverCurrentRad = 0;
 
   private readonly cabInfoCanvas: HTMLCanvasElement;
@@ -1390,12 +1392,17 @@ export class StadlerTangoNF2 {
     }
 
     // Strict performance guard: skip 100% outside cab view and throttle to max ~4.5 Hz
+    // (force immediate sync when effective speed limit or overspeed status changes).
     const now = performance.now();
-    if (!isCabDisplayIntervalDue(this.cabDashThrottle, now, isCabView, force)) return false;
-
     const roundSpd =
       state.displayKmh !== undefined ? state.displayKmh : Math.round(Math.abs(state.speedKmh));
     const roundLim = Math.round(state.speedLimitKmh);
+    const absSpd = Math.abs(state.speedKmh);
+    const isOver = Boolean(state.overspeed) || absSpd > state.speedLimitKmh + 1.0;
+    const effectiveForce =
+      force || (isCabView && (roundLim !== this.lastDrawnLimitKmh || isOver !== this.lastDrawnOverspeed));
+    if (!isCabDisplayIntervalDue(this.cabDashThrottle, now, isCabView, effectiveForce)) return false;
+
     const ctrlPct = Math.round(state.controller * 100);
     const lineNum = state.lineNumber ?? this.activeLineNumber;
     const stopTxt = state.nextStopName ?? '';
@@ -1406,8 +1413,10 @@ export class StadlerTangoNF2 {
     const sigDist = state.upcomingSignal ? Math.round(state.upcomingSignal.distanceMeters) : -1;
     const cruiseTxt = state.cruiseActive ? Math.round(state.cruiseTargetKmh ?? roundSpd) : -1;
     const wiperTxt = state.wiperModeLabel ?? '';
-    const signature = `${this.cabStyle}|${roundSpd}|${roundLim}|${state.overspeed ? 1 : 0}|${state.doorPhase}|${ctrlPct}|${state.magneticBrakeActive ? 1 : 0}|${state.wheelSlipActive ? 1 : 0}|${state.sandingActive ? 1 : 0}|${blinkLeftOn ? 1 : 0}${blinkRightOn ? 1 : 0}|${lineNum}|${stopTxt}|${devTxt}|${swLabel}|${swDist}|${sigAspect}|${sigDist}|${cruiseTxt}|${wiperTxt}`;
-    if (!commitCabDisplaySignature(this.cabDashThrottle, now, signature, force)) return false;
+    const signature = `${this.cabStyle}|${roundSpd}|${roundLim}|${isOver ? 1 : 0}|${state.doorPhase}|${ctrlPct}|${state.magneticBrakeActive ? 1 : 0}|${state.wheelSlipActive ? 1 : 0}|${state.sandingActive ? 1 : 0}|${blinkLeftOn ? 1 : 0}${blinkRightOn ? 1 : 0}|${lineNum}|${stopTxt}|${devTxt}|${swLabel}|${swDist}|${sigAspect}|${sigDist}|${cruiseTxt}|${wiperTxt}`;
+    if (!commitCabDisplaySignature(this.cabDashThrottle, now, signature, effectiveForce)) return false;
+    this.lastDrawnLimitKmh = roundLim;
+    this.lastDrawnOverspeed = isOver;
 
     const ctx = this.cabDashCtx;
     const isRetro = this.cabStyle === 'retro';
@@ -1463,12 +1472,14 @@ export class StadlerTangoNF2 {
       ctx.stroke();
     }
 
-    const absSpd = Math.abs(state.speedKmh);
+    const excess = absSpd - state.speedLimitKmh;
+    const overColor = excess > 5 ? '#ef4444' : '#f97316';
+    const overBadgeFill = excess > 5 ? '#dc2626' : '#ea580c';
     const frac = Math.max(0, Math.min(1, absSpd / 80));
     if (!isRetro) {
       ctx.beginPath();
       ctx.arc(dialX, dialY, dialR, startA, startA + sweepA * frac);
-      ctx.strokeStyle = state.overspeed ? '#ef4444' : isModern ? '#38bdf8' : '#2dd4bf';
+      ctx.strokeStyle = isOver ? overColor : isModern ? '#38bdf8' : '#2dd4bf';
       ctx.lineWidth = 11;
       ctx.stroke();
     }
@@ -1481,7 +1492,7 @@ export class StadlerTangoNF2 {
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    ctx.fillStyle = state.overspeed ? '#ef4444' : isRetro ? '#1c1917' : '#f8fafc';
+    ctx.fillStyle = isOver ? overColor : isRetro ? '#1c1917' : '#f8fafc';
     ctx.font = 'bold 40px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(String(roundSpd), dialX, dialY + 2);
@@ -1492,12 +1503,12 @@ export class StadlerTangoNF2 {
     // Center: Speed limit sign, Door status, Controller / Cruise, Switch direction, Status chips
     ctx.beginPath();
     ctx.arc(224, 86, 26, 0, Math.PI * 2);
-    ctx.fillStyle = state.overspeed ? '#dc2626' : '#f8fafc';
+    ctx.fillStyle = isOver ? overBadgeFill : '#f8fafc';
     ctx.fill();
     ctx.lineWidth = 5;
     ctx.strokeStyle = '#ef4444';
     ctx.stroke();
-    ctx.fillStyle = state.overspeed ? '#ffffff' : '#0f172a';
+    ctx.fillStyle = isOver ? '#ffffff' : '#0f172a';
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.fillText(String(roundLim), 224, 87);
 
