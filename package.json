@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run --bail 1",
     "typecheck": "tsc --noEmit",
-    "deploy": "vite build && gh-pages -d dist",
+    "deploy": "node scripts/deploy-gh-pages.mjs",
     "electron:dev": "node scripts/electron-dev.mjs",
     "electron:pack": "npm run build && electron-builder --dir",
     "electron:build": "npm run build && electron-builder --win portable",
